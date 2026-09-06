@@ -54,8 +54,8 @@ const startServer = async () => {
     // Connect to MongoDB
     await connectDB();
 
-    // Listen on port
-    app.listen(PORT, () => {
+    // Listen on port (0.0.0.0 allows connections from emulators and mobile devices)
+    app.listen(Number(PORT), '0.0.0.0', () => {
       console.log(`
 ╔════════════════════════════════════════╗
 ║   WinLive Backend Server Started       ║

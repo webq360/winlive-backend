@@ -45,7 +45,7 @@ const userSchema = new Schema<IUserDocument>(
       trim: true,
       minlength: [3, 'Username must be at least 3 characters'],
       maxlength: [30, 'Username cannot exceed 30 characters'],
-      match: [/^[a-zA-Z0-9_-]+$/, 'Username can only contain alphanumeric characters, underscores, and hyphens'],
+      match: [/^[a-zA-Z0-9_.-]+$/, 'Username can only contain alphanumeric characters, underscores, dots, and hyphens'],
     },
     fullName: {
       type: String,
@@ -58,12 +58,13 @@ const userSchema = new Schema<IUserDocument>(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/, 'Please provide a valid email'],
+      match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Please provide a valid email'],
     },
     phone: {
       type: String,
       trim: true,
       sparse: true,
+      default: undefined,
     },
     gender: {
       type: String,
@@ -81,13 +82,13 @@ const userSchema = new Schema<IUserDocument>(
     },
     age: {
       type: Number,
-      min: 18,
       default: null,
     },
     googleId: {
       type: String,
       sparse: true,
       index: true,
+      default: undefined,
     },
     password: {
       type: String,

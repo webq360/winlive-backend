@@ -7,8 +7,10 @@ import { asyncHandler } from '../middleware/errorHandler';
 import { IJWTPayload } from '../types';
 import {
   generateEmailToken,
+  generatePasswordResetOtp,
   verifyEmailToken,
   sendPasswordResetEmail,
+  sendPasswordResetOtpEmail,
 } from '../services/emailService';
 
 /**
@@ -332,9 +334,9 @@ export const googleLogin = asyncHandler(async (req: Request, res: Response) => {
       username: finalUsername,
       fullName: (fullName || displayName || finalUsername).trim(),
       email: normalizedEmail,
-      phone: phone?.trim() || undefined,
-      googleId: googleId || undefined,
-      avatar: avatar || null,
+      phone: (phone && phone.trim().length > 0) ? phone.trim() : undefined,
+      googleId: (googleId && googleId.trim().length > 0) ? googleId.trim() : undefined,
+      avatar: (avatar && avatar.trim().length > 0) ? avatar.trim() : null,
       gender: gender || 'Male',
       country: country || 'Bangladesh',
       dateOfBirth: parsedDob,
@@ -355,6 +357,7 @@ export const googleLogin = asyncHandler(async (req: Request, res: Response) => {
     });
 
     await user.save();
+    console.log(`[Google Signup Success] New user saved to MongoDB! UserID: ${user.userId}, Email: ${user.email}, Username: ${user.username}`);
   } else {
     // Check status
     if (user.status === 'banned') {
@@ -546,29 +549,46 @@ export const getCurrentAdmin = asyncHandler(async (req: any, res: Response) => {
  * REQUEST PASSWORD RESET (User)
  */
 export const requestUserPasswordReset = asyncHandler(async (req: Request, res: Response) => {
-  const { email } = req.body;
+  const { email, identifier } = req.body;
+  const input = (identifier || email || '').toString().trim().toLowerCase();
 
-  // Find user
-  const user = await User.findOne({ email });
+  if (!input) {
+    return responses.badRequest(res, 'Email, Username, or User ID is required');
+  }
+
+  // Find user by email or username or userId
+  const user = await User.findOne({
+    $or: [
+      { email: input },
+      { username: input },
+      ...(isNaN(Number(input)) ? [] : [{ userId: Number(input) }]),
+    ],
+  });
+
   if (!user) {
-    // Don't reveal if email exists
-    return responses.ok(res, 'If email exists, reset link has been sent');
+    return responses.notFound(res, 'No account found with this email or User ID');
+  }
+
+  if (!user.email) {
+    return responses.badRequest(res, 'No email address linked to this account');
   }
 
   try {
-    // Generate reset token
-    const token = await generateEmailToken(email, 'password_reset');
+    // Generate 6-digit OTP
+    const otp = await generatePasswordResetOtp(user.email);
 
-    // Create reset link
-    const resetLink = `${process.env.ADMIN_DASHBOARD_URL}/reset-password?token=${token}&email=${email}`;
+    // Send email with OTP
+    await sendPasswordResetOtpEmail(user.email, otp, user.fullName || user.username);
 
-    // Send email
-    await sendPasswordResetEmail(email, resetLink);
-
-    return responses.ok(res, 'Password reset link sent to your email');
+    return responses.ok(res, `Verification code sent to ${user.email}`, {
+      email: user.email,
+      username: user.username,
+      userId: user.userId,
+      ...(process.env.NODE_ENV !== 'production' ? { debugOtp: otp } : {}),
+    });
   } catch (error) {
     console.error('Error sending password reset email:', error);
-    return responses.serverError(res, 'Failed to send reset email');
+    return responses.serverError(res, 'Failed to send reset code. Please try again.');
   }
 });
 
@@ -576,25 +596,61 @@ export const requestUserPasswordReset = asyncHandler(async (req: Request, res: R
  * RESET PASSWORD (User)
  */
 export const resetUserPassword = asyncHandler(async (req: Request, res: Response) => {
-  const { email, token, newPassword } = req.body;
+  const { email, identifier, token, otp, newPassword } = req.body;
+  const resetCode = (token || otp || '').toString().trim();
+  const targetEmail = (email || identifier || '').toString().trim().toLowerCase();
 
-  // Verify token
-  const isValidToken = await verifyEmailToken(email, token, 'password_reset');
-  if (!isValidToken) {
-    return responses.unauthorized(res, 'Invalid or expired reset token');
+  if (!targetEmail) {
+    return responses.badRequest(res, 'Email or User ID is required');
+  }
+
+  if (!resetCode) {
+    return responses.badRequest(res, '6-digit verification code is required');
+  }
+
+  if (!newPassword || newPassword.length < 6) {
+    return responses.badRequest(res, 'New password must be at least 6 characters');
   }
 
   // Find user
-  const user = await User.findOne({ email });
+  const user = await User.findOne({
+    $or: [
+      { email: targetEmail },
+      { username: targetEmail },
+      ...(isNaN(Number(targetEmail)) ? [] : [{ userId: Number(targetEmail) }]),
+    ],
+  }).select('+password');
+
   if (!user) {
     return responses.notFound(res, 'User not found');
   }
 
+  // Verify OTP or token
+  const isValidToken = await verifyEmailToken(user.email, resetCode, 'password_reset');
+  if (!isValidToken) {
+    return responses.unauthorized(res, 'Invalid or expired verification code');
+  }
+
   // Update password
   user.password = newPassword;
+  user.lastActive = new Date();
   await user.save();
 
-  return responses.ok(res, 'Password updated successfully');
+  // Generate tokens so user can log in immediately
+  const jwtPayload: IJWTPayload = {
+    id: user._id!.toString(),
+    email: user.email,
+    role: 'user',
+  };
+  const tokens = generateTokens(jwtPayload);
+
+  const userObj = user.toObject();
+  delete (userObj as any).password;
+
+  return responses.ok(res, 'Password reset successful!', {
+    user: userObj,
+    tokens,
+  });
 });
 
 /**

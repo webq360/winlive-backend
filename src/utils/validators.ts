@@ -118,20 +118,9 @@ export const validateEmail = (): ValidationChain[] => [
  * Password Reset Validators
  */
 export const validatePasswordReset = (): ValidationChain[] => [
-  body('email')
-    .trim()
-    .isEmail()
-    .withMessage('Please provide a valid email')
-    .normalizeEmail(),
-  body('token')
-    .trim()
-    .notEmpty()
-    .withMessage('Reset token is required'),
   body('newPassword')
     .isLength({ min: 6 })
-    .withMessage('Password must be at least 6 characters')
-    .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/)
-    .withMessage('Password must contain lowercase, uppercase, and numbers'),
+    .withMessage('New password must be at least 6 characters'),
 ];
 
 /**

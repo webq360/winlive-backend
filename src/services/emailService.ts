@@ -25,7 +25,7 @@ export const generateEmailToken = async (
 
   // Save token to database
   await EmailToken.create({
-    email,
+    email: email.toLowerCase().trim(),
     token,
     type,
   });
@@ -34,16 +34,44 @@ export const generateEmailToken = async (
 };
 
 /**
- * Verify email token
+ * Generate 6-digit OTP for password reset
+ */
+export const generatePasswordResetOtp = async (
+  email: string
+): Promise<string> => {
+  const normalizedEmail = email.toLowerCase().trim();
+
+  // Delete old password reset tokens for this email
+  await EmailToken.deleteMany({ email: normalizedEmail, type: 'password_reset' });
+
+  // Generate 6-digit numeric OTP
+  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+
+  // Save token with 15 minutes expiry
+  await EmailToken.create({
+    email: normalizedEmail,
+    token: otp,
+    type: 'password_reset',
+    expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+  });
+
+  return otp;
+};
+
+/**
+ * Verify email token or OTP
  */
 export const verifyEmailToken = async (
   email: string,
   token: string,
   type: 'verification' | 'password_reset'
 ): Promise<boolean> => {
+  const normalizedEmail = email.toLowerCase().trim();
+  const normalizedToken = token.trim();
+
   const result = await EmailToken.findOne({
-    email,
-    token,
+    email: normalizedEmail,
+    token: normalizedToken,
     type,
     expiresAt: { $gt: new Date() }, // Not expired
   });
@@ -81,6 +109,41 @@ export const sendVerificationEmail = async (
     from: process.env.EMAIL_FROM || 'noreply@winlive.com',
     to: email,
     subject: 'Verify Your WinLive Email',
+    html: htmlContent,
+  });
+};
+
+/**
+ * Send Password Reset OTP Email
+ */
+export const sendPasswordResetOtpEmail = async (
+  email: string,
+  otp: string,
+  username?: string
+): Promise<void> => {
+  const htmlContent = `
+    <div style="font-family: Arial, sans-serif; background-color: #0f0c29; padding: 28px; color: #ffffff; border-radius: 14px; max-width: 500px; margin: auto;">
+      <h2 style="color: #F3BD48; text-align: center; margin-bottom: 8px;">WinLive Password Reset</h2>
+      <p style="color: #d1d5db; text-align: center; font-size: 14px;">Hello ${username || 'User'},</p>
+      <p style="color: #d1d5db; text-align: center; font-size: 14px;">Use the following 6-digit verification code to reset your password:</p>
+      <div style="background-color: #1e1035; border: 1.5px solid #F3BD48; border-radius: 12px; padding: 18px; text-align: center; margin: 24px 0;">
+        <span style="font-size: 34px; font-weight: bold; letter-spacing: 10px; color: #F3BD48;">${otp}</span>
+      </div>
+      <p style="color: #9ca3af; font-size: 12px; text-align: center;">This code will expire in 15 minutes. If you did not request this, please ignore this email.</p>
+      <hr style="border: 0; border-top: 1px solid #2d264f; margin: 20px 0;" />
+      <p style="color: #6b7280; font-size: 11px; text-align: center;">© ${new Date().getFullYear()} WinLive. All rights reserved.</p>
+    </div>
+  `;
+
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    console.log(`[WINLIVE DEV MODE] Password Reset OTP for ${email}: ${otp}`);
+    return;
+  }
+
+  await transporter.sendMail({
+    from: process.env.EMAIL_FROM || 'noreply@winlive.com',
+    to: email,
+    subject: `Your WinLive Reset Code: ${otp}`,
     html: htmlContent,
   });
 };
