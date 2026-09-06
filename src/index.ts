@@ -1,0 +1,83 @@
+import express, { Application } from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { connectDB } from './config/database';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import authRoutes from './routes/authRoutes';
+
+// Load environment variables
+dotenv.config();
+
+// Create Express app
+const app: Application = express();
+
+// Environment variables
+const PORT = process.env.PORT || 5000;
+const NODE_ENV = process.env.NODE_ENV || 'development';
+
+// Middleware
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(
+  cors({
+    origin: [
+      process.env.ADMIN_DASHBOARD_URL || 'http://localhost:3000',
+      process.env.MOBILE_APP_URL || 'http://localhost:8081',
+      'http://localhost:3000',
+      'http://localhost:8081',
+    ],
+    credentials: true,
+  })
+);
+
+// Health check route
+app.get('/health', (_req: any, res: any) => {
+  res.json({
+    success: true,
+    message: 'Server is running',
+    environment: NODE_ENV,
+  });
+});
+
+// API Routes
+app.use('/api/auth', authRoutes);
+
+// 404 Handler
+app.use(notFoundHandler);
+
+// Error Handler
+app.use(errorHandler);
+
+// Start Server
+const startServer = async () => {
+  try {
+    // Connect to MongoDB
+    await connectDB();
+
+    // Listen on port
+    app.listen(PORT, () => {
+      console.log(`
+╔════════════════════════════════════════╗
+║   WinLive Backend Server Started       ║
+╠════════════════════════════════════════╣
+║ 🌍 Environment: ${NODE_ENV.padEnd(30)} ║
+║ 🚀 Server: http://localhost:${PORT.toString().padEnd(28)} ║
+║ 📡 API: http://localhost:${PORT.toString().padEnd(25)}/api ║
+║ 💾 Database: MongoDB Connected ✅      ║
+╚════════════════════════════════════════╝
+      `);
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error);
+    process.exit(1);
+  }
+};
+
+startServer();
+
+// Handle uncaught exceptions
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('Unhandled Rejection at:', promise, 'reason:', reason);
+});
+
+export default app;

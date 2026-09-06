@@ -1,0 +1,197 @@
+import mongoose, { Schema, Document } from 'mongoose';
+import bcrypt from 'bcryptjs';
+
+interface IUserDocument extends Document {
+  userId?: number;
+  username: string;
+  fullName?: string;
+  email: string;
+  phone?: string;
+  gender?: string;
+  country?: string;
+  dateOfBirth?: Date;
+  age?: number;
+  googleId?: string;
+  password?: string;
+  avatar?: string;
+  level: number;
+  coins: number;
+  beans?: number;
+  followers: number;
+  following?: number;
+  visited?: number;
+  visitors?: number;
+  vipStatus: 'none' | 'silver' | 'gold' | 'platinum';
+  status: 'active' | 'inactive' | 'banned';
+  isEmailVerified: boolean;
+  isPhoneVerified: boolean;
+  joinedDate: Date;
+  lastActive?: Date;
+  comparePassword(password: string): Promise<boolean>;
+}
+
+const userSchema = new Schema<IUserDocument>(
+  {
+    userId: {
+      type: Number,
+      unique: true,
+      sparse: true,
+      index: true,
+    },
+    username: {
+      type: String,
+      required: [true, 'Username is required'],
+      unique: true,
+      trim: true,
+      minlength: [3, 'Username must be at least 3 characters'],
+      maxlength: [30, 'Username cannot exceed 30 characters'],
+      match: [/^[a-zA-Z0-9_-]+$/, 'Username can only contain alphanumeric characters, underscores, and hyphens'],
+    },
+    fullName: {
+      type: String,
+      trim: true,
+      maxlength: [100, 'Full name cannot exceed 100 characters'],
+    },
+    email: {
+      type: String,
+      required: [true, 'Email is required'],
+      unique: true,
+      lowercase: true,
+      trim: true,
+      match: [/^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/, 'Please provide a valid email'],
+    },
+    phone: {
+      type: String,
+      trim: true,
+      sparse: true,
+    },
+    gender: {
+      type: String,
+      enum: ['Male', 'Female', 'Other', ''],
+      default: 'Male',
+    },
+    country: {
+      type: String,
+      trim: true,
+      default: 'Bangladesh',
+    },
+    dateOfBirth: {
+      type: Date,
+      default: null,
+    },
+    age: {
+      type: Number,
+      min: 18,
+      default: null,
+    },
+    googleId: {
+      type: String,
+      sparse: true,
+      index: true,
+    },
+    password: {
+      type: String,
+      minlength: [6, 'Password must be at least 6 characters'],
+      select: false, // Don't include password in queries by default
+    },
+    avatar: {
+      type: String,
+      default: null,
+    },
+    level: {
+      type: Number,
+      default: 1,
+      min: 1,
+      max: 99,
+    },
+    coins: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    beans: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    followers: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    following: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    visited: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    visitors: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    vipStatus: {
+      type: String,
+      enum: ['none', 'silver', 'gold', 'platinum'],
+      default: 'none',
+    },
+    status: {
+      type: String,
+      enum: ['active', 'inactive', 'banned'],
+      default: 'active',
+    },
+    isEmailVerified: {
+      type: Boolean,
+      default: false,
+    },
+    isPhoneVerified: {
+      type: Boolean,
+      default: false,
+    },
+    joinedDate: {
+      type: Date,
+      default: Date.now,
+    },
+    lastActive: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// Hash password before saving
+userSchema.pre<IUserDocument>('save', async function (next) {
+  if (!this.isModified('password') || !this.password) {
+    return next();
+  }
+
+  try {
+    const salt = await bcrypt.genSalt(10);
+    this.password = await bcrypt.hash(this.password, salt);
+    next();
+  } catch (error) {
+    next(error as Error);
+  }
+});
+
+// Method to compare passwords
+userSchema.methods.comparePassword = async function (password: string): Promise<boolean> {
+  if (!this.password) return false;
+  return await bcrypt.compare(password, this.password);
+};
+
+// Remove password from JSON response
+userSchema.methods.toJSON = function () {
+  const user = this.toObject();
+  delete user.password;
+  return user;
+};
+
+export const User = mongoose.model<IUserDocument>('User', userSchema);
