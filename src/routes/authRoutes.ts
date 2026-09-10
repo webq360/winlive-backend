@@ -19,6 +19,8 @@ import {
   getReferralStats,
   claimReferralReward,
   bindReferralCode,
+  getHostApplicationStatus,
+  applyBecomeHost,
 } from '../controllers/authController';
 import {
   validateUserRegistration,
@@ -110,6 +112,18 @@ router.post('/user/referral-claim', authMiddleware as any, userOnly as any, clai
  * Bind friend's invitation code
  */
 router.post('/user/referral-bind', authMiddleware as any, userOnly as any, bindReferralCode);
+
+/**
+ * GET /api/auth/user/host-application
+ * Get host application status & verified details
+ */
+router.get('/user/host-application', authMiddleware as any, userOnly as any, getHostApplicationStatus);
+
+/**
+ * POST /api/auth/user/apply-host
+ * Apply to become an official host
+ */
+router.post('/user/apply-host', authMiddleware as any, userOnly as any, applyBecomeHost);
 
 /**
  * POST /api/auth/user/logout

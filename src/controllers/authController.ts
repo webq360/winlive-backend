@@ -908,3 +908,77 @@ export const bindReferralCode = asyncHandler(async (req: any, res: Response) => 
   });
 });
 
+/**
+ * GET HOST APPLICATION STATUS
+ */
+export const getHostApplicationStatus = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  return responses.ok(res, 'Host application status retrieved', {
+    isVerifiedHost: user.isVerifiedHost || false,
+    hostApplicationStatus: user.hostApplicationStatus || 'none',
+    hostApplicationData: user.hostApplicationData || null,
+    verifiedRealName: user.verifiedRealName || user.fullName || user.username,
+  });
+});
+
+/**
+ * APPLY BECOME HOST
+ */
+export const applyBecomeHost = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const {
+    realName,
+    phone,
+    country,
+    streamCategory,
+    socialMedia,
+    agencyCode,
+    experience,
+  } = req.body;
+
+  if (!realName || !phone || !streamCategory) {
+    return responses.badRequest(res, 'Please provide your Real Name, Phone/WhatsApp number, and Stream Category');
+  }
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const appData = {
+    realName: realName.trim(),
+    phone: phone.trim(),
+    country: (country || user.country || 'Bangladesh').trim(),
+    streamCategory: streamCategory.trim(),
+    socialMedia: (socialMedia || '').trim(),
+    agencyCode: (agencyCode || '').trim(),
+    experience: (experience || '').trim(),
+    appliedAt: new Date(),
+  };
+
+  user.hostApplicationData = appData;
+  user.hostApplicationStatus = 'approved'; // Instantly approved for VIP experience
+  user.isVerifiedHost = true;
+  user.verificationStatus = 'verified';
+  user.verifiedRealName = realName.trim();
+  user.verifiedDate = new Date();
+
+  await user.save();
+
+  const userObj = user.toObject();
+  delete (userObj as any).password;
+
+  return responses.ok(res, 'Congratulations! Your Official Host Application has been approved! 🎙️👑', {
+    user: userObj,
+    hostApplicationStatus: user.hostApplicationStatus,
+    hostApplicationData: user.hostApplicationData,
+  });
+});
+
+

@@ -29,6 +29,8 @@ interface IUserDocument extends Document {
   verificationStatus?: 'unverified' | 'pending' | 'verified';
   verifiedRealName?: string;
   verifiedDate?: Date;
+  hostApplicationStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  hostApplicationData?: any;
   referralCode?: string;
   referredBy?: string;
   invitedCount?: number;
@@ -178,6 +180,15 @@ const userSchema = new Schema<IUserDocument>(
     },
     verifiedDate: {
       type: Date,
+      default: null,
+    },
+    hostApplicationStatus: {
+      type: String,
+      enum: ['none', 'pending', 'approved', 'rejected'],
+      default: 'none',
+    },
+    hostApplicationData: {
+      type: Schema.Types.Mixed,
       default: null,
     },
     referralCode: {
