@@ -31,6 +31,12 @@ interface IUserDocument extends Document {
   verifiedDate?: Date;
   hostApplicationStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   hostApplicationData?: any;
+  agencyCode?: string;
+  agencyName?: string;
+  agencyLogo?: string;
+  agencyJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  agencyJoinDate?: Date;
+  hostMetrics?: any;
   referralCode?: string;
   referredBy?: string;
   invitedCount?: number;
@@ -188,6 +194,33 @@ const userSchema = new Schema<IUserDocument>(
       default: 'none',
     },
     hostApplicationData: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+    agencyCode: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    agencyName: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    agencyLogo: {
+      type: String,
+      default: null,
+    },
+    agencyJoinStatus: {
+      type: String,
+      enum: ['none', 'pending', 'approved', 'rejected'],
+      default: 'none',
+    },
+    agencyJoinDate: {
+      type: Date,
+      default: null,
+    },
+    hostMetrics: {
       type: Schema.Types.Mixed,
       default: null,
     },

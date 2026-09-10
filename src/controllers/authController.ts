@@ -928,57 +928,222 @@ export const getHostApplicationStatus = asyncHandler(async (req: any, res: Respo
 });
 
 /**
- * APPLY BECOME HOST
+ * DEFAULT OFFICIAL AGENCIES LIST
  */
-export const applyBecomeHost = asyncHandler(async (req: any, res: Response) => {
-  const userId = req.user?.id;
-  const {
-    realName,
-    phone,
-    country,
-    streamCategory,
-    socialMedia,
-    agencyCode,
-    experience,
-  } = req.body;
+const OFFICIAL_AGENCIES = [
+  {
+    code: 'AG1001',
+    name: 'Star Media BD',
+    logo: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+    leader: 'Tanvir Hossain',
+    membersCount: 1420,
+    commissionRate: '75%',
+    tag: 'Top Agency ⭐',
+    description: 'Premier talent agency with guaranteed bonuses & monthly gifts.',
+  },
+  {
+    code: 'AG1002',
+    name: 'Royal Talent Agency',
+    logo: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
+    leader: 'Arman Malik',
+    membersCount: 980,
+    commissionRate: '72%',
+    tag: 'VIP Partner 👑',
+    description: 'Global PK training and weekly bKash/Nagad instant salary.',
+  },
+  {
+    code: 'AG1003',
+    name: 'WinLive Official Guild',
+    logo: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
+    leader: 'Admin Official',
+    membersCount: 3500,
+    commissionRate: '75%',
+    tag: 'Direct Official 🛡️',
+    description: 'Official WinLive headquarters managed host development team.',
+  },
+  {
+    code: 'AG1004',
+    name: 'Diamond Streamers Studio',
+    logo: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80',
+    leader: 'Sajid Khan',
+    membersCount: 640,
+    commissionRate: '70%',
+    tag: 'Fast Growing 🚀',
+    description: 'Gaming and singing talent academy with dedicated management.',
+  },
+  {
+    code: 'AG1005',
+    name: 'Galaxy Voice & PK Agency',
+    logo: 'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=150&auto=format&fit=crop&q=80',
+    leader: 'Nusrat Jahan',
+    membersCount: 820,
+    commissionRate: '72%',
+    tag: 'PK Champions 🏆',
+    description: 'Specialized in global PK battles and highest room rebate rewards.',
+  },
+  {
+    code: 'AG1006',
+    name: 'Dreamers Entertainment',
+    logo: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
+    leader: 'Farhan Ahmed',
+    membersCount: 510,
+    commissionRate: '70%',
+    tag: 'Rising Stars 🌟',
+    description: 'Friendly support for new beginners and student broadcasters.',
+  },
+];
 
-  if (!realName || !phone || !streamCategory) {
-    return responses.badRequest(res, 'Please provide your Real Name, Phone/WhatsApp number, and Stream Category');
+/**
+ * GET AGENCY LIST & SEARCH
+ */
+export const getAgencyList = asyncHandler(async (req: Request, res: Response) => {
+  const query = (req.query.q || '').toString().trim().toLowerCase();
+
+  let agencies = OFFICIAL_AGENCIES;
+  if (query) {
+    agencies = OFFICIAL_AGENCIES.filter(
+      (a) =>
+        a.name.toLowerCase().includes(query) ||
+        a.code.toLowerCase().includes(query) ||
+        a.leader.toLowerCase().includes(query)
+    );
   }
+
+  return responses.ok(res, 'Agencies retrieved successfully', agencies);
+});
+
+/**
+ * JOIN AGENCY REQUEST
+ */
+export const joinAgencyRequest = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const { agencyCode } = req.body;
+
+  if (!agencyCode || typeof agencyCode !== 'string' || agencyCode.trim().length === 0) {
+    return responses.badRequest(res, 'Please provide a valid Agency ID or Code');
+  }
+
+  const cleanCode = agencyCode.trim().toUpperCase();
 
   const user = await User.findById(userId);
   if (!user) {
     return responses.notFound(res, 'User not found');
   }
 
-  const appData = {
-    realName: realName.trim(),
-    phone: phone.trim(),
-    country: (country || user.country || 'Bangladesh').trim(),
-    streamCategory: streamCategory.trim(),
-    socialMedia: (socialMedia || '').trim(),
-    agencyCode: (agencyCode || '').trim(),
-    experience: (experience || '').trim(),
-    appliedAt: new Date(),
+  // RULE 1: User MUST be verified first!
+  const isUserVerified = user.isVerifiedHost || user.verificationStatus === 'verified';
+  if (!isUserVerified) {
+    return responses.badRequest(
+      res,
+      'Host হওয়ার ১ম শর্ত: আপনাকে আগে Identity Verification (ভেরিফিকেশন) সম্পন্ন করতে হবে।'
+    );
+  }
+
+  // Find agency details or default match
+  const matchedAgency = OFFICIAL_AGENCIES.find((a) => a.code.toUpperCase() === cleanCode) || {
+    code: cleanCode,
+    name: `Agency ${cleanCode}`,
+    logo: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+    leader: 'Agency Manager',
+    membersCount: 100,
+    commissionRate: '70%',
+    tag: 'Partner 🌟',
+    description: 'Official Partner Agency',
   };
 
-  user.hostApplicationData = appData;
-  user.hostApplicationStatus = 'approved'; // Instantly approved for VIP experience
+  // RULE 2 & 3: Save agency binding and approve host status
+  user.agencyCode = matchedAgency.code;
+  user.agencyName = matchedAgency.name;
+  user.agencyLogo = matchedAgency.logo;
+  user.agencyJoinStatus = 'approved';
+  user.agencyJoinDate = user.agencyJoinDate || new Date();
   user.isVerifiedHost = true;
-  user.verificationStatus = 'verified';
-  user.verifiedRealName = realName.trim();
-  user.verifiedDate = new Date();
+  user.hostApplicationStatus = 'approved';
 
   await user.save();
 
   const userObj = user.toObject();
   delete (userObj as any).password;
 
-  return responses.ok(res, 'Congratulations! Your Official Host Application has been approved! 🎙️👑', {
+  return responses.ok(res, `🎉 Congratulations! Agency ${matchedAgency.name} has approved your application. You are now an Official Host!`, {
     user: userObj,
-    hostApplicationStatus: user.hostApplicationStatus,
-    hostApplicationData: user.hostApplicationData,
+    agency: matchedAgency,
   });
 });
+
+/**
+ * GET HOST CENTER DATA
+ */
+export const getHostCenterData = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const isVerified = user.isVerifiedHost || user.verificationStatus === 'verified';
+  const hasAgency = user.agencyJoinStatus === 'approved' && Boolean(user.agencyCode);
+
+  let daysJoined = 0;
+  if (user.agencyJoinDate) {
+    const diffTime = Math.abs(new Date().getTime() - new Date(user.agencyJoinDate).getTime());
+    daysJoined = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+  }
+
+  // Return full dynamic metrics matching Host Center screenshot
+  const hostCenterData = {
+    isVerified,
+    agencyJoinStatus: user.agencyJoinStatus || 'none',
+    user: {
+      userId: user.userId || 5287372,
+      username: user.username,
+      fullName: user.fullName || user.username,
+      avatar: user.avatar,
+    },
+    agency: hasAgency
+      ? {
+          code: user.agencyCode,
+          name: user.agencyName || 'My Agency',
+          logo: user.agencyLogo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+          daysJoined: daysJoined,
+        }
+      : null,
+    metrics: {
+      giftIncome7Days: 0,
+      salaryPerHour: '2,500/h',
+      subsidyBonus: 0,
+      invitedCount: user.invitedCount || 0,
+      roomPartnerCount: 0,
+      effectiveGamers: user.activeGamersCount || 0,
+      beansTarget: 50000,
+      beansAchieved: 0,
+      neededBeansText: '50,000 more Gold Beans needed for 800/h.',
+      dailyTaskReward: 0,
+      idolTaskReward: 0,
+      violationCount: 0,
+    },
+    workDetails: [
+      {
+        date: '2026-09-10',
+        micDurationMins: 0,
+        giftIncome: 0,
+      },
+      {
+        date: '2026-09-09',
+        micDurationMins: 0,
+        giftIncome: 0,
+      },
+      {
+        date: '2026-09-08',
+        micDurationMins: 0,
+        giftIncome: 0,
+      },
+    ],
+  };
+
+  return responses.ok(res, 'Host center data retrieved successfully', hostCenterData);
+});
+
 
 

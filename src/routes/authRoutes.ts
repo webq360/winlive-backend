@@ -19,8 +19,9 @@ import {
   getReferralStats,
   claimReferralReward,
   bindReferralCode,
-  getHostApplicationStatus,
-  applyBecomeHost,
+  getAgencyList,
+  joinAgencyRequest,
+  getHostCenterData,
 } from '../controllers/authController';
 import {
   validateUserRegistration,
@@ -117,13 +118,23 @@ router.post('/user/referral-bind', authMiddleware as any, userOnly as any, bindR
  * GET /api/auth/user/host-application
  * Get host application status & verified details
  */
-router.get('/user/host-application', authMiddleware as any, userOnly as any, getHostApplicationStatus);
+/**
+ * GET /api/auth/agency/list
+ * List of official agencies with search support
+ */
+router.get('/agency/list', getAgencyList);
 
 /**
- * POST /api/auth/user/apply-host
- * Apply to become an official host
+ * POST /api/auth/agency/join
+ * Join / Apply to an agency
  */
-router.post('/user/apply-host', authMiddleware as any, userOnly as any, applyBecomeHost);
+router.post('/agency/join', authMiddleware as any, userOnly as any, joinAgencyRequest);
+
+/**
+ * GET /api/auth/host/center
+ * Host center dynamic statistics
+ */
+router.get('/host/center', authMiddleware as any, userOnly as any, getHostCenterData);
 
 /**
  * POST /api/auth/user/logout
