@@ -29,6 +29,12 @@ interface IUserDocument extends Document {
   verificationStatus?: 'unverified' | 'pending' | 'verified';
   verifiedRealName?: string;
   verifiedDate?: Date;
+  referralCode?: string;
+  referredBy?: string;
+  invitedCount?: number;
+  activeGamersCount?: number;
+  referralEarnings?: number;
+  unclaimedReferralBonus?: number;
   joinedDate: Date;
   lastActive?: Date;
   comparePassword(password: string): Promise<boolean>;
@@ -173,6 +179,35 @@ const userSchema = new Schema<IUserDocument>(
     verifiedDate: {
       type: Date,
       default: null,
+    },
+    referralCode: {
+      type: String,
+      sparse: true,
+      index: true,
+    },
+    referredBy: {
+      type: String,
+      default: null,
+    },
+    invitedCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    activeGamersCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    referralEarnings: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    unclaimedReferralBonus: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     joinedDate: {
       type: Date,

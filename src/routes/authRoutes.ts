@@ -16,6 +16,9 @@ import {
   resetAdminPassword,
   updateUserProfile,
   verifyHost,
+  getReferralStats,
+  claimReferralReward,
+  bindReferralCode,
 } from '../controllers/authController';
 import {
   validateUserRegistration,
@@ -89,6 +92,24 @@ router.put('/user/profile', authMiddleware as any, userOnly as any, updateUserPr
  * Verify host identity
  */
 router.post('/user/verify-host', authMiddleware as any, userOnly as any, verifyHost);
+
+/**
+ * GET /api/auth/user/referral-stats
+ * Get referral stats & earnings
+ */
+router.get('/user/referral-stats', authMiddleware as any, userOnly as any, getReferralStats);
+
+/**
+ * POST /api/auth/user/referral-claim
+ * Claim unclaimed referral coins
+ */
+router.post('/user/referral-claim', authMiddleware as any, userOnly as any, claimReferralReward);
+
+/**
+ * POST /api/auth/user/referral-bind
+ * Bind friend's invitation code
+ */
+router.post('/user/referral-bind', authMiddleware as any, userOnly as any, bindReferralCode);
 
 /**
  * POST /api/auth/user/logout

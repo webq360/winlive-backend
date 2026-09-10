@@ -783,3 +783,128 @@ export const verifyHost = asyncHandler(async (req: any, res: Response) => {
 
   return responses.ok(res, 'Host verified successfully', { user: userObj });
 });
+
+/**
+ * GET REFERRAL STATS
+ */
+export const getReferralStats = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  // Ensure referral code exists
+  if (!user.referralCode) {
+    user.referralCode = `WIN${user.userId || 110000}`;
+    await user.save();
+  }
+
+  const invitees = await User.find({ referredBy: user.referralCode })
+    .select('userId username fullName avatar joinedDate level')
+    .sort({ joinedDate: -1 })
+    .limit(20);
+
+  return responses.ok(res, 'Referral stats retrieved successfully', {
+    referralCode: user.referralCode,
+    totalInvitees: user.invitedCount || invitees.length || 0,
+    activeGamers: user.activeGamersCount || 0,
+    totalBonus: user.referralEarnings || 0,
+    unclaimedReward: user.unclaimedReferralBonus || 0,
+    coins: user.coins || 0,
+    beans: user.beans || 0,
+    referredBy: user.referredBy || null,
+    inviteesList: invitees,
+  });
+});
+
+/**
+ * CLAIM REFERRAL REWARD
+ */
+export const claimReferralReward = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const unclaimed = user.unclaimedReferralBonus || 0;
+  if (unclaimed <= 0) {
+    return responses.badRequest(res, 'No unclaimed referral reward available to collect');
+  }
+
+  user.coins = (user.coins || 0) + unclaimed;
+  user.referralEarnings = (user.referralEarnings || 0) + unclaimed;
+  user.unclaimedReferralBonus = 0;
+
+  await user.save();
+
+  return responses.ok(res, `Successfully claimed ${unclaimed} Coins! 🎁✨`, {
+    claimedAmount: unclaimed,
+    coins: user.coins,
+    totalBonus: user.referralEarnings,
+    unclaimedReward: 0,
+  });
+});
+
+/**
+ * BIND REFERRAL CODE
+ */
+export const bindReferralCode = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const { code } = req.body;
+
+  if (!code || typeof code !== 'string' || code.trim().length === 0) {
+    return responses.badRequest(res, 'Please provide a valid referral code');
+  }
+
+  const cleanCode = code.trim().toUpperCase();
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  if (user.referredBy) {
+    return responses.badRequest(res, 'You have already bound an invitation code');
+  }
+
+  if (user.referralCode === cleanCode || cleanCode === `WIN${user.userId}`) {
+    return responses.badRequest(res, 'You cannot bind your own invitation code');
+  }
+
+  // Find inviter by referralCode or numeric userId
+  let inviter = await User.findOne({ referralCode: cleanCode });
+  if (!inviter) {
+    const numericId = Number(cleanCode.replace(/\D/g, ''));
+    if (numericId && !isNaN(numericId)) {
+      inviter = await User.findOne({ userId: numericId });
+    }
+  }
+
+  if (!inviter) {
+    return responses.notFound(res, 'Invalid invitation code. User not found.');
+  }
+
+  // Bind code
+  user.referredBy = inviter.referralCode || `WIN${inviter.userId}`;
+  // Welcome gift for user
+  const welcomeGiftCoins = 300;
+  user.coins = (user.coins || 0) + welcomeGiftCoins;
+  await user.save();
+
+  // Credit inviter with invite bonus
+  const inviterBonusCoins = 600;
+  inviter.invitedCount = (inviter.invitedCount || 0) + 1;
+  inviter.unclaimedReferralBonus = (inviter.unclaimedReferralBonus || 0) + inviterBonusCoins;
+  await inviter.save();
+
+  return responses.ok(res, `Invitation code bound! You received ${welcomeGiftCoins} Coins as welcome gift! 🎁`, {
+    referredBy: user.referredBy,
+    coins: user.coins,
+    rewardGiven: welcomeGiftCoins,
+  });
+});
+
