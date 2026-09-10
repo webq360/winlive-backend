@@ -25,6 +25,10 @@ interface IUserDocument extends Document {
   status: 'active' | 'inactive' | 'banned';
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
+  isVerifiedHost?: boolean;
+  verificationStatus?: 'unverified' | 'pending' | 'verified';
+  verifiedRealName?: string;
+  verifiedDate?: Date;
   joinedDate: Date;
   lastActive?: Date;
   comparePassword(password: string): Promise<boolean>;
@@ -152,6 +156,23 @@ const userSchema = new Schema<IUserDocument>(
     isPhoneVerified: {
       type: Boolean,
       default: false,
+    },
+    isVerifiedHost: {
+      type: Boolean,
+      default: false,
+    },
+    verificationStatus: {
+      type: String,
+      enum: ['unverified', 'pending', 'verified'],
+      default: 'unverified',
+    },
+    verifiedRealName: {
+      type: String,
+      default: null,
+    },
+    verifiedDate: {
+      type: Date,
+      default: null,
     },
     joinedDate: {
       type: Date,

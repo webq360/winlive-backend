@@ -14,6 +14,8 @@ import {
   verifyUserEmail,
   requestAdminPasswordReset,
   resetAdminPassword,
+  updateUserProfile,
+  verifyHost,
 } from '../controllers/authController';
 import {
   validateUserRegistration,
@@ -75,6 +77,18 @@ router.post(
  * Get current user (requires auth)
  */
 router.get('/user/me', authMiddleware as any, userOnly as any, getCurrentUser);
+
+/**
+ * PUT /api/auth/user/profile
+ * Update current user's profile
+ */
+router.put('/user/profile', authMiddleware as any, userOnly as any, updateUserProfile);
+
+/**
+ * POST /api/auth/user/verify-host
+ * Verify host identity
+ */
+router.post('/user/verify-host', authMiddleware as any, userOnly as any, verifyHost);
 
 /**
  * POST /api/auth/user/logout

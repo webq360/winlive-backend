@@ -731,3 +731,55 @@ export const resetAdminPassword = asyncHandler(async (req: Request, res: Respons
 
   return responses.ok(res, 'Password updated successfully');
 });
+
+/**
+ * UPDATE USER PROFILE
+ */
+export const updateUserProfile = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const { fullName, avatar, gender, country, bio } = req.body;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  if (fullName !== undefined) user.fullName = fullName;
+  if (avatar !== undefined) user.avatar = avatar;
+  if (gender !== undefined) user.gender = gender;
+  if (country !== undefined) user.country = country;
+  if (bio !== undefined) (user as any).bio = bio;
+
+  user.lastActive = new Date();
+  await user.save();
+
+  const userObj = user.toObject();
+  delete (userObj as any).password;
+
+  return responses.ok(res, 'Profile updated successfully', { user: userObj });
+});
+
+/**
+ * VERIFY HOST
+ */
+export const verifyHost = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const { realName } = req.body;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  user.isVerifiedHost = true;
+  user.verificationStatus = 'verified';
+  user.verifiedRealName = realName || user.fullName || user.username;
+  user.verifiedDate = new Date();
+
+  await user.save();
+
+  const userObj = user.toObject();
+  delete (userObj as any).password;
+
+  return responses.ok(res, 'Host verified successfully', { user: userObj });
+});
