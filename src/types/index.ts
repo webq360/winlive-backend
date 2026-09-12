@@ -11,8 +11,8 @@ export interface IUser extends Omit<Document, '_id'> {
   level: number;
   coins: number;
   followers: number;
-  vipStatus: 'none' | 'silver' | 'gold' | 'platinum';
-  status: 'active' | 'inactive' | 'banned';
+  vipStatus: 'none' | 'silver' | 'gold' | 'platinum' | 'diamond';
+  status: 'active' | 'inactive' | 'suspended' | 'banned';
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   joinedDate: Date;

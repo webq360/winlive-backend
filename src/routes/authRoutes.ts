@@ -21,6 +21,7 @@ import {
   bindReferralCode,
   getAgencyList,
   joinAgencyRequest,
+  leaveAgency,
   getHostCenterData,
 } from '../controllers/authController';
 import {
@@ -129,6 +130,12 @@ router.get('/agency/list', getAgencyList);
  * Join / Apply to an agency
  */
 router.post('/agency/join', authMiddleware as any, userOnly as any, joinAgencyRequest);
+
+/**
+ * POST /api/auth/agency/leave
+ * Remove / Leave current agency
+ */
+router.post('/agency/leave', authMiddleware as any, userOnly as any, leaveAgency);
 
 /**
  * GET /api/auth/host/center

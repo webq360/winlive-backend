@@ -18,6 +18,8 @@
   "author": "WinLive Team",
   "license": "MIT",
   "dependencies": {
+    "agora-access-token": "^2.0.4",
+    "agora-token": "^2.0.6",
     "axios": "^1.6.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",

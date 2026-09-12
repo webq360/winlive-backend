@@ -1,0 +1,266 @@
+import mongoose, { Document, Schema } from 'mongoose';
+
+export interface ISeat {
+  seatNumber: number;
+  label: string;
+  isHost: boolean;
+  userId?: mongoose.Types.ObjectId | string | null;
+  name: string;
+  avatar?: string | null;
+  score?: string | null;
+  isMicOn: boolean;
+  isLocked: boolean;
+  isEmpty: boolean;
+  joinedAt?: Date;
+}
+
+export interface ITopFan {
+  userId: mongoose.Types.ObjectId | string;
+  name: string;
+  avatar?: string;
+  totalGifts: number;
+  score: number;
+}
+
+export interface IRoomMessage {
+  id: string;
+  user: string;
+  userId?: string;
+  avatar?: string;
+  badge?: string | null;
+  badgeType?: string | null;
+  time: string;
+  text: string;
+  createdAt: Date;
+}
+
+export interface IRoomMusic {
+  id: string;
+  title: string;
+  artist?: string;
+  url?: string;
+  duration?: number;
+  fileName?: string;
+  size?: number;
+  uploadedBy?: string;
+  uploadedAt: Date;
+}
+
+export interface IRoom extends Document {
+  roomId: string;
+  title: string;
+  category: string;
+  host: mongoose.Types.ObjectId;
+  hostInfo: {
+    name: string;
+    username: string;
+    avatar?: string;
+    displayId?: string;
+    level?: number;
+  };
+  micCount: number;
+  isLocked: boolean;
+  lockPassword?: string;
+  settings: {
+    giftEffects: boolean;
+    voiceOn: boolean;
+    gameEntry: boolean;
+    floatOn: boolean;
+    entryEffect: boolean;
+    luckyGiftSound: boolean;
+    freeMic: boolean;
+    calculator: boolean;
+    background?: string;
+    cover?: string;
+    type?: string;
+  };
+  seats: ISeat[];
+  viewers: string[];
+  viewerCount: number;
+  flameScore: number;
+  announcements: string;
+  topFans: ITopFan[];
+  messages: IRoomMessage[];
+  bgMusics: IRoomMusic[];
+  speakRequests: Array<{
+    userId: string;
+    name: string;
+    avatar?: string;
+    requestedAt: Date;
+  }>;
+  status: 'active' | 'ended';
+  background?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const SeatSchema = new Schema<ISeat>(
+  {
+    seatNumber: { type: Number, required: true },
+    label: { type: String, required: true },
+    isHost: { type: Boolean, default: false },
+    userId: { type: Schema.Types.Mixed, default: null },
+    name: { type: String, default: 'Request' },
+    avatar: { type: String, default: null },
+    score: { type: String, default: null },
+    isMicOn: { type: Boolean, default: true },
+    isLocked: { type: Boolean, default: false },
+    isEmpty: { type: Boolean, default: true },
+    joinedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const TopFanSchema = new Schema<ITopFan>(
+  {
+    userId: { type: Schema.Types.Mixed, required: true },
+    name: { type: String, required: true },
+    avatar: { type: String, default: null },
+    totalGifts: { type: Number, default: 0 },
+    score: { type: Number, default: 0 },
+  },
+  { _id: false }
+);
+
+const RoomMessageSchema = new Schema<IRoomMessage>(
+  {
+    id: { type: String, required: true },
+    user: { type: String, required: true },
+    userId: { type: String },
+    avatar: { type: String },
+    badge: { type: String, default: null },
+    badgeType: { type: String, default: 'star' },
+    time: { type: String, required: true },
+    text: { type: String, required: true },
+    createdAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+const RoomMusicSchema = new Schema<IRoomMusic>(
+  {
+    id: { type: String, required: true },
+    title: { type: String, required: true },
+    artist: { type: String, default: 'Local Music' },
+    url: { type: String, default: '' },
+    duration: { type: Number, default: 0 },
+    fileName: { type: String },
+    size: { type: Number, default: 0 },
+    uploadedBy: { type: String },
+    uploadedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+const RoomSchema = new Schema<IRoom>(
+  {
+    roomId: {
+      type: String,
+      required: true,
+      unique: true,
+      index: true,
+    },
+    title: {
+      type: String,
+      default: 'Live Voice Party 🎉',
+      trim: true,
+    },
+    category: {
+      type: String,
+      default: 'Party',
+    },
+    host: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    hostInfo: {
+      name: { type: String, required: true },
+      username: { type: String, required: true },
+      avatar: { type: String },
+      displayId: { type: String },
+      level: { type: Number, default: 1 },
+    },
+    micCount: {
+      type: Number,
+      enum: [7, 9, 12, 15, 20, 25],
+      default: 7,
+    },
+    isLocked: {
+      type: Boolean,
+      default: false,
+    },
+    lockPassword: {
+      type: String,
+      default: null,
+    },
+    settings: {
+      giftEffects: { type: Boolean, default: true },
+      voiceOn: { type: Boolean, default: true },
+      gameEntry: { type: Boolean, default: true },
+      floatOn: { type: Boolean, default: true },
+      entryEffect: { type: Boolean, default: true },
+      luckyGiftSound: { type: Boolean, default: true },
+      freeMic: { type: Boolean, default: false },
+      calculator: { type: Boolean, default: false },
+      background: { type: String, default: null },
+      cover: { type: String, default: null },
+      type: { type: String, default: 'Chat' },
+    },
+    seats: {
+      type: [SeatSchema],
+      default: [],
+    },
+    viewers: {
+      type: [String],
+      default: [],
+    },
+    viewerCount: {
+      type: Number,
+      default: 1,
+    },
+    flameScore: {
+      type: Number,
+      default: 12500,
+    },
+    announcements: {
+      type: String,
+      default: 'Welcome everyone! Let\'s chat, make friends and enjoy together! 🎙️🔥',
+    },
+    topFans: {
+      type: [TopFanSchema],
+      default: [],
+    },
+    messages: {
+      type: [RoomMessageSchema],
+      default: [],
+    },
+    bgMusics: {
+      type: [RoomMusicSchema],
+      default: [],
+    },
+    speakRequests: [
+      {
+        userId: { type: String, required: true },
+        name: { type: String, required: true },
+        avatar: { type: String },
+        requestedAt: { type: Date, default: Date.now },
+      },
+    ],
+    status: {
+      type: String,
+      enum: ['active', 'ended'],
+      default: 'active',
+    },
+    background: {
+      type: String,
+      default: 'assets/images/voice_chat_screen_bg.png',
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+export const Room = mongoose.model<IRoom>('Room', RoomSchema);
+

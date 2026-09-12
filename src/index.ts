@@ -4,6 +4,9 @@ import dotenv from 'dotenv';
 import { connectDB } from './config/database';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import authRoutes from './routes/authRoutes';
+import userRoutes from './routes/userRoutes';
+import agencyRoutes from './routes/agencyRoutes';
+import roomRoutes from './routes/roomRoutes';
 
 // Load environment variables
 dotenv.config();
@@ -41,6 +44,9 @@ app.get('/health', (_req: any, res: any) => {
 
 // API Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/agencies', agencyRoutes);
+app.use('/api/rooms', roomRoutes);
 
 // 404 Handler
 app.use(notFoundHandler);

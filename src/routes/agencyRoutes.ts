@@ -1,0 +1,46 @@
+import { Router } from 'express';
+import {
+  applyForAgency,
+  getMyAgencyApplication,
+  getMyAgencyDetails,
+  getPublicAgencies,
+  getAdminAgencies,
+  getAgencyById,
+  createAdminAgency,
+  updateAdminAgency,
+  updateAgencyStatus,
+  deleteAgency,
+  getAgencyPendingHosts,
+  approveHostJoinRequest,
+  rejectHostJoinRequest,
+} from '../controllers/agencyController';
+import { authMiddleware } from '../middleware/auth';
+
+const router = Router();
+
+// ==========================================
+// Mobile App User Endpoints
+// ==========================================
+router.post('/apply', authMiddleware as any, applyForAgency);
+router.get('/my-application', authMiddleware as any, getMyAgencyApplication);
+router.get('/my-agency', authMiddleware as any, getMyAgencyDetails);
+router.get('/list', getPublicAgencies);
+
+// Agency Host Management Endpoints
+router.get('/hosts/pending', authMiddleware as any, getAgencyPendingHosts);
+router.post('/hosts/:hostUserId/approve', authMiddleware as any, approveHostJoinRequest);
+router.post('/hosts/:hostUserId/reject', authMiddleware as any, rejectHostJoinRequest);
+
+// ==========================================
+// Admin Dashboard Endpoints
+
+// ==========================================
+router.get('/admin/list', getAdminAgencies);
+router.get('/admin/:id', getAgencyById);
+router.post('/admin/create', createAdminAgency);
+router.put('/admin/:id', updateAdminAgency);
+router.patch('/admin/:id/status', updateAgencyStatus);
+router.delete('/admin/:id', deleteAgency);
+
+export default router;
+

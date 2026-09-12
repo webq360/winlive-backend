@@ -21,8 +21,8 @@ interface IUserDocument extends Document {
   following?: number;
   visited?: number;
   visitors?: number;
-  vipStatus: 'none' | 'silver' | 'gold' | 'platinum';
-  status: 'active' | 'inactive' | 'banned';
+  vipStatus: 'none' | 'silver' | 'gold' | 'platinum' | 'diamond';
+  status: 'active' | 'inactive' | 'suspended' | 'banned';
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   isVerifiedHost?: boolean;
@@ -45,6 +45,8 @@ interface IUserDocument extends Document {
   unclaimedReferralBonus?: number;
   joinedDate: Date;
   lastActive?: Date;
+  suspendedUntil?: Date | null;
+  suspensionReason?: string | null;
   comparePassword(password: string): Promise<boolean>;
 }
 
@@ -155,13 +157,22 @@ const userSchema = new Schema<IUserDocument>(
     },
     vipStatus: {
       type: String,
-      enum: ['none', 'silver', 'gold', 'platinum'],
+      enum: ['none', 'silver', 'gold', 'platinum', 'diamond'],
       default: 'none',
     },
     status: {
       type: String,
-      enum: ['active', 'inactive', 'banned'],
+      enum: ['active', 'inactive', 'suspended', 'banned'],
       default: 'active',
+    },
+    suspendedUntil: {
+      type: Date,
+      default: null,
+    },
+    suspensionReason: {
+      type: String,
+      default: null,
+      trim: true,
     },
     isEmailVerified: {
       type: Boolean,
