@@ -73,10 +73,11 @@ app.use(
   cors({
     origin: [
       process.env.ADMIN_DASHBOARD_URL || 'http://localhost:3000',
-      process.env.MOBILE_APP_URL || 'http://localhost:8081',
+      process.env.MOBILE_APP_URL || 'https://winlive-backend.vercel.app',
       'http://localhost:3000',
       'http://localhost:8081',
       'http://192.168.0.100:5000',  // Allow device access
+      'https://winlive-backend.vercel.app',
       /^http:\/\/192\.168\.\d+\.\d+:\d+$/,  // Allow any local IP
     ],
     credentials: true,
