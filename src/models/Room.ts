@@ -90,6 +90,10 @@ export interface IRoom extends Document {
   }>;
   status: 'active' | 'ended';
   background?: string;
+  country?: string;
+  tag?: string;
+  image?: string;
+  isFeatured?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -255,6 +259,22 @@ const RoomSchema = new Schema<IRoom>(
     background: {
       type: String,
       default: 'assets/images/voice_chat_screen_bg.png',
+    },
+    country: {
+      type: String,
+      default: 'Bangladesh',
+    },
+    tag: {
+      type: String,
+      default: 'Party',
+    },
+    image: {
+      type: String,
+      default: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80',
+    },
+    isFeatured: {
+      type: Boolean,
+      default: false,
     },
   },
   {

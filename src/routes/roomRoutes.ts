@@ -9,6 +9,9 @@ import {
   sendRoomGift,
   requestToSpeak,
   getRoomList,
+  createRoomAdmin,
+  updateRoomAdmin,
+  deleteRoomAdmin,
   getRoomMusic,
   uploadRoomMusic,
   deleteRoomMusic,
@@ -20,7 +23,11 @@ const router = Router();
 
 // Room routes
 router.get('/', getRoomList);
+router.post('/', createRoomAdmin);
 router.get('/:roomId', getRoomDetails);
+router.put('/:roomId', updateRoomAdmin);
+router.patch('/:roomId', updateRoomAdmin);
+router.delete('/:roomId', deleteRoomAdmin);
 router.get('/:roomId/agora-token', optionalAuth as any, getAgoraToken);
 router.post('/:roomId/join', optionalAuth as any, joinRoom);
 router.post('/:roomId/leave', optionalAuth as any, leaveRoom);

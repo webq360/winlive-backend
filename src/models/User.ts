@@ -14,11 +14,18 @@ interface IUserDocument extends Document {
   googleId?: string;
   password?: string;
   avatar?: string;
+  coverImage?: string;
+  bio?: string;
   level: number;
+  richLevel?: number;
+  charmLevel?: number;
+  monthlySend?: string;
+  monthlyReceived?: string;
   coins: number;
   beans?: number;
   followers: number;
   following?: number;
+  friends?: number;
   visited?: number;
   visitors?: number;
   vipStatus: 'none' | 'silver' | 'gold' | 'platinum' | 'diamond';
@@ -47,6 +54,7 @@ interface IUserDocument extends Document {
   lastActive?: Date;
   suspendedUntil?: Date | null;
   suspensionReason?: string | null;
+  blockedUsers?: string[];
   comparePassword(password: string): Promise<boolean>;
 }
 
@@ -119,11 +127,41 @@ const userSchema = new Schema<IUserDocument>(
       type: String,
       default: null,
     },
+    coverImage: {
+      type: String,
+      default: null,
+    },
+    bio: {
+      type: String,
+      default: null,
+      maxlength: [200, 'Bio cannot exceed 200 characters'],
+    },
     level: {
       type: Number,
       default: 1,
       min: 1,
       max: 99,
+    },
+    richLevel: {
+      type: Number,
+      default: 0,
+    },
+    charmLevel: {
+      type: Number,
+      default: 1,
+    },
+    monthlySend: {
+      type: String,
+      default: '114K',
+    },
+    monthlyReceived: {
+      type: String,
+      default: '15.8K',
+    },
+    friends: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     coins: {
       type: Number,
@@ -271,6 +309,10 @@ const userSchema = new Schema<IUserDocument>(
     lastActive: {
       type: Date,
       default: Date.now,
+    },
+    blockedUsers: {
+      type: [String],
+      default: [],
     },
   },
   {

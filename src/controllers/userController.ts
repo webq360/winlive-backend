@@ -1,5 +1,9 @@
+import mongoose from 'mongoose';
 import { Request, Response } from 'express';
 import { User } from '../models/User';
+import { Room } from '../models/Room';
+import { Agency } from '../models/Agency';
+import { Report } from '../models/Report';
 import { responses } from '../utils/response';
 
 /**
@@ -122,39 +126,153 @@ export const getUsers = async (req: Request, res: Response) => {
 };
 
 /**
- * Get single user by ID
+ * Get single user by ID / userId / username
  */
 export const getUserById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const user: any = await User.findById(id).lean();
+    let user: any = null;
+
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      user = await User.findById(id).lean();
+    }
+    if (!user && !isNaN(Number(id))) {
+      user = await User.findOne({ userId: Number(id) }).lean();
+    }
+    if (!user) {
+      user = await User.findOne({ username: id }).lean();
+    }
 
     if (!user) {
       return responses.notFound(res, 'User not found');
     }
 
+    // Check if user is an approved agency host or agency owner
+    const isAgencyHost = !!(
+      (user.agencyCode && user.agencyJoinStatus === 'approved') ||
+      user.isVerifiedHost ||
+      (await Agency.exists({
+        $or: [
+          { ownerId: user._id, status: 'approved' },
+          ...(user.userId ? [{ ownerUserId: String(user.userId), status: 'approved' }] : []),
+        ],
+      }))
+    );
+
+    // Check if user has an active voice room (Only for agency hosts)
+    let activeRoom: any = null;
+    if (isAgencyHost) {
+      try {
+        activeRoom = await Room.findOne({
+          $or: [
+            { host: user._id },
+            { 'hostInfo.displayId': String(user.userId) },
+            { roomId: `room_${user.userId}` },
+            { roomId: String(user.userId) },
+          ],
+          status: 'active',
+        }).lean();
+      } catch (err) {
+        console.warn('Could not query active room:', err);
+      }
+    }
+
+    const rawUserId = user.userId || 5299148;
+    const displayName = user.fullName || user.username || 'User';
+    const avatarUrl = user.avatar || user.coverImage || '';
+    const coverUrl = user.coverImage || user.avatar || '';
+
+    // Query dynamic top 3 coin contributors from database
+    let topContributors: any[] = [];
+    try {
+      const topUsers = await User.find({ _id: { $ne: user._id } })
+        .sort({ coins: -1, level: -1 })
+        .limit(3)
+        .select('username fullName avatar coins userId')
+        .lean();
+
+      const crownIcons = ['👑', '🥈', '🥉'];
+      const crownColors = ['#FFD700', '#C0C0C0', '#CD7F32'];
+
+      if (topUsers && topUsers.length > 0) {
+        topContributors = topUsers.map((u: any, idx: number) => {
+          const coinVal = u.coins || 0;
+          const formattedCoins = coinVal >= 1000
+            ? `${(coinVal / 1000).toFixed(1)}K Coins`
+            : `${coinVal} Coins`;
+          return {
+            rank: idx + 1,
+            userId: String(u.userId || u._id),
+            name: u.fullName || u.username || `User ${u.userId || idx + 1}`,
+            avatar: u.avatar || '',
+            amount: formattedCoins,
+            crown: crownIcons[idx] || '👑',
+            crownColor: crownColors[idx] || '#FFD700',
+          };
+        });
+      }
+    } catch (err) {
+      console.warn('Error querying top contributors:', err);
+    }
+
+    const defaultMedals = [
+      { id: '1m', name: '1 Million', label: '1M', color: '#FFD54F', subColor: '#FFA000' },
+      { id: '50k', name: '50k Club', label: '50', subText: '50k', color: '#90CAF9', subColor: '#1976D2' },
+      { id: '100twd', name: '100 TWD', label: '100', subText: '100 TWD', color: '#E040FB', subColor: '#7B1FA2' },
+      { id: 'awaz', name: 'Awaz 1M', label: 'Awaz', subText: '1M', color: '#7C4DFF', subColor: '#311B92' },
+      { id: '100k', name: '100k Club', label: '100', subText: '100k', color: '#64FFDA', subColor: '#00BFA5' },
+    ];
+
+    const richLv = user.richLevel ?? Math.floor((user.level || 1) / 2);
+    const charmLv = user.charmLevel ?? (user.level || 1);
+
     return responses.ok(res, 'User details retrieved', {
       id: user._id.toString(),
       _id: user._id.toString(),
-      userId: user.userId,
+      userId: user.userId || rawUserId,
       username: user.username,
-      fullName: user.fullName || user.username,
+      fullName: displayName,
       email: user.email,
       phone: user.phone || 'N/A',
-      gender: user.gender || 'Not specified',
+      gender: user.gender || 'Male',
       country: user.country || 'Bangladesh',
-      avatar: user.avatar || null,
+      dateOfBirth: user.dateOfBirth ? new Date(user.dateOfBirth).toISOString().split('T')[0] : null,
+      age: user.age || null,
+      bio: user.bio || '',
+      avatar: avatarUrl,
+      coverImage: coverUrl,
       level: user.level || 1,
+      richLevel: richLv,
+      charmLevel: charmLv,
+      monthlySend: user.monthlySend || (user.coins ? `${(user.coins / 1000).toFixed(0)}K` : '0'),
+      monthlyReceived: user.monthlyReceived || (user.beans ? `${(user.beans / 1000).toFixed(1)}K` : '0'),
       coins: user.coins || 0,
       beans: user.beans || 0,
-      followers: user.followers || 0,
-      following: user.following || 0,
+      followers: user.followers !== undefined && user.followers !== null ? user.followers : 0,
+      following: user.following !== undefined && user.following !== null ? user.following : 0,
+      friends: user.friends !== undefined && user.friends !== null ? user.friends : 0,
+      visited: user.visited || 0,
+      visitors: user.visitors || 0,
       vipStatus: user.vipStatus || 'none',
+      isVerifiedHost: user.isVerifiedHost || user.verificationStatus === 'verified' || false,
+      isAgencyHost,
+      hasRoom: isAgencyHost && !!activeRoom,
+      agencyName: user.agencyName || null,
+      agencyCode: user.agencyCode || null,
+      agencyJoinStatus: user.agencyJoinStatus || 'none',
       status: user.status || 'active',
       isEmailVerified: user.isEmailVerified || false,
       isPhoneVerified: user.isPhoneVerified || false,
       joinedDate: user.joinedDate || user.createdAt,
       lastActive: user.lastActive || user.updatedAt,
+      topContributors: topContributors,
+      medals: defaultMedals,
+      roomInfo: (isAgencyHost && activeRoom) ? {
+        roomId: activeRoom.roomId,
+        title: activeRoom.title,
+        seats: `${activeRoom.seats?.filter((s: any) => !s.isEmpty)?.length || 8}/9`,
+        listeners: activeRoom.listenersCount ? `${activeRoom.listenersCount}` : '1.4K',
+      } : null,
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to fetch user');
@@ -602,3 +720,313 @@ export const getAdminHosts = async (req: Request, res: Response) => {
     return responses.serverError(res, error.message || 'Failed to fetch hosts');
   }
 };
+
+/**
+ * Toggle follow user
+ */
+export const toggleFollowUser = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { isFollowing, currentUserId } = req.body;
+    const effectiveCurrentUserId = currentUserId || (req as any).user?.id || (req as any).user?._id;
+
+    let targetUser: any = null;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      targetUser = await User.findById(id);
+    }
+    if (!targetUser && !isNaN(Number(id))) {
+      targetUser = await User.findOne({ userId: Number(id) });
+    }
+    if (!targetUser) {
+      targetUser = await User.findOne({ username: id });
+    }
+
+    if (!targetUser) {
+      return responses.notFound(res, 'User not found');
+    }
+
+    const currentlyFollowing = typeof isFollowing === 'boolean' ? isFollowing : false;
+    const newFollowingState = !currentlyFollowing;
+
+    if (newFollowingState) {
+      targetUser.followers = (targetUser.followers || 0) + 1;
+    } else {
+      targetUser.followers = Math.max(0, (targetUser.followers || 1) - 1);
+    }
+
+    await targetUser.save();
+
+    // Also update current follower user's following count
+    if (effectiveCurrentUserId) {
+      const followerUser = await User.findOne({
+        $or: [
+          mongoose.Types.ObjectId.isValid(effectiveCurrentUserId) ? { _id: effectiveCurrentUserId } : null,
+          { userId: !isNaN(Number(effectiveCurrentUserId)) ? Number(effectiveCurrentUserId) : -1 },
+          { username: effectiveCurrentUserId },
+        ].filter(Boolean) as any[],
+      });
+      if (followerUser) {
+        if (newFollowingState) {
+          followerUser.following = (followerUser.following || 0) + 1;
+        } else {
+          followerUser.following = Math.max(0, (followerUser.following || 1) - 1);
+        }
+        await followerUser.save();
+      }
+    }
+
+    return responses.ok(res, newFollowingState ? 'Followed successfully' : 'Unfollowed successfully', {
+      isFollowing: newFollowingState,
+      followersCount: targetUser.followers,
+      followingCount: targetUser.following || 0,
+      friendsCount: targetUser.friends || 0,
+      userId: targetUser.userId,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to toggle follow status');
+  }
+};
+
+/**
+ * Get user top contributors
+ */
+export const getUserContributors = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    let targetUser: any = null;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      targetUser = await User.findById(id).lean();
+    }
+    if (!targetUser && !isNaN(Number(id))) {
+      targetUser = await User.findOne({ userId: Number(id) }).lean();
+    }
+
+    const excludeId = targetUser?._id;
+    const topUsers = await User.find(excludeId ? { _id: { $ne: excludeId } } : {})
+      .sort({ coins: -1, level: -1 })
+      .limit(3)
+      .select('username fullName avatar coins userId')
+      .lean();
+
+    const crownIcons = ['👑', '🥈', '🥉'];
+    const crownColors = ['#FFD700', '#C0C0C0', '#CD7F32'];
+
+    let contributors: any[] = [];
+    if (topUsers && topUsers.length > 0) {
+      contributors = topUsers.map((u: any, idx: number) => {
+        const coinVal = u.coins || 0;
+        const formattedCoins = coinVal >= 1000
+          ? `${(coinVal / 1000).toFixed(1)}K Coins`
+          : `${coinVal} Coins`;
+        return {
+          rank: idx + 1,
+          userId: String(u.userId || u._id),
+          name: u.fullName || u.username || `User ${u.userId || idx + 1}`,
+          avatar: u.avatar || '',
+          amount: formattedCoins,
+          crown: crownIcons[idx] || '👑',
+          crownColor: crownColors[idx] || '#FFD700',
+        };
+      });
+    }
+
+    return responses.ok(res, 'User contributors retrieved', {
+      contributors,
+      targetUserId: id,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to fetch contributors');
+  }
+};
+
+/**
+ * Toggle block/unblock status for a target user
+ * POST /api/users/:id/block
+ */
+export const toggleBlockUser = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const effectiveCurrentUserId = req.body.currentUserId || (req as any).user?.id || (req as any).user?._id;
+    const { currentlyBlocked } = req.body;
+
+    const targetUserIdStr = id.toString();
+
+    // Resolve target user if exists
+    const targetUser = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(targetUserIdStr) ? { _id: targetUserIdStr } : null,
+        { userId: !isNaN(Number(targetUserIdStr)) ? Number(targetUserIdStr) : -1 },
+        { username: targetUserIdStr },
+      ].filter(Boolean) as any[],
+    });
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          targetUserIdStr,
+          targetUser?._id?.toString(),
+          targetUser?.userId !== undefined ? targetUser.userId.toString() : null,
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    let isBlocked = currentlyBlocked !== undefined ? !currentlyBlocked : true;
+    let blockerUser: any = null;
+
+    if (effectiveCurrentUserId) {
+      blockerUser = await User.findOne({
+        $or: [
+          mongoose.Types.ObjectId.isValid(effectiveCurrentUserId) ? { _id: effectiveCurrentUserId } : null,
+          { userId: !isNaN(Number(effectiveCurrentUserId)) ? Number(effectiveCurrentUserId) : -1 },
+          { username: effectiveCurrentUserId },
+        ].filter(Boolean) as any[],
+      });
+
+      if (blockerUser) {
+        if (!blockerUser.blockedUsers) {
+          blockerUser.blockedUsers = [];
+        }
+
+        const isCurrentlyBlocked = blockerUser.blockedUsers.some((blockedId: string) =>
+          targetIds.includes(blockedId)
+        );
+
+        if (isCurrentlyBlocked) {
+          // Unblock
+          blockerUser.blockedUsers = blockerUser.blockedUsers.filter(
+            (blockedId: string) => !targetIds.includes(blockedId)
+          );
+          isBlocked = false;
+        } else {
+          // Block - store primary identifier
+          const canonicalId = targetUser?._id?.toString() || targetUserIdStr;
+          blockerUser.blockedUsers.push(canonicalId);
+          if (targetUser?.userId && !blockerUser.blockedUsers.includes(targetUser.userId.toString())) {
+            blockerUser.blockedUsers.push(targetUser.userId.toString());
+          }
+          isBlocked = true;
+        }
+
+        await blockerUser.save();
+      }
+    }
+
+    return responses.ok(
+      res,
+      isBlocked ? 'User blocked successfully' : 'User unblocked successfully',
+      {
+        isBlocked,
+        targetUserId: targetUserIdStr,
+        blockedUsers: blockerUser?.blockedUsers || [],
+      }
+    );
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to toggle block status');
+  }
+};
+
+/**
+ * Check if a target user is blocked
+ * GET /api/users/:id/block-status
+ */
+export const checkBlockStatus = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const effectiveCurrentUserId =
+      (req.query.currentUserId as string) || (req as any).user?.id || (req as any).user?._id;
+
+    const targetUserIdStr = id.toString();
+
+    // Resolve target user if exists
+    const targetUser = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(targetUserIdStr) ? { _id: targetUserIdStr } : null,
+        { userId: !isNaN(Number(targetUserIdStr)) ? Number(targetUserIdStr) : -1 },
+        { username: targetUserIdStr },
+      ].filter(Boolean) as any[],
+    });
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          targetUserIdStr,
+          targetUser?._id?.toString(),
+          targetUser?.userId !== undefined ? targetUser.userId.toString() : null,
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    let isBlocked = false;
+    if (effectiveCurrentUserId) {
+      const blockerUser = await User.findOne({
+        $or: [
+          mongoose.Types.ObjectId.isValid(effectiveCurrentUserId) ? { _id: effectiveCurrentUserId } : null,
+          { userId: !isNaN(Number(effectiveCurrentUserId)) ? Number(effectiveCurrentUserId) : -1 },
+          { username: effectiveCurrentUserId },
+        ].filter(Boolean) as any[],
+      });
+
+      if (blockerUser && blockerUser.blockedUsers) {
+        isBlocked = blockerUser.blockedUsers.some((blockedId: string) =>
+          targetIds.includes(blockedId)
+        );
+      }
+    }
+
+    return responses.ok(res, 'Block status retrieved', {
+      isBlocked,
+      targetUserId: targetUserIdStr,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to check block status');
+  }
+};
+
+/**
+ * Submit user report
+ * POST /api/users/:id/report
+ */
+export const submitUserReport = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { reason, description, reporterId, reporterName } = req.body;
+    const effectiveReporterId = reporterId || (req as any).user?.id || (req as any).user?._id;
+
+    if (!reason) {
+      return responses.badRequest(res, 'Report reason is required');
+    }
+
+    const targetUserIdStr = id.toString();
+    const targetUser = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(targetUserIdStr) ? { _id: targetUserIdStr } : null,
+        { userId: !isNaN(Number(targetUserIdStr)) ? Number(targetUserIdStr) : -1 },
+        { username: targetUserIdStr },
+      ].filter(Boolean) as any[],
+    });
+
+    const report = new Report({
+      reporterId: effectiveReporterId || null,
+      reporterName: reporterName || (req as any).user?.name || (req as any).user?.username || 'Anonymous User',
+      reportedUserId: targetUser?._id?.toString() || targetUserIdStr,
+      targetUserId: targetUser?.userId ? targetUser.userId.toString() : targetUserIdStr,
+      targetUserName: targetUser?.fullName || targetUser?.username || 'User',
+      reason: reason.trim(),
+      description: description ? description.trim() : '',
+      status: 'pending',
+    });
+
+    await report.save();
+
+    return responses.created(res, 'Report submitted successfully. Our moderation team will review it.', {
+      id: report._id.toString(),
+      reportId: report._id.toString(),
+      reason: report.reason,
+      status: report.status,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to submit report');
+  }
+};
+

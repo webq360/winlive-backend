@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { optionalAuth } from '../middleware/auth';
 import {
   getUsers,
   getAdminHosts,
@@ -8,6 +9,11 @@ import {
   updateUserStatus,
   updateUserCoins,
   deleteUser,
+  toggleFollowUser,
+  getUserContributors,
+  toggleBlockUser,
+  checkBlockStatus,
+  submitUserReport,
 } from '../controllers/userController';
 
 const router = Router();
@@ -16,6 +22,11 @@ const router = Router();
 router.get('/', getUsers);
 router.get('/hosts', getAdminHosts);
 router.get('/:id', getUserById);
+router.get('/:id/contributors', getUserContributors);
+router.get('/:id/block-status', optionalAuth, checkBlockStatus);
+router.post('/:id/follow', toggleFollowUser);
+router.post('/:id/block', optionalAuth, toggleBlockUser);
+router.post('/:id/report', optionalAuth, submitUserReport);
 router.post('/', createUser);
 router.put('/:id', updateUser);
 router.patch('/:id/status', updateUserStatus);

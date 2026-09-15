@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { Agency } from '../models/Agency';
 import { User } from '../models/User';
+import { Room } from '../models/Room';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
 
@@ -586,7 +587,40 @@ export const approveHostJoinRequest = asyncHandler(async (req: any, res: Respons
     await Agency.updateOne({ agencyCode: user.agencyCode }, { $set: { totalHosts: liveHosts } });
   }
 
-  return responses.ok(res, `Host ${user.fullName || user.username} has been approved successfully.`, {
+  // Ensure their single official Voice Chat Room exists
+  const existingRoom = await Room.findOne({
+    $or: [
+      { host: user._id },
+      { 'hostInfo.displayId': String(user.userId) },
+      { roomId: `room_${user.userId}` },
+    ],
+  });
+
+  if (!existingRoom) {
+    const hostInfo = {
+      name: user.fullName || user.username || 'Host',
+      username: user.username,
+      avatar: user.avatar || '',
+      displayId: String(user.userId || user._id),
+      level: user.level || 1,
+    };
+    await Room.create({
+      roomId: `room_${user.userId || user._id}`,
+      title: `${hostInfo.name}'s Voice Chat Room 🎙️`,
+      host: user._id,
+      hostInfo,
+      micCount: 7,
+      isLocked: false,
+      viewerCount: 1,
+      flameScore: 0,
+      announcements: 'Welcome to my official Agency Voice Chat Room! 🎙️✨',
+      topFans: [],
+      bgMusics: [],
+      status: 'active',
+    });
+  }
+
+  return responses.ok(res, `Host ${user.fullName || user.username} has been approved successfully. Voice Chat Room is activated!`, {
     user,
   });
 });

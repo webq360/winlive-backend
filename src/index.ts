@@ -7,6 +7,8 @@ import authRoutes from './routes/authRoutes';
 import userRoutes from './routes/userRoutes';
 import agencyRoutes from './routes/agencyRoutes';
 import roomRoutes from './routes/roomRoutes';
+import messageRoutes from './routes/messageRoutes';
+import momentRoutes from './routes/momentRoutes';
 
 // Load environment variables
 dotenv.config();
@@ -19,8 +21,8 @@ const PORT = process.env.PORT || 5000;
 const NODE_ENV = process.env.NODE_ENV || 'development';
 
 // Middleware
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(
   cors({
     origin: [
@@ -47,6 +49,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/agencies', agencyRoutes);
 app.use('/api/rooms', roomRoutes);
+app.use('/api/messages', messageRoutes);
+app.use('/api/moments', momentRoutes);
 
 // 404 Handler
 app.use(notFoundHandler);

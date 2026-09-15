@@ -1,4 +1,4 @@
-import { Response, NextFunction } from 'express';
+import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken } from '../utils/jwt';
 import { responses } from '../utils/response';
 import { AuthenticatedRequest } from '../types';
@@ -7,7 +7,7 @@ import { AuthenticatedRequest } from '../types';
  * Auth Middleware - Verify JWT Token
  */
 export const authMiddleware = (
-  req: AuthenticatedRequest,
+  req: Request | AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ) => {
@@ -31,7 +31,7 @@ export const authMiddleware = (
  * Admin Only Middleware
  */
 export const adminOnly = (
-  req: AuthenticatedRequest,
+  req: Request | AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ) => {
@@ -50,7 +50,7 @@ export const adminOnly = (
  * User Only Middleware
  */
 export const userOnly = (
-  req: AuthenticatedRequest,
+  req: Request | AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ) => {
@@ -69,7 +69,7 @@ export const userOnly = (
  * Optional Auth Middleware
  */
 export const optionalAuth = (
-  req: AuthenticatedRequest,
+  req: Request | AuthenticatedRequest,
   _res: Response,
   next: NextFunction
 ) => {
