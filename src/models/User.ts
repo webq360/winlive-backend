@@ -44,6 +44,8 @@ interface IUserDocument extends Document {
   agencyJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   agencyJoinDate?: Date;
   hostMetrics?: any;
+  hasActiveRoom?: boolean;
+  activeRoomId?: string | null;
   referralCode?: string;
   referredBy?: string;
   invitedCount?: number;
@@ -55,6 +57,7 @@ interface IUserDocument extends Document {
   suspendedUntil?: Date | null;
   suspensionReason?: string | null;
   blockedUsers?: string[];
+  fcmToken?: string; // Firebase Cloud Messaging token for push notifications
   comparePassword(password: string): Promise<boolean>;
 }
 
@@ -273,6 +276,14 @@ const userSchema = new Schema<IUserDocument>(
       type: Schema.Types.Mixed,
       default: null,
     },
+    hasActiveRoom: {
+      type: Boolean,
+      default: false,
+    },
+    activeRoomId: {
+      type: String,
+      default: null,
+    },
     referralCode: {
       type: String,
       sparse: true,
@@ -313,6 +324,11 @@ const userSchema = new Schema<IUserDocument>(
     blockedUsers: {
       type: [String],
       default: [],
+    },
+    fcmToken: {
+      type: String,
+      sparse: true,
+      default: undefined,
     },
   },
   {

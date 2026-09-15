@@ -11,15 +11,40 @@ import {
   getRoomList,
   createRoomAdmin,
   updateRoomAdmin,
-  deleteRoomAdmin,
   getRoomMusic,
   uploadRoomMusic,
   deleteRoomMusic,
+  checkRoomEligibility,
+  createRoom,
+  deleteRoom,
+  getAvailableCountries,
+  cleanupDuplicateRooms,
+  uploadRoomCoverImage,
+  approveMicRequest,
+  rejectMicRequest,
+  getMicRequests,
+  getWhitelist,
+  addToWhitelist,
+  removeFromWhitelist,
+  getBlacklist,
+  addToBlacklist,
+  removeFromBlacklist,
 } from '../controllers/roomController';
 import { getAgoraToken } from '../controllers/agoraController';
 import { optionalAuth } from '../middleware/auth';
+import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
+
+// Room eligibility and creation
+router.get('/check-eligibility', optionalAuth as any, checkRoomEligibility);
+router.post('/create', optionalAuth as any, createRoom);
+
+// Admin cleanup (remove duplicates - max 1 room per user)
+router.post('/cleanup/duplicate-rooms', cleanupDuplicateRooms);
+
+// Get available countries
+router.get('/countries', getAvailableCountries);
 
 // Room routes
 router.get('/', getRoomList);
@@ -27,7 +52,7 @@ router.post('/', createRoomAdmin);
 router.get('/:roomId', getRoomDetails);
 router.put('/:roomId', updateRoomAdmin);
 router.patch('/:roomId', updateRoomAdmin);
-router.delete('/:roomId', deleteRoomAdmin);
+router.delete('/:roomId', optionalAuth as any, deleteRoom);
 router.get('/:roomId/agora-token', optionalAuth as any, getAgoraToken);
 router.post('/:roomId/join', optionalAuth as any, joinRoom);
 router.post('/:roomId/leave', optionalAuth as any, leaveRoom);
@@ -37,11 +62,29 @@ router.post('/:roomId/messages', optionalAuth as any, sendRoomMessage);
 router.post('/:roomId/gifts', optionalAuth as any, sendRoomGift);
 router.post('/:roomId/request-speak', optionalAuth as any, requestToSpeak);
 
+// Mic Request Management (Approval/Rejection for Mic Model)
+router.get('/:roomId/mic-requests', optionalAuth as any, getMicRequests);
+router.post('/:roomId/mic-requests/approve', optionalAuth as any, approveMicRequest);
+router.post('/:roomId/mic-requests/reject', optionalAuth as any, rejectMicRequest);
+
+// Whitelist/Blacklist Management Routes
+router.get('/:roomId/whitelist', optionalAuth as any, getWhitelist);
+router.post('/:roomId/whitelist/add', optionalAuth as any, addToWhitelist);
+router.post('/:roomId/whitelist/remove', optionalAuth as any, removeFromWhitelist);
+router.get('/:roomId/blacklist', optionalAuth as any, getBlacklist);
+router.post('/:roomId/blacklist/add', optionalAuth as any, addToBlacklist);
+router.post('/:roomId/blacklist/remove', optionalAuth as any, removeFromBlacklist);
+
 // Background Music Playlist Routes
 router.get('/:roomId/music', optionalAuth as any, getRoomMusic);
 router.post('/:roomId/music', optionalAuth as any, uploadRoomMusic);
 router.delete('/:roomId/music/:musicId', optionalAuth as any, deleteRoomMusic);
 
+// Room Cover Image Upload
+router.post('/:roomId/upload-cover-image', optionalAuth as any, uploadImage.single('image'), uploadRoomCoverImage);
+
+// Room Admin Routes
+router.post('/:roomId/admins', createRoomAdmin);
+router.put('/:roomId/admins/:adminId', updateRoomAdmin);
+
 export default router;
-
-

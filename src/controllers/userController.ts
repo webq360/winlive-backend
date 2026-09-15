@@ -2,7 +2,6 @@ import mongoose from 'mongoose';
 import { Request, Response } from 'express';
 import { User } from '../models/User';
 import { Room } from '../models/Room';
-import { Agency } from '../models/Agency';
 import { Report } from '../models/Report';
 import { responses } from '../utils/response';
 
@@ -147,34 +146,19 @@ export const getUserById = async (req: Request, res: Response) => {
       return responses.notFound(res, 'User not found');
     }
 
-    // Check if user is an approved agency host or agency owner
-    const isAgencyHost = !!(
-      (user.agencyCode && user.agencyJoinStatus === 'approved') ||
-      user.isVerifiedHost ||
-      (await Agency.exists({
-        $or: [
-          { ownerId: user._id, status: 'approved' },
-          ...(user.userId ? [{ ownerUserId: String(user.userId), status: 'approved' }] : []),
-        ],
-      }))
-    );
-
-    // Check if user has an active voice room (Only for agency hosts)
+    // Check if user has an active voice room
     let activeRoom: any = null;
-    if (isAgencyHost) {
-      try {
-        activeRoom = await Room.findOne({
-          $or: [
-            { host: user._id },
-            { 'hostInfo.displayId': String(user.userId) },
-            { roomId: `room_${user.userId}` },
-            { roomId: String(user.userId) },
-          ],
-          status: 'active',
-        }).lean();
-      } catch (err) {
-        console.warn('Could not query active room:', err);
-      }
+    try {
+      activeRoom = await Room.findOne({
+        $or: [
+          { host: user._id },
+          { 'hostInfo.displayId': String(user.userId) },
+          { roomId: `room_${user.userId}` },
+        ],
+        status: 'active',
+      }).lean();
+    } catch (err) {
+      console.warn('Could not query active room:', err);
     }
 
     const rawUserId = user.userId || 5299148;
@@ -255,11 +239,8 @@ export const getUserById = async (req: Request, res: Response) => {
       visitors: user.visitors || 0,
       vipStatus: user.vipStatus || 'none',
       isVerifiedHost: user.isVerifiedHost || user.verificationStatus === 'verified' || false,
-      isAgencyHost,
-      hasRoom: isAgencyHost && !!activeRoom,
       agencyName: user.agencyName || null,
       agencyCode: user.agencyCode || null,
-      agencyJoinStatus: user.agencyJoinStatus || 'none',
       status: user.status || 'active',
       isEmailVerified: user.isEmailVerified || false,
       isPhoneVerified: user.isPhoneVerified || false,
@@ -267,12 +248,19 @@ export const getUserById = async (req: Request, res: Response) => {
       lastActive: user.lastActive || user.updatedAt,
       topContributors: topContributors,
       medals: defaultMedals,
-      roomInfo: (isAgencyHost && activeRoom) ? {
+      roomInfo: activeRoom ? {
         roomId: activeRoom.roomId,
         title: activeRoom.title,
+        category: activeRoom.category || 'PARTY',
         seats: `${activeRoom.seats?.filter((s: any) => !s.isEmpty)?.length || 8}/9`,
         listeners: activeRoom.listenersCount ? `${activeRoom.listenersCount}` : '1.4K',
-      } : null,
+      } : {
+        roomId: `room_${rawUserId}`,
+        title: `${displayName}'s Audio Party 🎙️✨`,
+        category: 'PARTY',
+        seats: '8/9',
+        listeners: '1.4K',
+      },
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to fetch user');

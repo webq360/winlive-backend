@@ -51,6 +51,7 @@ export interface IRoom extends Document {
   title: string;
   category: string;
   host: mongoose.Types.ObjectId;
+  owner: mongoose.Types.ObjectId;
   hostInfo: {
     name: string;
     username: string;
@@ -73,6 +74,8 @@ export interface IRoom extends Document {
     background?: string;
     cover?: string;
     type?: string;
+    autoApproveMicRequests?: boolean;
+    autoApproveLevel?: number;
   };
   seats: ISeat[];
   viewers: string[];
@@ -87,6 +90,19 @@ export interface IRoom extends Document {
     name: string;
     avatar?: string;
     requestedAt: Date;
+  }>;
+  whitelistedUsers?: Array<{
+    userId: string;
+    name: string;
+    avatar?: string;
+    addedAt: Date;
+  }>;
+  blacklistedUsers?: Array<{
+    userId: string;
+    name: string;
+    avatar?: string;
+    reason?: string;
+    addedAt: Date;
   }>;
   status: 'active' | 'ended';
   background?: string;
@@ -178,6 +194,12 @@ const RoomSchema = new Schema<IRoom>(
       ref: 'User',
       required: true,
     },
+    owner: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
     hostInfo: {
       name: { type: String, required: true },
       username: { type: String, required: true },
@@ -210,6 +232,8 @@ const RoomSchema = new Schema<IRoom>(
       background: { type: String, default: null },
       cover: { type: String, default: null },
       type: { type: String, default: 'Chat' },
+      autoApproveMicRequests: { type: Boolean, default: false },
+      autoApproveLevel: { type: Number, default: 0 },
     },
     seats: {
       type: [SeatSchema],
@@ -249,6 +273,23 @@ const RoomSchema = new Schema<IRoom>(
         name: { type: String, required: true },
         avatar: { type: String },
         requestedAt: { type: Date, default: Date.now },
+      },
+    ],
+    whitelistedUsers: [
+      {
+        userId: { type: String, required: true },
+        name: { type: String, required: true },
+        avatar: { type: String },
+        addedAt: { type: Date, default: Date.now },
+      },
+    ],
+    blacklistedUsers: [
+      {
+        userId: { type: String, required: true },
+        name: { type: String, required: true },
+        avatar: { type: String },
+        reason: { type: String, default: '' },
+        addedAt: { type: Date, default: Date.now },
       },
     ],
     status: {

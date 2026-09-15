@@ -242,3 +242,37 @@ router.post(
 );
 
 export default router;
+
+
+/**
+ * POST /api/auth/user/save-fcm-token
+ * Save Firebase Cloud Messaging token for push notifications
+ */
+router.post(
+  '/user/save-fcm-token',
+  authMiddleware as any,
+  userOnly as any,
+  async (req: any, res: any) => {
+    try {
+      const { fcmToken } = req.body;
+      
+      if (!fcmToken) {
+        return res.status(400).json({ success: false, message: 'FCM token is required' });
+      }
+
+      const user = await (require('../models/User').User).findByIdAndUpdate(
+        req.user?.id,
+        { fcmToken },
+        { new: true }
+      );
+
+      res.json({
+        success: true,
+        message: 'FCM token saved successfully',
+        data: { fcmToken: user.fcmToken },
+      });
+    } catch (error: any) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);

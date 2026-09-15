@@ -1,25 +1,10 @@
 import { Request, Response } from 'express';
 import { Room, IRoom, ISeat, IRoomMessage } from '../models/Room';
 import { User } from '../models/User';
-import { Agency } from '../models/Agency';
 import mongoose from 'mongoose';
 
-// Helper to check if a user is an approved agency host or agency owner
-export const isUserAgencyHost = async (user: any): Promise<boolean> => {
-  if (!user) return false;
-  if (user.agencyCode && user.agencyJoinStatus === 'approved') return true;
-  if (user.isVerifiedHost === true) return true;
-  const isOwner = await Agency.exists({
-    $or: [
-      { ownerId: user._id, status: 'approved' },
-      ...(user.userId ? [{ ownerUserId: String(user.userId), status: 'approved' }] : []),
-    ],
-  });
-  return !!isOwner;
-};
-
 // Helper to generate clean, dynamic seats array
-export const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
+const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
   const seats: ISeat[] = [];
 
   // Host Seat (0) - Starts empty so host can sit on any seat
@@ -55,53 +40,14 @@ export const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
   return seats;
 };
 
-// Helper to get or auto-create room safely (ONE ROOM PER AGENCY HOST)
+// Helper to get or auto-create room safely
 const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoom> => {
   let room = await Room.findOne({ roomId });
 
   if (!room) {
-    // Identify host user
-    let targetUserId = userFallback?.userId;
-    let hostUser: any = null;
-
-    if (targetUserId) {
-      if (mongoose.Types.ObjectId.isValid(targetUserId)) {
-        hostUser = await User.findById(targetUserId);
-      }
-      if (!hostUser && !isNaN(Number(targetUserId))) {
-        hostUser = await User.findOne({ userId: Number(targetUserId) });
-      }
-      if (!hostUser) {
-        hostUser = await User.findOne({ username: targetUserId });
-      }
-    }
-
-    if (!hostUser && roomId) {
-      const cleanId = roomId.replace(/^room_/, '');
-      if (mongoose.Types.ObjectId.isValid(cleanId)) {
-        hostUser = await User.findById(cleanId);
-      }
-      if (!hostUser && !isNaN(Number(cleanId))) {
-        hostUser = await User.findOne({ userId: Number(cleanId) });
-      }
-      if (!hostUser) {
-        hostUser = await User.findOne({ username: cleanId });
-      }
-    }
-
-    if (hostUser) {
-      const hasAgencyAccess = await isUserAgencyHost(hostUser);
-      if (!hasAgencyAccess) {
-        throw new Error('Only registered Agency Hosts can have their own Voice Chat Room. Please join an Agency first.');
-      }
-
-      // Check if this host ALREADY has an existing room (One user = One room)
-      const existingHostRoom = await Room.findOne({ host: hostUser._id });
-      if (existingHostRoom) {
-        return existingHostRoom;
-      }
-    } else {
-      hostUser = await User.findOne({ isVerifiedHost: true }) || await User.findOne({});
+    let hostUser = await User.findOne({ isHost: true });
+    if (!hostUser) {
+      hostUser = await User.findOne({});
     }
 
     const hostId = hostUser ? hostUser._id : new mongoose.Types.ObjectId();
@@ -117,9 +63,11 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
 
     try {
       room = await Room.create({
-        roomId: roomId || `room_${hostUser?.userId || hostId}`,
-        title: `${hostInfo.name}'s Voice Chat Room 🎙️`,
+        roomId: roomId || '99955378',
+        title: `${hostInfo.name}'s Party Room 🎉`,
+        category: 'Party',
         host: hostId,
+        owner: hostId,
         hostInfo,
         micCount: 7,
         isLocked: false,
@@ -137,14 +85,14 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
             badge: 'Host',
             badgeType: 'host',
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            text: 'Welcome to my official live voice chat room! 🎙️🔥',
+            text: 'Welcome to the live voice chat room! 🎙️🔥',
             createdAt: new Date(),
           },
         ],
       });
     } catch (createErr: any) {
       if (createErr.code === 11000 || createErr.name === 'MongoServerError' || createErr.message?.includes('duplicate key')) {
-        room = (await Room.findOne({ roomId })) || (await Room.findOne({ host: hostId }));
+        room = await Room.findOne({ roomId });
       } else {
         throw createErr;
       }
@@ -156,7 +104,7 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
   }
 
   if (!room) {
-    throw new Error(`Voice chat room not found for ID ${roomId}`);
+    throw new Error(`Could not create or find room with ID ${roomId}`);
   }
 
   // Clean any legacy empty seats
@@ -195,6 +143,365 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
   }
 
   return room;
+};
+
+/**
+ * Check if user can create a room
+ * Validates: verification status, agency approval, and no existing active room
+ */
+export const checkRoomEligibility = async (req: any, res: Response): Promise<void> => {
+  try {
+    const userId = req.user?.id || req.body?.userId;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        canCreate: false,
+        reason: 'authentication_required',
+        message: 'Please login to create a room',
+      });
+      return;
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        canCreate: false,
+        reason: 'user_not_found',
+        message: 'User not found',
+      });
+      return;
+    }
+
+    // Check 1: User must be verified
+    if (user.verificationStatus !== 'verified') {
+      res.json({
+        success: true,
+        canCreate: false,
+        reason: 'not_verified',
+        message: 'You must verify your account first before creating a room',
+        verificationStatus: user.verificationStatus,
+      });
+      return;
+    }
+
+    // Check 2: User must be in an approved agency
+    if (user.agencyJoinStatus !== 'approved') {
+      res.json({
+        success: true,
+        canCreate: false,
+        reason: 'agency_not_approved',
+        message: 'You must join an agency and get approved by the agency owner before creating a room',
+        agencyJoinStatus: user.agencyJoinStatus,
+      });
+      return;
+    }
+
+    // Check 3: User must not have an existing active room
+    if (user.hasActiveRoom && user.activeRoomId) {
+      const existingRoom = await Room.findOne({
+        roomId: user.activeRoomId,
+        status: 'active',
+      });
+
+      if (existingRoom) {
+        res.json({
+          success: true,
+          canCreate: false,
+          reason: 'already_has_room',
+          message: 'You already have an active room. You can only create one room at a time.',
+          existingRoomId: user.activeRoomId,
+        });
+        return;
+      } else {
+        // Clean up stale data if room doesn't exist
+        user.hasActiveRoom = false;
+        user.activeRoomId = null;
+        await user.save();
+      }
+    }
+
+    // All checks passed
+    res.json({
+      success: true,
+      canCreate: true,
+      message: 'You can create a room',
+    });
+  } catch (error: any) {
+    console.error('Error in checkRoomEligibility:', error);
+    res.status(500).json({
+      success: false,
+      canCreate: false,
+      reason: 'server_error',
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Create a new room (with validation)
+ */
+export const createRoom = async (req: any, res: Response): Promise<void> => {
+  try {
+    const userId = req.user?.id || req.body?.userId;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: 'Please login to create a room',
+      });
+      return;
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+      return;
+    }
+
+    // Validation 1: User must be verified
+    if (user.verificationStatus !== 'verified') {
+      res.status(403).json({
+        success: false,
+        message: 'You must verify your account first before creating a room',
+        reason: 'not_verified',
+      });
+      return;
+    }
+
+    // Validation 2: User must be in an approved agency
+    if (user.agencyJoinStatus !== 'approved') {
+      res.status(403).json({
+        success: false,
+        message: 'You must join an agency and get approved by the agency owner before creating a room',
+        reason: 'agency_not_approved',
+      });
+      return;
+    }
+
+    // Validation 3: User must not have an existing active room
+    if (user.hasActiveRoom && user.activeRoomId) {
+      const existingRoom = await Room.findOne({
+        roomId: user.activeRoomId,
+        status: 'active',
+      });
+
+      if (existingRoom) {
+        res.status(403).json({
+          success: false,
+          message: 'You already have an active room. You can only create one room at a time.',
+          reason: 'already_has_room',
+          existingRoomId: user.activeRoomId,
+        });
+        return;
+      } else {
+        // Clean up stale data
+        user.hasActiveRoom = false;
+        user.activeRoomId = null;
+      }
+    }
+
+    // Generate unique 6-digit room ID
+    let roomId: string;
+    let attempts = 0;
+    const maxAttempts = 10;
+
+    do {
+      roomId = (100000 + Math.floor(Math.random() * 900000)).toString();
+      const exists = await Room.findOne({ roomId });
+      if (!exists) break;
+      attempts++;
+    } while (attempts < maxAttempts);
+
+    if (attempts === maxAttempts) {
+      res.status(500).json({
+        success: false,
+        message: 'Failed to generate unique room ID. Please try again.',
+      });
+      return;
+    }
+
+    const { title, category, micCount, background, settings } = req.body;
+
+    const hostInfo = {
+      name: user.fullName || user.username,
+      username: user.username,
+      avatar: user.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
+      displayId: user.userId?.toString() || roomId,
+      level: user.level || 1,
+    };
+
+    const initialSeats = generateSeats(micCount || 7, { ...hostInfo, _id: userId });
+
+    const newRoom = await Room.create({
+      roomId,
+      title: title || `${hostInfo.name}'s Party Room 🎉`,
+      category: category || 'Party',
+      host: userId,
+      owner: userId,
+      hostInfo,
+      micCount: micCount || 7,
+      isLocked: false,
+      seats: initialSeats,
+      viewerCount: 1,
+      flameScore: 0,
+      announcements: 'Welcome everyone! Let\'s chat, make friends and enjoy together! 🎙️✨',
+      topFans: [],
+      bgMusics: [],
+      messages: [
+        {
+          id: `msg-${Date.now()}`,
+          user: hostInfo.name,
+          avatar: hostInfo.avatar,
+          badge: 'Host',
+          badgeType: 'host',
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          text: 'Welcome to my live voice chat room! 🎙️🔥',
+          createdAt: new Date(),
+        },
+      ],
+      background: background || 'assets/images/voice_chat_screen_bg.png',
+      settings: settings || {},
+      status: 'active',
+    });
+
+    // Update user's room status
+    user.hasActiveRoom = true;
+    user.activeRoomId = roomId;
+    await user.save();
+
+    res.status(201).json({
+      success: true,
+      message: 'Room created successfully',
+      data: newRoom,
+    });
+  } catch (error: any) {
+    console.error('Error in createRoom:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Delete/End a room
+ */
+export const deleteRoom = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const userId = req.user?.id || req.body?.userId;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        message: 'Room not found',
+      });
+      return;
+    }
+
+    // Only the room owner can delete the room
+    if (!room.owner || room.owner.toString() !== userId?.toString()) {
+      res.status(403).json({
+        success: false,
+        message: 'Only the room owner can delete this room',
+      });
+      return;
+    }
+
+    // Mark room as ended
+    room.status = 'ended';
+    await room.save();
+
+    // Update owner's room status
+    const owner = await User.findById(room.owner);
+    if (owner) {
+      owner.hasActiveRoom = false;
+      owner.activeRoomId = null;
+      await owner.save();
+    }
+
+    res.json({
+      success: true,
+      message: 'Room deleted successfully',
+    });
+  } catch (error: any) {
+    console.error('Error in deleteRoom:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Clean up duplicate rooms - Keep only 1 room per user (owner)
+ */
+export const cleanupDuplicateRooms = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    // Get all active rooms grouped by owner
+    const rooms = await Room.find({ status: 'active' }).sort({ createdAt: -1 });
+
+    const roomsByOwner: { [key: string]: any[] } = {};
+
+    // Group rooms by owner
+    rooms.forEach((room) => {
+      const ownerId = room.owner?.toString() || 'no-owner';
+      if (!roomsByOwner[ownerId]) {
+        roomsByOwner[ownerId] = [];
+      }
+      roomsByOwner[ownerId].push(room);
+    });
+
+    let deletedCount = 0;
+    const deletedRooms: any[] = [];
+
+    // For each owner, keep only the latest room and delete duplicates
+    for (const ownerId in roomsByOwner) {
+      const ownerRooms = roomsByOwner[ownerId];
+      
+      if (ownerRooms.length > 1) {
+        // Keep the first one (latest), delete the rest
+        for (let i = 1; i < ownerRooms.length; i++) {
+          const roomToDelete = ownerRooms[i];
+          deletedRooms.push({
+            roomId: roomToDelete.roomId,
+            ownerId: ownerId,
+            ownerName: roomToDelete.hostInfo?.name,
+          });
+
+          // Clear owner's room status if this was their active room
+          if (ownerId !== 'no-owner') {
+            const owner = await User.findById(ownerId);
+            if (owner && owner.activeRoomId === roomToDelete.roomId) {
+              owner.hasActiveRoom = false;
+              owner.activeRoomId = null;
+              await owner.save();
+            }
+          }
+
+          await Room.deleteOne({ _id: roomToDelete._id });
+          deletedCount++;
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      message: `Cleanup complete. Deleted ${deletedCount} duplicate rooms.`,
+      deletedRooms,
+      deletedCount,
+      remainingRooms: await Room.countDocuments({ status: 'active' }),
+    });
+  } catch (error: any) {
+    console.error('Error in cleanupDuplicateRooms:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
 };
 
 /**
@@ -252,6 +559,18 @@ export const joinRoom = async (req: any, res: Response): Promise<void> => {
 
     await room.save();
 
+    // [TASK#8] Emit host welcome message on first user join
+    const socketService = (global as any).socketService;
+    if (socketService && room.viewers.length === 1) {
+      // First user in room - send host welcome
+      const hostUser = await User.findById(room.owner);
+      socketService.emitHostWelcomeMessage(roomId, {
+        hostName: hostUser?.fullName || hostUser?.username || room.hostName || 'Host',
+        hostImage: hostUser?.avatar || room.image,
+        message: room.announcements || 'Welcome to the live voice chat party! 🎙️✨',
+      });
+    }
+
     res.json({
       success: true,
       message: 'Joined room successfully',
@@ -270,6 +589,7 @@ export const leaveRoom = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
     const userId = req.user?.id || req.body.userId;
+    const userName = req.user?.fullName || req.user?.username || req.body?.userName || 'Guest';
 
     const room = await Room.findOne({ roomId });
     if (room && userId) {
@@ -294,6 +614,15 @@ export const leaveRoom = async (req: any, res: Response): Promise<void> => {
       });
 
       await room.save();
+
+      // [TASK#8] Emit system message for user leave
+      const socketService = (global as any).socketService;
+      if (socketService) {
+        socketService.emitSystemMessage(roomId, 'leave', {
+          userId: userId?.toString(),
+          userName: userName,
+        });
+      }
     }
 
     res.json({
@@ -313,11 +642,43 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
     const { seatNumber, action, userId, userName, userAvatar, isMicOn } = req.body;
+    const requestUserId = req.user?.id || req.body.requestUserId;
 
     const room = await Room.findOne({ roomId });
     if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
       return;
+    }
+
+    // [TASK#8] ADD OWNERSHIP VALIDATION
+    // [TASK#19] Lock/Unlock action needs owner only. Sit/Leave/Mute actions need different permissions
+    const isOwner = verifyRoomOwnership(room, requestUserId);
+    
+    // Only owner can lock/unlock seats or modify other users' seats
+    // But users can sit on unlocked seats or control their own seat (mute/leave)
+    if ((action === 'lock' || action === 'leave') && !isOwner) {
+      // Check if user is leaving their own seat
+      const seatIdx = room.seats.findIndex((s) => s.seatNumber === Number(seatNumber));
+      if (seatIdx !== -1) {
+        const isSeatOwnedByUser = room.seats[seatIdx].userId?.toString() === requestUserId?.toString();
+        if (action === 'leave' && !isSeatOwnedByUser) {
+          res.status(403).json({ 
+            success: false, 
+            message: 'You can only leave your own seat',
+            code: 'UNAUTHORIZED' 
+          });
+          return;
+        }
+      }
+      
+      if (action === 'lock') {
+        res.status(403).json({ 
+          success: false, 
+          message: 'Only room owner can lock seats',
+          code: 'UNAUTHORIZED' 
+        });
+        return;
+      }
     }
 
     const seatIdx = room.seats.findIndex((s) => s.seatNumber === Number(seatNumber));
@@ -327,11 +688,9 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
     }
 
     if (action === 'sit') {
-      if (room.seats[seatIdx].isLocked) {
-        res.status(400).json({ success: false, message: 'This seat is locked' });
-        return;
-      }
-
+      // [TASK#20] Regular users can sit on ANY empty seat without permission
+      // No need to check isLocked for empty seats - they can always sit
+      
       // If user is already on another seat, clear that old seat first
       if (userId || userName) {
         room.seats = room.seats.map((s) => {
@@ -372,6 +731,23 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
 
     await room.save();
 
+    // [TASK#8] Emit system messages for join/leave to all room participants
+    const socketService = (global as any).socketService;
+    if (socketService && (action === 'sit' || action === 'leave')) {
+      const messageType = action === 'sit' ? 'join' : 'leave';
+      socketService.emitSystemMessage(roomId, messageType, {
+        userId: userId || 'unknown',
+        userName: userName || 'Guest',
+        userAvatar: userAvatar || null,
+        seatNumber: seatNumber,
+      });
+    }
+
+    // [TASK#10] Emit mute state change for floating widget sync
+    if (socketService && action === 'mute_mic') {
+      socketService.emitMuteStateChange(roomId, userId || 'unknown', !room.seats[seatIdx].isMicOn);
+    }
+
     res.json({
       success: true,
       message: 'Seat updated successfully',
@@ -389,11 +765,22 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
 export const updateRoomSettings = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { micCount, isLocked, settings, title, announcements } = req.body;
+    const { micCount, isLocked, settings, title, announcements, image } = req.body;
+    const userId = req.user?.id || req.body.userId;
 
     const room = await Room.findOne({ roomId });
     if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // [TASK#8] ADD OWNERSHIP VALIDATION - This was missing!
+    if (!verifyRoomOwnership(room, userId)) {
+      res.status(403).json({ 
+        success: false, 
+        message: 'Only room owner can update settings',
+        code: 'UNAUTHORIZED' 
+      });
       return;
     }
 
@@ -421,6 +808,11 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
       room.announcements = announcements;
     }
 
+    if (image) {
+      room.image = image;
+      console.log(`✅ Room image updated: ${image}`);
+    }
+
     if (settings) {
       room.settings = {
         ...room.settings,
@@ -428,6 +820,10 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
       };
       if (settings.background) {
         room.background = settings.background;
+      }
+      if (settings.cover) {
+        room.image = settings.cover;
+        console.log(`✅ Room cover updated via settings: ${settings.cover}`);
       }
       const coverUrl = settings.cover || settings.avatar;
       if (coverUrl && room.hostInfo) {
@@ -451,6 +847,80 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
     });
   } catch (error: any) {
     console.error('Error in updateRoomSettings:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * [TASK#8] Helper: Verify room ownership for authorization checks
+ * Uses MongoDB ObjectId.equals() for safe comparison
+ */
+export const verifyRoomOwnership = (room: IRoom, userId: any): boolean => {
+  if (!room.owner || !userId) return false;
+  
+  // Handle both ObjectId and string comparisons
+  const ownerId = room.owner._id || room.owner;
+  const userIdStr = userId.toString?.() || userId;
+  const ownerIdStr = ownerId.toString?.() || ownerId;
+  
+  return ownerIdStr === userIdStr;
+};
+
+/**
+ * Upload room cover image via multipart
+ * POST /api/rooms/:roomId/upload-cover-image
+ */
+export const uploadRoomCoverImage = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+
+    if (!req.file) {
+      res.status(400).json({ success: false, message: 'No image file provided' });
+      return;
+    }
+
+    // Find room
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Only room owner can upload image
+    const userId = req.user?.id || req.body.userId;
+    if (room.owner?.toString() !== userId?.toString()) {
+      res.status(403).json({ success: false, message: 'Only room owner can upload image' });
+      return;
+    }
+
+    // Generate image URL based on filename
+    const imageUrl = `${process.env.APP_URL || 'http://localhost:5000'}/uploads/images/${req.file.filename}`;
+
+    // Delete old image if exists (optional - cleanup)
+    // if (room.image && room.image.includes('/uploads/images/')) {
+    //   const oldFilename = room.image.split('/').pop();
+    //   if (oldFilename) deleteImageFile(oldFilename);
+    // }
+
+    // Update room with new image
+    room.image = imageUrl;
+    await room.save();
+
+    console.log(`✅ Room ${roomId} cover image uploaded: ${imageUrl}`);
+
+    res.json({
+      success: true,
+      message: 'Room cover image uploaded successfully',
+      data: {
+        roomId: room.roomId,
+        url: imageUrl,
+        imageUrl,
+        imageFilename: req.file.filename,
+        size: req.file.size,
+      },
+    });
+  } catch (error: any) {
+    console.error('Error uploading room cover image:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -506,6 +976,9 @@ export const sendRoomMessage = async (req: any, res: Response): Promise<void> =>
 
 /**
  * Send Virtual Gift in Room
+ * [TASK#8] NOTE: Multi-document transaction needed
+ * This modifies 3 documents: sender coins, recipient coins, room flame
+ * Currently sequential saves (not atomic). Production should use MongoDB transactions.
  */
 export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
   try {
@@ -593,6 +1066,20 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
 
     await room.save();
 
+    // [TASK#8] Emit gift sent event via WebSocket to all room participants
+    const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.emitGiftSent(roomId, {
+        senderName: sName,
+        senderAvatar: sAvatar,
+        senderId: sId.toString(),
+        giftName: giftName || 'Gift',
+        icon: icon || '🎁',
+        coins: giftCoins,
+        message: giftMessage.text,
+      });
+    }
+
     res.json({
       success: true,
       message: 'Gift sent successfully! 🎁',
@@ -626,6 +1113,30 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
     const uId = userId || req.user?.id || 'anon';
     const uName = name || req.user?.fullName || req.user?.username || 'Guest';
 
+    // Check if user is blacklisted
+    if (room.blacklistedUsers?.some((u) => u.userId === uId)) {
+      res.status(403).json({
+        success: false,
+        message: '🚫 You are blacklisted from this room',
+        code: 'BLACKLISTED',
+      });
+      return;
+    }
+
+    // Check if whitelist is enabled and user is not whitelisted
+    if (room.whitelistedUsers && room.whitelistedUsers.length > 0) {
+      const isWhitelisted = room.whitelistedUsers.some((u) => u.userId === uId);
+      if (!isWhitelisted) {
+        res.status(403).json({
+          success: false,
+          message: '🔐 Only whitelisted users can request mic in this room',
+          code: 'NOT_WHITELISTED',
+        });
+        return;
+      }
+    }
+
+    // Check if user already has a pending request
     if (!room.speakRequests.some((r) => r.userId === uId)) {
       room.speakRequests.push({
         userId: uId,
@@ -634,6 +1145,85 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         requestedAt: new Date(),
       });
       await room.save();
+
+      // Check if auto-approve is enabled
+      const autoApproveEnabled = room.settings?.autoApproveMicRequests || false;
+
+      if (autoApproveEnabled) {
+        // Auto-approve logic: assign to next available seat (1-6)
+        let assignedSeat = 0;
+        for (let i = 1; i <= 6; i++) {
+          const seat = room.seats.find((s) => s.seatNumber === i);
+          if (seat && seat.isEmpty) {
+            assignedSeat = i;
+            break;
+          }
+        }
+
+        if (assignedSeat > 0) {
+          // Auto-approve and assign to seat
+          const seat = room.seats.find((s) => s.seatNumber === assignedSeat);
+          if (seat) {
+            seat.userId = uId;
+            seat.name = uName;
+            seat.avatar = avatar || req.user?.avatar;
+            seat.isEmpty = false;
+            seat.isMicOn = true;
+            seat.isLocked = false;
+            seat.joinedAt = new Date();
+          }
+
+          // Remove from speak requests
+          room.speakRequests = room.speakRequests.filter((r) => r.userId !== uId);
+          await room.save();
+
+          // Emit WebSocket event for approval
+          const socketService = (global as any).socketService;
+          if (socketService) {
+            socketService.emitMicApproved(roomId, uId, {
+              userId: uId,
+              name: uName,
+              seatNumber: assignedSeat,
+              message: 'Auto-approved! You can now speak.',
+            });
+          }
+
+          // Send FCM notification for approval
+          const FCMService = (await import('../services/fcmService')).FCMService;
+          FCMService.sendMicApprovedNotification(
+            uId,
+            assignedSeat,
+            roomId
+          );
+
+          res.json({
+            success: true,
+            message: '✅ Auto-approved! You can now speak.',
+            approved: true,
+            seatNumber: assignedSeat,
+          });
+          return;
+        }
+      }
+
+      // If not auto-approved, send request to owner
+      const socketService = (global as any).socketService;
+      if (socketService) {
+        socketService.emitMicRequest(roomId, room.owner?.toString(), {
+          userId: uId,
+          name: uName,
+          avatar: avatar || req.user?.avatar,
+          seatNumber: null,
+        });
+      }
+
+      // Send FCM notification to owner
+      const FCMService = (await import('../services/fcmService')).FCMService;
+      FCMService.sendMicRequestNotification(
+        room.owner?.toString(),
+        uName,
+        roomId
+      );
     }
 
     res.json({
@@ -654,8 +1244,57 @@ const formatListenersCount = (count: number): string => {
   return `${count}`;
 };
 
+/**
+ * Cleanup: Remove duplicate rooms (keep only 1 per owner) on startup
+ */
+const cleanupDuplicateRoomsOnStartup = async (): Promise<void> => {
+  try {
+    const rooms = await Room.find({ status: 'active' }).sort({ createdAt: -1 });
+
+    const roomsByOwner: { [key: string]: any[] } = {};
+    rooms.forEach((room) => {
+      const ownerId = room.owner?.toString() || 'no-owner';
+      if (!roomsByOwner[ownerId]) {
+        roomsByOwner[ownerId] = [];
+      }
+      roomsByOwner[ownerId].push(room);
+    });
+
+    let deletedCount = 0;
+    for (const ownerId in roomsByOwner) {
+      const ownerRooms = roomsByOwner[ownerId];
+      if (ownerRooms.length > 1) {
+        for (let i = 1; i < ownerRooms.length; i++) {
+          const roomToDelete = ownerRooms[i];
+          
+          // Clear owner's room status
+          if (ownerId !== 'no-owner') {
+            const owner = await User.findById(ownerId);
+            if (owner && owner.activeRoomId === roomToDelete.roomId) {
+              owner.hasActiveRoom = false;
+              owner.activeRoomId = null;
+              await owner.save();
+            }
+          }
+
+          await Room.deleteOne({ _id: roomToDelete._id });
+          deletedCount++;
+        }
+      }
+    }
+
+    if (deletedCount > 0) {
+      console.log(`[Cleanup] Removed ${deletedCount} duplicate rooms on startup`);
+    }
+  } catch (error) {
+    console.error('[Cleanup Error]', error);
+  }
+};
+
 // Seed initial realistic voice party rooms if database is empty
 const seedInitialVoiceRoomsIfNeeded = async (): Promise<void> => {
+  // First, cleanup duplicates
+  await cleanupDuplicateRoomsOnStartup();
   const count = await Room.countDocuments();
   if (count === 0) {
     const seedData = [
@@ -896,7 +1535,72 @@ const seedInitialVoiceRoomsIfNeeded = async (): Promise<void> => {
 };
 
 /**
+ * Get available countries from active rooms
+ */
+export const getAvailableCountries = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    await seedInitialVoiceRoomsIfNeeded();
+
+    // Get distinct countries from active rooms
+    const countries = await Room.distinct('country', { status: 'active' });
+
+    // Filter out null/empty values and sort alphabetically
+    const validCountries = countries
+      .filter((c) => c && c.trim().length > 0)
+      .sort((a, b) => a.localeCompare(b));
+
+    // Add country flags mapping
+    const countryData = validCountries.map((country) => {
+      let flag = '🌐';
+      const c = country.toLowerCase();
+
+      if (c.includes('bangladesh') || c === 'bd') flag = '🇧🇩';
+      else if (c.includes('india') || c === 'in') flag = '🇮🇳';
+      else if (c.includes('pakistan') || c === 'pk') flag = '🇵🇰';
+      else if (c.includes('philippines') || c === 'ph') flag = '🇵🇭';
+      else if (c.includes('nepal') || c === 'np') flag = '🇳🇵';
+      else if (c.includes('nigeria') || c === 'ng') flag = '🇳🇬';
+      else if (c.includes('egypt') || c === 'eg') flag = '🇪🇬';
+      else if (c.includes('saudi') || c === 'sa') flag = '🇸🇦';
+      else if (c.includes('brazil') || c === 'br') flag = '🇧🇷';
+      else if (c.includes('vietnam') || c === 'vn') flag = '🇻🇳';
+      else if (c.includes('indonesia') || c === 'id') flag = '🇮🇩';
+      else if (c.includes('malaysia') || c === 'my') flag = '🇲🇾';
+      else if (c.includes('thailand') || c === 'th') flag = '🇹🇭';
+      else if (c.includes('turkey') || c === 'tr') flag = '🇹🇷';
+      else if (c.includes('uae') || c.includes('emirates')) flag = '🇦🇪';
+
+      return {
+        name: country,
+        flag: flag,
+        isText: false,
+      };
+    });
+
+    // Add "All" option at the beginning
+    const result = [
+      {
+        name: 'All',
+        flag: 'All',
+        isText: true,
+      },
+      ...countryData,
+    ];
+
+    res.json({
+      success: true,
+      data: result,
+      count: result.length,
+    });
+  } catch (error: any) {
+    console.error('Error in getAvailableCountries:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
  * Get active room list (with Country, Category, Tag and Search filters)
+ * Returns only 1 room per owner (user) - the latest one
  */
 export const getRoomList = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -943,7 +1647,22 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
       ];
     }
 
-    const rooms = await Room.find(filter).sort({ flameScore: -1, createdAt: -1 }).limit(50);
+    // Get all rooms first
+    const allRooms = await Room.find(filter).sort({ createdAt: -1 });
+
+    // Keep only latest room per owner
+    const seenOwners = new Set<string>();
+    const uniqueRooms = allRooms.filter((room) => {
+      const ownerId = room.owner?.toString() || 'no-owner';
+      if (seenOwners.has(ownerId)) {
+        return false; // Skip duplicate owner
+      }
+      seenOwners.add(ownerId);
+      return true;
+    });
+
+    // Limit to 50 results
+    const rooms = uniqueRooms.slice(0, 50);
 
     const formattedRooms = rooms.map((r) => {
       const occupiedSeats = r.seats.filter((s) => !s.isEmpty || s.avatar != null || s.isHost).length;
@@ -1046,33 +1765,74 @@ export const createRoomAdmin = async (req: Request, res: Response): Promise<void
 export const updateRoomAdmin = async (req: Request, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { name, title, category, tag, country, status, isFeatured, flameScore, viewerCount, image } = req.body;
+    const updateData: any = req.body;
 
-    const room = await Room.findOne({ $or: [{ roomId }, { _id: mongoose.isValidObjectId(roomId) ? roomId : null }] });
+    const room = await Room.findOne({ roomId });
     if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
       return;
     }
 
-    if (title !== undefined) room.title = title;
-    if (category !== undefined) room.category = category;
-    if (tag !== undefined) room.tag = tag;
-    if (country !== undefined) room.country = country;
-    if (status !== undefined) room.status = status;
-    if (isFeatured !== undefined) room.isFeatured = isFeatured;
-    if (flameScore !== undefined) room.flameScore = Number(flameScore);
-    if (viewerCount !== undefined) room.viewerCount = Number(viewerCount);
-    if (image !== undefined) room.image = image;
+    // If trying to set isFeatured to true, check the limit
+    if (updateData.isFeatured === true || updateData.isFeatured === 'true') {
+      // Count current featured rooms (excluding this one)
+      const featuredCount = await Room.countDocuments({
+        isFeatured: true,
+        status: 'active',
+        roomId: { $ne: roomId },
+      });
 
-    if (name && room.hostInfo) {
-      room.hostInfo.name = name;
+      if (featuredCount >= 4) {
+        res.status(400).json({
+          success: false,
+          message: 'Maximum 4 rooms can be featured at a time. Please unfeature another room first.',
+        });
+        return;
+      }
+
+      updateData.isFeatured = true;
+    } else if (updateData.isFeatured === false || updateData.isFeatured === 'false') {
+      updateData.isFeatured = false;
+    }
+
+    // Update host info if name or other fields change
+    if (updateData.name && room.hostInfo) {
+      room.hostInfo.name = updateData.name;
+    }
+
+    // Update other fields
+    if (updateData.title) room.title = updateData.title;
+    if (updateData.category) {
+      room.category = updateData.category;
+      room.tag = updateData.tag || updateData.category;
+    }
+    if (updateData.country) room.country = updateData.country;
+    if (updateData.image) {
+      room.image = updateData.image;
+      if (room.hostInfo) {
+        room.hostInfo.avatar = updateData.image;
+      }
+    }
+    if (updateData.status) room.status = updateData.status;
+    if (updateData.flameScore !== undefined) room.flameScore = Number(updateData.flameScore);
+    if (updateData.viewerCount !== undefined) room.viewerCount = Number(updateData.viewerCount);
+    if (updateData.isFeatured !== undefined) room.isFeatured = updateData.isFeatured;
+
+    // Ensure owner is preserved (required field)
+    if (!room.owner) {
+      const defaultHost = await User.findOne({ isHost: true }) || await User.findOne({});
+      if (defaultHost) {
+        room.owner = defaultHost._id;
+      } else {
+        room.owner = new mongoose.Types.ObjectId();
+      }
     }
 
     await room.save();
 
     res.json({
       success: true,
-      message: 'Room updated successfully 🌟',
+      message: 'Room updated successfully',
       data: room,
     });
   } catch (error: any) {
@@ -1082,22 +1842,33 @@ export const updateRoomAdmin = async (req: Request, res: Response): Promise<void
 };
 
 /**
- * Admin: Delete / End Voice Party Room
+ * Admin: Delete Voice Party Room
  */
 export const deleteRoomAdmin = async (req: Request, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
 
-    const result = await Room.findOneAndDelete({ $or: [{ roomId }, { _id: mongoose.isValidObjectId(roomId) ? roomId : null }] });
-    if (!result) {
+    const room = await Room.findOne({ $or: [{ roomId }, { _id: mongoose.isValidObjectId(roomId) ? roomId : null }] });
+    if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
       return;
     }
 
+    // If room has an owner, clear their hasActiveRoom status
+    if (room.owner) {
+      const owner = await User.findById(room.owner);
+      if (owner) {
+        owner.hasActiveRoom = false;
+        owner.activeRoomId = null;
+        await owner.save();
+      }
+    }
+
+    await Room.deleteOne({ _id: room._id });
+
     res.json({
       success: true,
       message: 'Room deleted successfully',
-      data: result,
     });
   } catch (error: any) {
     console.error('Error in deleteRoomAdmin:', error);
@@ -1193,3 +1964,378 @@ export const deleteRoomMusic = async (req: Request, res: Response): Promise<void
   }
 };
 
+
+
+/**
+ * Approve Mic Request - Owner approves user to join seat
+ * POST /api/rooms/:roomId/mic-requests/approve
+ */
+export const approveMicRequest = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { userId, seatNumber } = req.body;
+    const ownerId = req.user?.id;
+
+    // Find room
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Verify owner
+    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    if (!isOwner) {
+      res.status(403).json({ success: false, message: 'Only room owner can approve mic requests' });
+      return;
+    }
+
+    // Remove from speak requests
+    room.speakRequests = room.speakRequests.filter((r) => r.userId !== userId);
+    await room.save();
+
+    // Emit WebSocket event to user
+    const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.emitMicApproved(roomId, userId, seatNumber);
+    }
+
+    // Send FCM notification to user
+    const FCMService = (await import('../services/fcmService')).FCMService;
+    FCMService.sendMicApprovedNotification(userId, seatNumber, roomId);
+
+    res.json({
+      success: true,
+      message: `Mic request approved for user ${userId}`,
+      seatNumber,
+      userId,
+    });
+  } catch (error: any) {
+    console.error('Error in approveMicRequest:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Reject Mic Request - Owner rejects user's mic request
+ * POST /api/rooms/:roomId/mic-requests/reject
+ */
+export const rejectMicRequest = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { userId, reason } = req.body;
+    const ownerId = req.user?.id;
+
+    // Find room
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Verify owner
+    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    if (!isOwner) {
+      res.status(403).json({ success: false, message: 'Only room owner can reject mic requests' });
+      return;
+    }
+
+    // Remove from speak requests
+    room.speakRequests = room.speakRequests.filter((r) => r.userId !== userId);
+    await room.save();
+
+    // Emit WebSocket event to user
+    const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.emitMicRejected(roomId, userId, reason);
+    }
+
+    // Send FCM notification to user
+    const FCMService = (await import('../services/fcmService')).FCMService;
+    FCMService.sendMicRejectedNotification(userId, reason, roomId);
+
+    res.json({
+      success: true,
+      message: `Mic request rejected for user ${userId}`,
+    });
+  } catch (error: any) {
+    console.error('Error in rejectMicRequest:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Get all pending mic requests for a room
+ * GET /api/rooms/:roomId/mic-requests
+ */
+export const getMicRequests = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: room.speakRequests || [],
+      count: (room.speakRequests || []).length,
+    });
+  } catch (error: any) {
+    console.error('Error in getMicRequests:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Get whitelist for a room
+ * GET /api/rooms/:roomId/whitelist
+ */
+export const getWhitelist = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: room.whitelistedUsers || [],
+      count: (room.whitelistedUsers || []).length,
+    });
+  } catch (error: any) {
+    console.error('Error in getWhitelist:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Add user to whitelist
+ * POST /api/rooms/:roomId/whitelist/add
+ */
+export const addToWhitelist = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { userId, name, avatar } = req.body;
+    const ownerId = req.user?.id;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Verify owner
+    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    if (!isOwner) {
+      res.status(403).json({ success: false, message: 'Only room owner can manage whitelist' });
+      return;
+    }
+
+    // Check if already whitelisted
+    if (room.whitelistedUsers?.some((u) => u.userId === userId)) {
+      res.status(400).json({ success: false, message: 'User already whitelisted' });
+      return;
+    }
+
+    // Add to whitelist
+    if (!room.whitelistedUsers) {
+      room.whitelistedUsers = [];
+    }
+    room.whitelistedUsers.push({
+      userId,
+      name: name || `User_${userId}`,
+      avatar: avatar || '',
+      addedAt: new Date(),
+    });
+    await room.save();
+
+    res.json({
+      success: true,
+      message: `User ${userId} added to whitelist`,
+      data: room.whitelistedUsers,
+    });
+  } catch (error: any) {
+    console.error('Error in addToWhitelist:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Remove user from whitelist
+ * POST /api/rooms/:roomId/whitelist/remove
+ */
+export const removeFromWhitelist = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { userId } = req.body;
+    const ownerId = req.user?.id;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Verify owner
+    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    if (!isOwner) {
+      res.status(403).json({ success: false, message: 'Only room owner can manage whitelist' });
+      return;
+    }
+
+    // Remove from whitelist
+    room.whitelistedUsers = (room.whitelistedUsers || []).filter((u) => u.userId !== userId);
+    await room.save();
+
+    res.json({
+      success: true,
+      message: `User ${userId} removed from whitelist`,
+      data: room.whitelistedUsers,
+    });
+  } catch (error: any) {
+    console.error('Error in removeFromWhitelist:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Get blacklist for a room
+ * GET /api/rooms/:roomId/blacklist
+ */
+export const getBlacklist = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: room.blacklistedUsers || [],
+      count: (room.blacklistedUsers || []).length,
+    });
+  } catch (error: any) {
+    console.error('Error in getBlacklist:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Add user to blacklist
+ * POST /api/rooms/:roomId/blacklist/add
+ */
+export const addToBlacklist = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { userId, name, avatar, reason } = req.body;
+    const ownerId = req.user?.id;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Verify owner
+    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    if (!isOwner) {
+      res.status(403).json({ success: false, message: 'Only room owner can manage blacklist' });
+      return;
+    }
+
+    // Check if already blacklisted
+    if (room.blacklistedUsers?.some((u) => u.userId === userId)) {
+      res.status(400).json({ success: false, message: 'User already blacklisted' });
+      return;
+    }
+
+    // Add to blacklist
+    if (!room.blacklistedUsers) {
+      room.blacklistedUsers = [];
+    }
+    room.blacklistedUsers.push({
+      userId,
+      name: name || `User_${userId}`,
+      avatar: avatar || '',
+      reason: reason || '',
+      addedAt: new Date(),
+    });
+
+    // Also remove from speak requests if exists
+    room.speakRequests = room.speakRequests.filter((r) => r.userId !== userId);
+
+    // If user is currently on a seat, kick them
+    const seatWithUser = room.seats.find((s) => s.userId === userId);
+    if (seatWithUser) {
+      seatWithUser.userId = null;
+      seatWithUser.name = 'Empty';
+      seatWithUser.avatar = null;
+      seatWithUser.isEmpty = true;
+      seatWithUser.isMicOn = false;
+    }
+
+    await room.save();
+
+    // Emit WebSocket event to user being kicked
+    const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.emitUserKicked(roomId, userId, reason || 'Blacklisted from room');
+    }
+
+    res.json({
+      success: true,
+      message: `User ${userId} added to blacklist`,
+      data: room.blacklistedUsers,
+    });
+  } catch (error: any) {
+    console.error('Error in addToBlacklist:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Remove user from blacklist
+ * POST /api/rooms/:roomId/blacklist/remove
+ */
+export const removeFromBlacklist = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { userId } = req.body;
+    const ownerId = req.user?.id;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Verify owner
+    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    if (!isOwner) {
+      res.status(403).json({ success: false, message: 'Only room owner can manage blacklist' });
+      return;
+    }
+
+    // Remove from blacklist
+    room.blacklistedUsers = (room.blacklistedUsers || []).filter((u) => u.userId !== userId);
+    await room.save();
+
+    res.json({
+      success: true,
+      message: `User ${userId} removed from blacklist`,
+      data: room.blacklistedUsers,
+    });
+  } catch (error: any) {
+    console.error('Error in removeFromBlacklist:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
