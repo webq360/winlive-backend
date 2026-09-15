@@ -565,7 +565,7 @@ export const joinRoom = async (req: any, res: Response): Promise<void> => {
       // First user in room - send host welcome
       const hostUser = await User.findById(room.owner);
       socketService.emitHostWelcomeMessage(roomId, {
-        hostName: hostUser?.fullName || hostUser?.username || room.hostName || 'Host',
+        hostName: hostUser?.fullName || hostUser?.username || room.hostInfo?.name || 'Host',
         hostImage: hostUser?.avatar || room.image,
         message: room.announcements || 'Welcome to the live voice chat party! 🎙️✨',
       });
