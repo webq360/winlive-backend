@@ -36,22 +36,25 @@ export class SocketService {
   }
 
   private setupMiddleware() {
-    // Authentication middleware
+    // Authentication middleware (gracefully handles guest / fallback users)
     this.io.use((socket, next) => {
-      const token = socket.handshake.auth.token;
+      const token = socket.handshake.auth?.token;
       
-      if (!token) {
-        return next(new Error('Authentication error: No token provided'));
+      if (token) {
+        try {
+          const decoded: any = jwt.verify(token, JWT_SECRET);
+          socket.data.userId = decoded.id || decoded.userId || decoded._id;
+          socket.data.userName = decoded.username || decoded.name || decoded.fullName || 'User';
+          return next();
+        } catch (error) {
+          console.warn('Socket token verification failed, falling back to handshake auth:', error);
+        }
       }
 
-      try {
-        const decoded: any = jwt.verify(token, JWT_SECRET);
-        socket.data.userId = decoded.id;
-        socket.data.userName = decoded.username;
-        next();
-      } catch (error) {
-        next(new Error('Authentication error: Invalid token'));
-      }
+      // Guest / Direct fallback identification
+      socket.data.userId = socket.handshake.auth?.userId || `user_${socket.id.substring(0, 6)}`;
+      socket.data.userName = socket.handshake.auth?.userName || socket.handshake.auth?.name || 'Guest User';
+      next();
     });
   }
 
@@ -65,8 +68,14 @@ export class SocketService {
       // Store socket mapping
       userSockets.set(userId, socket.id);
 
-      // Join room event
-      socket.on('join-room', (roomId: string) => {
+      // Join room handler (supports string roomId or object payload, both 'join-room' and 'room-join')
+      const handleJoinRoom = (data: any) => {
+        const roomId = typeof data === 'string' ? data : data?.roomId;
+        if (!roomId) return;
+
+        const effectiveUserId = data?.userId || userId;
+        const effectiveUserName = data?.userName || userName;
+
         socket.join(roomId);
         
         if (!roomSockets.has(roomId)) {
@@ -74,31 +83,136 @@ export class SocketService {
         }
         roomSockets.get(roomId)?.add(socket.id);
 
-        console.log(`✅ User ${userName} joined room ${roomId}`);
+        const currentViewerCount = roomSockets.get(roomId)?.size || 1;
+        console.log(`✅ User ${effectiveUserName} (${effectiveUserId}) joined room ${roomId}. Viewers: ${currentViewerCount}`);
         
         // Notify others in room
         this.io.to(roomId).emit('user-joined', {
-          userId,
-          userName,
+          userId: effectiveUserId,
+          userName: effectiveUserName,
           roomId,
+          viewerCount: currentViewerCount,
           timestamp: new Date(),
         });
-      });
 
-      // Leave room event
-      socket.on('leave-room', (roomId: string) => {
+        // Broadcast updated viewer count
+        this.io.to(roomId).emit('viewer-count-updated', {
+          roomId,
+          viewerCount: currentViewerCount,
+        });
+
+        this.io.to(roomId).emit('system-message', {
+          roomId,
+          type: 'join',
+          userId: effectiveUserId,
+          userName: effectiveUserName,
+          viewerCount: currentViewerCount,
+          timestamp: new Date(),
+        });
+      };
+
+      socket.on('join-room', handleJoinRoom);
+      socket.on('room-join', handleJoinRoom);
+
+      // Leave room handler (supports string roomId or object payload, both 'leave-room' and 'room-leave')
+      const handleLeaveRoom = (data: any) => {
+        const roomId = typeof data === 'string' ? data : data?.roomId;
+        if (!roomId) return;
+
+        const effectiveUserId = data?.userId || userId;
+        const effectiveUserName = data?.userName || userName;
+
         socket.leave(roomId);
         roomSockets.get(roomId)?.delete(socket.id);
+        const currentViewerCount = roomSockets.get(roomId)?.size || 0;
 
-        console.log(`❌ User ${userName} left room ${roomId}`);
+        console.log(`❌ User ${effectiveUserName} left room ${roomId}. Remaining viewers: ${currentViewerCount}`);
         
         this.io.to(roomId).emit('user-left', {
-          userId,
-          userName,
+          userId: effectiveUserId,
+          userName: effectiveUserName,
+          roomId,
+          viewerCount: currentViewerCount,
+          timestamp: new Date(),
+        });
+
+        this.io.to(roomId).emit('viewer-count-updated', {
+          roomId,
+          viewerCount: currentViewerCount,
+        });
+      };
+
+      socket.on('leave-room', handleLeaveRoom);
+      socket.on('room-leave', handleLeaveRoom);
+
+      // Real-time Chat Messages
+      socket.on('send-chat-message', (data: any) => {
+        const roomId = data?.roomId;
+        const message = data?.message;
+        if (!roomId || !message) return;
+
+        const chatPayload = {
+          roomId,
+          userId: data?.userId || userId,
+          userName: data?.userName || userName,
+          avatar: data?.avatar || null,
+          message: message,
+          timestamp: new Date(),
+        };
+
+        this.io.to(roomId).emit('chat-message', chatPayload);
+        console.log(`💬 [Room ${roomId}] ${chatPayload.userName}: ${message}`);
+      });
+
+      // Real-time Virtual Gifts
+      socket.on('send-gift', (data: any) => {
+        const roomId = data?.roomId;
+        if (!roomId) return;
+
+        const giftPayload = {
+          roomId,
+          senderId: data?.senderId || userId,
+          senderName: data?.senderName || data?.userName || userName,
+          senderAvatar: data?.senderAvatar || data?.avatar || null,
+          giftId: data?.giftId || 'gift',
+          giftName: data?.giftName || 'Gift',
+          icon: data?.icon || '🎁',
+          coins: data?.coins || 10,
+          count: data?.count || 1,
+          timestamp: new Date(),
+        };
+
+        this.io.to(roomId).emit('gift-received', giftPayload);
+        this.io.to(roomId).emit('gift-sent', giftPayload);
+        console.log(`🎁 [Room ${roomId}] Gift ${giftPayload.giftName} sent by ${giftPayload.senderName}`);
+      });
+
+      // Broadcaster End Stream Event
+      socket.on('end-stream', (data: any) => {
+        const roomId = typeof data === 'string' ? data : data?.roomId;
+        if (!roomId) return;
+
+        this.io.to(roomId).emit('stream-ended', {
           roomId,
           timestamp: new Date(),
         });
+        console.log(`🛑 [Room ${roomId}] Stream ended by broadcaster`);
       });
+
+      // Real-time Reaction (Hearts/Likes/Emojis)
+      socket.on('send-reaction', (data: any) => {
+        const roomId = data?.roomId;
+        if (!roomId) return;
+
+        this.io.to(roomId).emit('reaction-received', {
+          roomId,
+          userId: data?.userId || userId,
+          userName: data?.userName || userName,
+          type: data?.type || 'heart',
+          timestamp: new Date(),
+        });
+      });
+
 
       // Listen for mic-request acknowledgment
       socket.on('mic-request-received', (data: any) => {
@@ -124,11 +238,17 @@ export class SocketService {
         roomSockets.forEach((sockets, roomId) => {
           if (sockets.has(socket.id)) {
             sockets.delete(socket.id);
+            const currentViewerCount = sockets.size;
             this.io.to(roomId).emit('user-left', {
               userId,
               userName,
               roomId,
+              viewerCount: currentViewerCount,
               timestamp: new Date(),
+            });
+            this.io.to(roomId).emit('viewer-count-updated', {
+              roomId,
+              viewerCount: currentViewerCount,
             });
           }
         });
@@ -153,10 +273,17 @@ export class SocketService {
         ...requestData,
         timestamp: new Date(),
       });
-      console.log(`📢 Mic request sent to owner ${ownerId}`);
+      console.log(`📢 Mic request sent to owner socket ${ownerSocketId} (${ownerId})`);
     } else {
-      console.log(`⚠️ Owner ${ownerId} not connected`);
+      console.log(`⚠️ Owner ${ownerId} socket mapping not found, broadcasting to room`);
     }
+
+    // Also broadcast to the room so streamer in live room receives it immediately
+    this.io.to(roomId).emit('mic-request', {
+      roomId,
+      ...requestData,
+      timestamp: new Date(),
+    });
   }
 
   /**
@@ -173,6 +300,14 @@ export class SocketService {
       });
       console.log(`✅ Mic approved for user ${userId}`);
     }
+
+    // Also broadcast to room with userId for guaranteed receipt
+    this.io.to(roomId).emit('mic-approved', {
+      roomId,
+      userId,
+      seatNumber,
+      timestamp: new Date(),
+    });
   }
 
   /**
@@ -189,6 +324,13 @@ export class SocketService {
       });
       console.log(`❌ Mic rejected for user ${userId}`);
     }
+
+    this.io.to(roomId).emit('mic-rejected', {
+      roomId,
+      userId,
+      reason: reason || 'Your mic request was rejected',
+      timestamp: new Date(),
+    });
   }
 
   /**

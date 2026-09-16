@@ -49,6 +49,7 @@ export interface IRoomMusic {
 export interface IRoom extends Document {
   roomId: string;
   title: string;
+  description?: string;
   category: string;
   host: mongoose.Types.ObjectId;
   owner: mongoose.Types.ObjectId;
@@ -62,6 +63,9 @@ export interface IRoom extends Document {
   micCount: number;
   isLocked: boolean;
   lockPassword?: string;
+  isLive?: boolean;
+  startedAt?: Date;
+  endedAt?: Date;
   settings: {
     giftEffects: boolean;
     voiceOn: boolean;
@@ -316,6 +320,22 @@ const RoomSchema = new Schema<IRoom>(
     isFeatured: {
       type: Boolean,
       default: false,
+    },
+    description: {
+      type: String,
+      default: '',
+    },
+    isLive: {
+      type: Boolean,
+      default: false,
+    },
+    startedAt: {
+      type: Date,
+      default: null,
+    },
+    endedAt: {
+      type: Date,
+      default: null,
     },
   },
   {

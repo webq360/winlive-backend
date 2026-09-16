@@ -6,27 +6,21 @@ import { User } from '../models/User';
  * Handles push notifications for users
  */
 
-// Initialize Firebase Admin
+// Initialize Firebase Admin safely without throwing
 const initializeFirebase = () => {
-  // Check if already initialized
   if (admin.apps.length > 0) {
     return admin.app();
   }
 
-  // Try to initialize from service account file
   try {
     const serviceAccount = require('../../firebase-key.json');
-    admin.initializeApp({
+    return admin.initializeApp({
       credential: admin.credential.cert(serviceAccount),
     });
-    console.log('✅ Firebase initialized successfully');
-  } catch (error) {
-    console.warn('⚠️ Firebase initialization warning (using default credentials):',  error);
-    // In production, ensure firebase-key.json exists
-    // For development, Firebase Admin SDK can use GOOGLE_APPLICATION_CREDENTIALS env var
+  } catch (error: any) {
+    console.warn('⚠️ Firebase Admin SDK not configured (firebase-key.json not found). Push notifications disabled.');
+    return null;
   }
-
-  return admin.app();
 };
 
 export class FCMService {
@@ -39,6 +33,10 @@ export class FCMService {
     }
   }
 
+  static isConfigured(): boolean {
+    return admin.apps.length > 0;
+  }
+
   /**
    * Send mic request notification to room owner
    */
@@ -48,6 +46,7 @@ export class FCMService {
     roomId: string,
     seatNumber?: number
   ) {
+    if (!this.isConfigured()) return false;
     try {
       // Get user's FCM tokens
       const user = await User.findById(ownerId);
@@ -87,6 +86,7 @@ export class FCMService {
     seatNumber: number,
     roomId: string
   ) {
+    if (!this.isConfigured()) return false;
     try {
       const user = await User.findById(userId);
       if (!user || !user.fcmToken) {
@@ -125,6 +125,7 @@ export class FCMService {
     reason: string,
     roomId: string
   ) {
+    if (!this.isConfigured()) return false;
     try {
       const user = await User.findById(userId);
       if (!user || !user.fcmToken) {
@@ -164,6 +165,7 @@ export class FCMService {
     body: string,
     data?: Record<string, string>
   ) {
+    if (!this.isConfigured()) return false;
     try {
       const user = await User.findById(userId);
       if (!user || !user.fcmToken) {
@@ -198,6 +200,7 @@ export class FCMService {
     body: string,
     data?: Record<string, string>
   ) {
+    if (!this.isConfigured()) return { successCount: 0, failureCount: 0 };
     try {
       const users = await User.find({ _id: { $in: userIds } });
       const tokens = users

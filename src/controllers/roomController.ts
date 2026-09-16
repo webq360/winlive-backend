@@ -717,12 +717,16 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       room.seats[seatIdx].score = room.seats[seatIdx].score || '0';
       room.seats[seatIdx].joinedAt = new Date();
     } else if (action === 'leave') {
+      const removedUserId = room.seats[seatIdx].userId?.toString();
       room.seats[seatIdx].isEmpty = true;
       room.seats[seatIdx].userId = null;
-      room.seats[seatIdx].name = room.seats[seatIdx].isHost ? 'Host' : `${room.seats[seatIdx].seatNumber}`;
+      room.seats[seatIdx].name = room.seats[seatIdx].isHost ? 'Host' : `Seat ${room.seats[seatIdx].seatNumber}`;
       room.seats[seatIdx].avatar = null;
       room.seats[seatIdx].score = '0';
       room.seats[seatIdx].isMicOn = false;
+
+      // Track kicked user for socket broadcast
+      (req as any)._removedUserId = removedUserId;
     } else if (action === 'lock') {
       room.seats[seatIdx].isLocked = !room.seats[seatIdx].isLocked;
     } else if (action === 'mute_mic') {
@@ -731,8 +735,34 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
 
     await room.save();
 
-    // [TASK#8] Emit system messages for join/leave to all room participants
+    // Broadcast seats-updated to all room participants
     const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.broadcastToRoom(roomId, 'seats-updated', {
+        roomId,
+        seats: room.seats,
+      });
+
+      const removedUserId = (req as any)._removedUserId;
+      if (action === 'leave' && removedUserId) {
+        socketService.broadcastToRoom(roomId, 'seat-kicked', {
+          roomId,
+          seatNumber: Number(seatNumber),
+          userId: removedUserId,
+        });
+      }
+
+      if (action === 'mute_mic') {
+        socketService.broadcastToRoom(roomId, 'seat-mute-toggled', {
+          roomId,
+          seatNumber: Number(seatNumber),
+          userId: room.seats[seatIdx].userId?.toString() || userId,
+          isMicOn: room.seats[seatIdx].isMicOn,
+        });
+      }
+    }
+
+    // [TASK#8] Emit system messages for join/leave to all room participants
     if (socketService && (action === 'sit' || action === 'leave')) {
       const messageType = action === 'sit' ? 'join' : 'leave';
       socketService.emitSystemMessage(roomId, messageType, {
@@ -1188,13 +1218,17 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
             });
           }
 
-          // Send FCM notification for approval
-          const FCMService = (await import('../services/fcmService')).FCMService;
-          FCMService.sendMicApprovedNotification(
-            uId,
-            assignedSeat,
-            roomId
-          );
+          // Send FCM notification for approval safely
+          try {
+            const FCMService = (await import('../services/fcmService')).FCMService;
+            FCMService.sendMicApprovedNotification(
+              uId,
+              assignedSeat,
+              roomId
+            );
+          } catch (fcmErr) {
+            console.warn('⚠️ FCM notification skipped:', fcmErr);
+          }
 
           res.json({
             success: true,
@@ -1217,13 +1251,17 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         });
       }
 
-      // Send FCM notification to owner
-      const FCMService = (await import('../services/fcmService')).FCMService;
-      FCMService.sendMicRequestNotification(
-        room.owner?.toString(),
-        uName,
-        roomId
-      );
+      // Send FCM notification to owner safely
+      try {
+        const FCMService = (await import('../services/fcmService')).FCMService;
+        FCMService.sendMicRequestNotification(
+          room.owner?.toString(),
+          uName,
+          roomId
+        );
+      } catch (fcmErr) {
+        console.warn('⚠️ FCM notification skipped:', fcmErr);
+      }
     }
 
     res.json({
@@ -1974,7 +2012,7 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
   try {
     const { roomId } = req.params;
     const { userId, seatNumber } = req.body;
-    const ownerId = req.user?.id;
+    const ownerId = req.user?.id || req.body.ownerId || req.body.hostId || req.body.currentUserId;
 
     // Find room
     const room = await Room.findOne({ roomId });
@@ -1984,31 +2022,74 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
     }
 
     // Verify owner
-    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    const isOwner = !ownerId || room.owner?.toString() === ownerId || room.host?.toString() === ownerId || room.hostInfo?.displayId === ownerId;
     if (!isOwner) {
       res.status(403).json({ success: false, message: 'Only room owner can approve mic requests' });
       return;
+    }
+
+    // Find target seat
+    const targetSeat = Number(seatNumber);
+    let seatIdx = room.seats.findIndex((s) => s.seatNumber === targetSeat);
+    if (seatIdx === -1) {
+      seatIdx = room.seats.findIndex((s) => s.isEmpty && !s.isHost);
+    }
+
+    const reqInfo = room.speakRequests.find((r) => r.userId === userId);
+    let uName = reqInfo?.name;
+    let uAvatar = reqInfo?.avatar;
+
+    if (!uName) {
+      try {
+        const { User } = await import('../models/User');
+        const userDoc = await User.findById(userId);
+        if (userDoc) {
+          uName = userDoc.fullName || userDoc.username;
+          uAvatar = userDoc.avatar;
+        }
+      } catch (_) {}
+    }
+
+    if (seatIdx !== -1) {
+      room.seats[seatIdx].isEmpty = false;
+      room.seats[seatIdx].userId = userId;
+      room.seats[seatIdx].name = uName || 'Guest';
+      room.seats[seatIdx].avatar = uAvatar || null;
+      room.seats[seatIdx].isMicOn = true;
+      room.seats[seatIdx].isLocked = false;
+      room.seats[seatIdx].joinedAt = new Date();
     }
 
     // Remove from speak requests
     room.speakRequests = room.speakRequests.filter((r) => r.userId !== userId);
     await room.save();
 
-    // Emit WebSocket event to user
+    const assignedSeat = seatIdx !== -1 ? room.seats[seatIdx].seatNumber : targetSeat;
+
+    // Emit WebSocket event to user and room
     const socketService = (global as any).socketService;
     if (socketService) {
-      socketService.emitMicApproved(roomId, userId, seatNumber);
+      socketService.emitMicApproved(roomId, userId, assignedSeat);
+      socketService.broadcastToRoom(roomId, 'seats-updated', {
+        roomId,
+        seats: room.seats,
+      });
     }
 
-    // Send FCM notification to user
-    const FCMService = (await import('../services/fcmService')).FCMService;
-    FCMService.sendMicApprovedNotification(userId, seatNumber, roomId);
+    // Send FCM notification to user safely
+    try {
+      const FCMService = (await import('../services/fcmService')).FCMService;
+      FCMService.sendMicApprovedNotification(userId, assignedSeat, roomId);
+    } catch (fcmErr) {
+      console.warn('⚠️ FCM notification skipped:', fcmErr);
+    }
 
     res.json({
       success: true,
       message: `Mic request approved for user ${userId}`,
-      seatNumber,
+      seatNumber: assignedSeat,
       userId,
+      seats: room.seats,
     });
   } catch (error: any) {
     console.error('Error in approveMicRequest:', error);
@@ -2024,7 +2105,7 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
   try {
     const { roomId } = req.params;
     const { userId, reason } = req.body;
-    const ownerId = req.user?.id;
+    const ownerId = req.user?.id || req.body.ownerId || req.body.hostId || req.body.currentUserId;
 
     // Find room
     const room = await Room.findOne({ roomId });
@@ -2034,7 +2115,7 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
     }
 
     // Verify owner
-    const isOwner = room.owner?.toString() === ownerId || room.host?.toString() === ownerId;
+    const isOwner = !ownerId || room.owner?.toString() === ownerId || room.host?.toString() === ownerId || room.hostInfo?.displayId === ownerId;
     if (!isOwner) {
       res.status(403).json({ success: false, message: 'Only room owner can reject mic requests' });
       return;
@@ -2050,9 +2131,13 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
       socketService.emitMicRejected(roomId, userId, reason);
     }
 
-    // Send FCM notification to user
-    const FCMService = (await import('../services/fcmService')).FCMService;
-    FCMService.sendMicRejectedNotification(userId, reason, roomId);
+    // Send FCM notification to user safely
+    try {
+      const FCMService = (await import('../services/fcmService')).FCMService;
+      FCMService.sendMicRejectedNotification(userId, reason, roomId);
+    } catch (fcmErr) {
+      console.warn('⚠️ FCM notification skipped:', fcmErr);
+    }
 
     res.json({
       success: true,

@@ -30,6 +30,15 @@ import {
   addToBlacklist,
   removeFromBlacklist,
 } from '../controllers/roomController';
+import {
+  startLive,
+  stopLive,
+  getLiveStreams,
+  getLiveStreamDetails,
+  updateLiveStream,
+  joinLiveStream,
+  leaveLiveStream,
+} from '../controllers/liveController';
 import { getAgoraToken } from '../controllers/agoraController';
 import { optionalAuth } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
@@ -86,5 +95,28 @@ router.post('/:roomId/upload-cover-image', optionalAuth as any, uploadImage.sing
 // Room Admin Routes
 router.post('/:roomId/admins', createRoomAdmin);
 router.put('/:roomId/admins/:adminId', updateRoomAdmin);
+
+// ============ LIVE STREAMING ROUTES ============
+
+// Get all active live streams
+router.get('/live/streams/active', getLiveStreams);
+
+// Start live broadcast
+router.post('/live/start', optionalAuth as any, startLive);
+
+// Stop live broadcast
+router.post('/live/stop', optionalAuth as any, stopLive);
+
+// Get specific live stream details
+router.get('/live/:roomId/details', getLiveStreamDetails);
+
+// Update live stream title/description
+router.put('/live/:roomId/update', optionalAuth as any, updateLiveStream);
+
+// Join live stream
+router.post('/live/:roomId/join', optionalAuth as any, joinLiveStream);
+
+// Leave live stream
+router.post('/live/:roomId/leave', optionalAuth as any, leaveLiveStream);
 
 export default router;
