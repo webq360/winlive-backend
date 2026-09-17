@@ -66,6 +66,7 @@ export interface IRoom extends Document {
   isLive?: boolean;
   startedAt?: Date;
   endedAt?: Date;
+  hostAgoraUid?: number;
   settings: {
     giftEffects: boolean;
     voiceOn: boolean;
@@ -93,6 +94,7 @@ export interface IRoom extends Document {
     userId: string;
     name: string;
     avatar?: string;
+    seatNumber?: number;
     requestedAt: Date;
   }>;
   whitelistedUsers?: Array<{
@@ -251,6 +253,10 @@ const RoomSchema = new Schema<IRoom>(
       type: Number,
       default: 1,
     },
+    hostAgoraUid: {
+      type: Number,
+      default: null,
+    },
     flameScore: {
       type: Number,
       default: 12500,
@@ -276,6 +282,7 @@ const RoomSchema = new Schema<IRoom>(
         userId: { type: String, required: true },
         name: { type: String, required: true },
         avatar: { type: String },
+        seatNumber: { type: Number },
         requestedAt: { type: Date, default: Date.now },
       },
     ],

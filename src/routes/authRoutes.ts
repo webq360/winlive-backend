@@ -34,7 +34,7 @@ import {
   validateEmailVerification,
   validate,
 } from '../utils/validators';
-import { authMiddleware, userOnly, adminOnly } from '../middleware/auth';
+import { authMiddleware, userOnly, adminOnly, optionalAuth } from '../middleware/auth';
 
 const router = Router();
 
@@ -241,27 +241,35 @@ router.post(
   verifyUserEmail
 );
 
-export default router;
-
-
 /**
  * POST /api/auth/user/save-fcm-token
  * Save Firebase Cloud Messaging token for push notifications
  */
 router.post(
   '/user/save-fcm-token',
-  authMiddleware as any,
-  userOnly as any,
+  optionalAuth as any,
   async (req: any, res: any) => {
     try {
-      const { fcmToken } = req.body;
+      const { fcmToken, userId } = req.body;
+      const targetUserId = req.user?.id || userId;
       
       if (!fcmToken) {
         return res.status(400).json({ success: false, message: 'FCM token is required' });
       }
 
-      const user = await (require('../models/User').User).findByIdAndUpdate(
-        req.user?.id,
+      if (!targetUserId) {
+        return res.status(400).json({ success: false, message: 'userId is required' });
+      }
+
+      const mongoose = require('mongoose');
+      const User = (require('../models/User').User);
+      let query: any = { _id: targetUserId };
+      if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+        query = { $or: [{ userId: Number(targetUserId) || 0 }, { username: targetUserId }] };
+      }
+
+      const user = await User.findOneAndUpdate(
+        query,
         { fcmToken },
         { new: true }
       );
@@ -269,10 +277,12 @@ router.post(
       res.json({
         success: true,
         message: 'FCM token saved successfully',
-        data: { fcmToken: user.fcmToken },
+        data: { fcmToken: user?.fcmToken },
       });
     } catch (error: any) {
       res.status(500).json({ success: false, message: error.message });
     }
   }
 );
+
+export default router;

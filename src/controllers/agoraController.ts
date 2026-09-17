@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
 import { sendSuccess, sendError } from '../utils/response';
+import { generateAgoraUid } from './liveController';
 
 /**
  * Generate Agora RTC token for live voice chat room
@@ -31,19 +32,7 @@ export const getAgoraToken = async (req: Request, res: Response): Promise<void> 
         uid = parsedUid;
       }
     } else if (req.query.userId) {
-      // Convert string userId hash to 32-bit positive integer if numeric not directly provided
-      const str = req.query.userId as string;
-      const num = parseInt(str, 10);
-      if (!isNaN(num) && num > 0) {
-        uid = num % 4294967295;
-      } else {
-        let hash = 0;
-        for (let i = 0; i < str.length; i++) {
-          hash = (hash << 5) - hash + str.charCodeAt(i);
-          hash |= 0;
-        }
-        uid = Math.abs(hash) % 2147483647;
-      }
+      uid = generateAgoraUid(req.query.userId as string);
     }
 
     // Expiration: 24 hours (86400 seconds)

@@ -6,19 +6,55 @@ import { User } from '../models/User';
  * Handles push notifications for users
  */
 
+import path from 'path';
+import fs from 'fs';
+
 // Initialize Firebase Admin safely without throwing
+// Service Account Key configured
 const initializeFirebase = () => {
   if (admin.apps.length > 0) {
     return admin.app();
   }
 
   try {
-    const serviceAccount = require('../../firebase-key.json');
-    return admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount),
-    });
+    let serviceAccount: any = null;
+
+    // 1. Check environment variable for raw JSON string
+    if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+      try {
+        serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+      } catch (_) {}
+    }
+
+    // 2. Check candidate file paths
+    if (!serviceAccount) {
+      const candidates = [
+        process.env.FIREBASE_KEY_PATH,
+        path.join(process.cwd(), 'firebase-key.json'),
+        path.join(process.cwd(), '..', 'firebase-key.json'),
+        path.join(__dirname, '../../firebase-key.json'),
+        path.join(__dirname, '../../../firebase-key.json'),
+      ].filter(Boolean) as string[];
+
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+          serviceAccount = JSON.parse(fs.readFileSync(candidate, 'utf-8'));
+          console.log(`🔥 Firebase Admin SDK loaded from: ${candidate}`);
+          break;
+        }
+      }
+    }
+
+    if (serviceAccount) {
+      return admin.initializeApp({
+        credential: admin.credential.cert(serviceAccount),
+      });
+    }
+
+    console.warn('⚠️ Firebase Admin SDK not configured: firebase-key.json not found. Place your Firebase Service Account JSON at "backend/firebase-key.json" to enable push notifications.');
+    return null;
   } catch (error: any) {
-    console.warn('⚠️ Firebase Admin SDK not configured (firebase-key.json not found). Push notifications disabled.');
+    console.warn('⚠️ Firebase Admin SDK initialization failed:', error.message);
     return null;
   }
 };
@@ -48,10 +84,20 @@ export class FCMService {
   ) {
     if (!this.isConfigured()) return false;
     try {
-      // Get user's FCM tokens
-      const user = await User.findById(ownerId);
+      const mongoose = await import('mongoose');
+      let user: any = null;
+      if (ownerId && mongoose.Types.ObjectId.isValid(ownerId)) {
+        user = await User.findById(ownerId);
+      }
+      if (!user && ownerId && !isNaN(Number(ownerId))) {
+        user = await User.findOne({ userId: Number(ownerId) });
+      }
+      if (!user && ownerId) {
+        user = await User.findOne({ username: ownerId });
+      }
+
       if (!user || !user.fcmToken) {
-        console.log(`⚠️ No FCM token found for user ${ownerId}`);
+        console.log(`ℹ️ FCM push skipped: user ${ownerId} has no device token registered yet`);
         return false;
       }
 

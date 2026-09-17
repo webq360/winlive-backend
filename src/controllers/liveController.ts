@@ -5,6 +5,31 @@ import { Room } from '../models/Room';
 import { User } from '../models/User';
 
 /**
+ * Safely convert a user identifier (numeric string, MongoDB ObjectId, or username)
+ * into a unique 32-bit positive non-zero integer for Agora RTC.
+ * Avoids parseInt("6...", 10) returning 6 for all MongoDB ObjectIds.
+ */
+export const generateAgoraUid = (identifier?: string | null): number => {
+  if (!identifier) {
+    return Math.floor(100000 + Math.random() * 899999);
+  }
+  const str = String(identifier).trim();
+  if (/^\d+$/.test(str)) {
+    const num = parseInt(str, 10);
+    if (num > 0 && num <= 4294967295) {
+      return num;
+    }
+  }
+  let hash = 5381;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) + hash) + str.charCodeAt(i);
+    hash |= 0;
+  }
+  const positive = Math.abs(hash);
+  return (positive % 2147483647) + 1;
+};
+
+/**
  * Start Live Broadcast
  * Creates/updates room and starts Agora stream
  */
@@ -31,6 +56,14 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
       hostObjectId = hostUser ? (hostUser._id as mongoose.Types.ObjectId) : new mongoose.Types.ObjectId();
     }
 
+    // Calculate unique 32-bit Agora UID for host
+    let uid = 0;
+    if (hostUser?.userId && typeof hostUser.userId === 'number' && hostUser.userId > 0) {
+      uid = hostUser.userId;
+    } else {
+      uid = generateAgoraUid(userId);
+    }
+
     // Find or create room
     let room = await Room.findOne({ roomId });
     
@@ -46,9 +79,10 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
           name: userName,
           username: hostUser?.username || userName,
           avatar: hostUser?.avatar || null,
-          displayId: hostUser?.userId?.toString() || roomId,
+          displayId: hostUser?.userId?.toString() || hostUser?._id?.toString() || String(userId),
           level: hostUser?.level || 1,
         },
+        hostAgoraUid: uid,
         isLive: true,
         startedAt: new Date(),
         viewers: [userId],
@@ -69,6 +103,7 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
     } else {
       room.isLive = true;
       room.startedAt = new Date();
+      room.hostAgoraUid = uid;
       if (title) room.title = title;
       if (description) room.description = description;
       if (!room.viewers.includes(userId)) {
@@ -99,19 +134,6 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
     const appId = process.env.AGORA_APP_ID || '160e68bd6df842daae6bfd7a875302c1';
     const appCertificate = process.env.AGORA_APP_CERTIFICATE || '64869863af7541b89fecf359c04db623';
 
-    let uid = 0;
-    const num = parseInt(userId, 10);
-    if (!isNaN(num) && num > 0) {
-      uid = num % 4294967295;
-    } else {
-      let hash = 0;
-      for (let i = 0; i < userId.length; i++) {
-        hash = (hash << 5) - hash + userId.charCodeAt(i);
-        hash |= 0;
-      }
-      uid = Math.abs(hash) % 2147483647;
-    }
-
     const expireTimeInSeconds = 86400;
     const currentTimestamp = Math.floor(Date.now() / 1000);
     const privilegeExpiredTs = currentTimestamp + expireTimeInSeconds;
@@ -132,6 +154,18 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
       agoraToken = `agora_${roomId}_${uid}_${Date.now()}`;
     }
 
+    // Broadcast live-stream-started event globally to home screen feeds
+    const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.io?.emit('live-stream-started', {
+        roomId,
+        title: room.title,
+        hostInfo: room.hostInfo,
+        viewerCount: room.viewerCount,
+        timestamp: new Date(),
+      });
+    }
+
     res.json({
       success: true,
       message: 'Live stream started',
@@ -141,6 +175,7 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
         agoraAppId: appId,
         agoraChannel: roomId,
         uid,
+        hostAgoraUid: uid,
       },
     });
 
@@ -165,6 +200,7 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
     }
 
     room.isLive = false;
+    room.status = 'ended';
     room.endedAt = new Date();
     room.viewers = [];
     room.viewerCount = 0;
@@ -179,10 +215,14 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
 
     await room.save();
 
-    // Broadcast stream-ended event to all connected sockets
+    // Broadcast stream-ended event to room and globally to all home screens
     const socketService = (global as any).socketService;
     if (socketService) {
       socketService.broadcastToRoom(roomId, 'stream-ended', {
+        roomId,
+        timestamp: new Date(),
+      });
+      socketService.io?.emit('live-stream-ended', {
         roomId,
         timestamp: new Date(),
       });
@@ -234,17 +274,22 @@ export const getLiveStreamDetails = async (req: any, res: Response): Promise<voi
       return;
     }
 
+    const hostAgoraUid = room.hostAgoraUid || (room.seats?.[0]?.userId ? generateAgoraUid(String(room.seats[0].userId)) : (room.host ? generateAgoraUid(String(room.host)) : null));
+
     res.json({
       success: true,
       data: {
         roomId,
         title: room.title,
         description: room.description,
+        host: (room.host || room.owner)?.toString(),
         hostInfo: room.hostInfo,
+        hostAgoraUid,
         viewerCount: room.viewerCount,
         viewers: room.viewers,
         startedAt: room.startedAt,
         seats: room.seats,
+        messages: room.messages || [],
       },
     });
   } catch (error: any) {
@@ -320,18 +365,27 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
     const appId = process.env.AGORA_APP_ID || '160e68bd6df842daae6bfd7a875302c1';
     const appCertificate = process.env.AGORA_APP_CERTIFICATE || '64869863af7541b89fecf359c04db623';
 
-    let uid = 0;
-    const num = parseInt(userId, 10);
-    if (!isNaN(num) && num > 0) {
-      uid = num % 4294967295;
+    // Look up viewer user safely
+    let viewerUser = null;
+    if (mongoose.Types.ObjectId.isValid(userId)) {
+      viewerUser = await User.findById(userId);
     } else {
-      let hash = 0;
-      const str = userId || `viewer_${Date.now()}`;
-      for (let i = 0; i < str.length; i++) {
-        hash = (hash << 5) - hash + str.charCodeAt(i);
-        hash |= 0;
-      }
-      uid = Math.abs(hash) % 2147483647;
+      viewerUser = await User.findOne({ $or: [{ userId }, { username: userId }] });
+    }
+
+    let uid = 0;
+    if (viewerUser?.userId && typeof viewerUser.userId === 'number' && viewerUser.userId > 0) {
+      uid = viewerUser.userId;
+    } else {
+      uid = generateAgoraUid(userId);
+    }
+
+    // Determine host's Agora UID
+    const hostAgoraUid = room.hostAgoraUid || (room.seats?.[0]?.userId ? generateAgoraUid(String(room.seats[0].userId)) : (room.host ? generateAgoraUid(String(room.host)) : 100001));
+
+    // CRITICAL GUARD: Ensure viewer UID NEVER matches host Agora UID!
+    if (uid === hostAgoraUid) {
+      uid = (uid + 500000) % 2147483647;
     }
 
     const expireTimeInSeconds = 86400;
@@ -365,6 +419,7 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
         agoraAppId: appId,
         agoraChannel: roomId,
         uid,
+        hostAgoraUid,
       },
     });
 

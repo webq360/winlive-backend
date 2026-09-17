@@ -141,6 +141,48 @@ export const getUserById = async (req: Request, res: Response) => {
     if (!user) {
       user = await User.findOne({ username: id }).lean();
     }
+    if (!user && (id.startsWith('live_') || id.startsWith('room_'))) {
+      try {
+        const room = await Room.findOne({ roomId: id }).lean();
+        if (room) {
+          const hostId = room.host || room.owner;
+          if (hostId) {
+            user = await User.findById(hostId).lean();
+          }
+        }
+      } catch (_) {}
+    }
+    if (!user) {
+      try {
+        const hostRoom = await Room.findOne({
+          $or: [
+            { host: id },
+            { owner: id },
+            { 'seats.userId': String(id) },
+          ],
+        }).lean();
+        if (hostRoom && hostRoom.hostInfo) {
+          const hInfo = hostRoom.hostInfo as any;
+          user = {
+            _id: id,
+            userId: 110099,
+            username: hInfo.username || hInfo.name || 'Host',
+            fullName: hInfo.name || 'Host',
+            avatar: hInfo.avatar || '',
+            coverImage: '',
+            bio: 'Live Streamer',
+            followers: [],
+            following: [],
+            coins: 1000,
+            diamonds: 0,
+            level: hInfo.level || 1,
+            isHost: true,
+            isVerifiedHost: true,
+            isVerified: true,
+          };
+        }
+      } catch (_) {}
+    }
 
     if (!user) {
       return responses.notFound(res, 'User not found');
