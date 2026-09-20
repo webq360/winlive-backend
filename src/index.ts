@@ -6,6 +6,7 @@ import http from 'http';
 import { connectDB } from './config/database';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { SocketService } from './services/socketService';
+import { Admin } from './models/Admin';
 import authRoutes from './routes/authRoutes';
 import userRoutes from './routes/userRoutes';
 import agencyRoutes from './routes/agencyRoutes';
@@ -172,11 +173,43 @@ app.use(notFoundHandler);
 // Error Handler
 app.use(errorHandler);
 
+// Initialize default admin user on startup
+async function initializeDefaultAdmin() {
+  try {
+    const adminEmail = 'ownerwinlive@gmail.com';
+    const existingAdmin = await Admin.findOne({ email: adminEmail });
+
+    if (!existingAdmin) {
+      const newAdmin = new Admin({
+        name: 'Owner WinLive',
+        email: adminEmail,
+        password: 'mdraj143',
+        phone: '+880 1712-345678',
+        role: 'superadmin',
+        roleTitle: 'Chief Executive & System Owner',
+        bio: 'Platform Owner & Super Administrator at WinLive.',
+        permissions: ['all', 'users_manage', 'hosts_manage', 'finance_manage', 'settings_manage', 'moderation_manage'],
+        status: 'active',
+      });
+      await newAdmin.save();
+      console.log('✅ Created default superadmin:', adminEmail);
+    } else {
+      console.log('✅ Superadmin already exists:', adminEmail);
+    }
+  } catch (error) {
+    console.error('⚠️ Failed to initialize admin user:', error);
+    // Don't fail server startup if admin initialization fails
+  }
+}
+
 // Start Server
 const startServer = async () => {
   try {
     // Connect to MongoDB
     await connectDB();
+    
+    // Initialize default admin user
+    await initializeDefaultAdmin();
 
     // Initialize Socket.io
     socketService = new SocketService(httpServer);
