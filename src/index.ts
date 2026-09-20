@@ -88,15 +88,35 @@ app.use(requestLogger); // [TASK#8] Add request logging BEFORE CORS
 app.use(
   cors({
     origin: [
-      process.env.ADMIN_DASHBOARD_URL || 'http://localhost:3000',
-      process.env.MOBILE_APP_URL || 'https://winlive-backend.vercel.app',
-      'http://localhost:3000',
-      'http://localhost:8081',
-      'http://192.168.0.104:5000',  // Allow device access
+      // Production URLs
+      'https://winlive-admin.vercel.app',
       'https://winlive-backend.vercel.app',
-      /^http:\/\/192\.168\.\d+\.\d+:\d+$/,  // Allow any local IP
+      
+      // Environment variables
+      process.env.ADMIN_DASHBOARD_URL || 'http://localhost:3000',
+      process.env.MOBILE_APP_URL || 'http://localhost:8081',
+      
+      // Local development
+      'http://localhost:3000',
+      'http://localhost:3001',
+      'http://localhost:5000',
+      'http://localhost:8081',
+      'http://localhost:8080',
+      
+      // Local network access
+      'http://192.168.0.104:5000',
+      'http://192.168.0.102:3000',
+      'http://192.168.0.102:5000',
+      
+      // Allow any local IP pattern (192.168.x.x)
+      /^http:\/\/192\.168\.\d+\.\d+:\d+$/,
     ],
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    exposedHeaders: ['Content-Range', 'X-Content-Range'],
+    preflightContinue: false,
+    optionsSuccessStatus: 200,
   })
 );
 
