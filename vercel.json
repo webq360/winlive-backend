@@ -3,6 +3,5 @@
   "buildCommand": "npm run build",
   "env": {
     "NODE_ENV": "production"
-  },
-  "envPrefix": "NEXT_PUBLIC_"
+  }
 }
