@@ -1,23 +1,8 @@
 {
   "version": 2,
-  "buildCommand": "npm run build && npm run seed-prod",
+  "buildCommand": "npm run build",
   "env": {
-    "MONGODB_URI": "@mongodb_uri",
-    "JWT_SECRET": "@jwt_secret",
-    "REFRESH_TOKEN_SECRET": "@refresh_token_secret",
-    "ADMIN_DASHBOARD_URL": "@admin_dashboard_url",
-    "MOBILE_APP_URL": "@mobile_app_url",
-    "CLOUDINARY_CLOUD_NAME": "@cloudinary_cloud_name",
-    "CLOUDINARY_API_KEY": "@cloudinary_api_key",
-    "CLOUDINARY_API_SECRET": "@cloudinary_api_secret",
-    "AGORA_APP_ID": "@agora_app_id",
-    "AGORA_APP_CERTIFICATE": "@agora_app_certificate",
     "NODE_ENV": "production"
   },
-  "functions": {
-    "src/index.ts": {
-      "memory": 1024,
-      "maxDuration": 60
-    }
-  }
+  "envPrefix": "NEXT_PUBLIC_"
 }
