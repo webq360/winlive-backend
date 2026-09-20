@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { User } from '../models/User';
 import { Admin } from '../models/Admin';
+import { Staff } from '../models/Staff';
 import { Agency } from '../models/Agency';
 import { generateTokens } from '../utils/jwt';
 import { responses } from '../utils/response';
@@ -477,64 +478,104 @@ export const adminLogin = asyncHandler(async (req: Request, res: Response) => {
   const { email, password } = req.body;
   const cleanEmail = (email || '').toString().toLowerCase().trim();
 
-  // Find admin
-  let admin = await Admin.findOne({ email: cleanEmail }).select('+password');
+  // 1. Check Admin collection in Database
+  const admin = await Admin.findOne({ email: cleanEmail }).select('+password');
 
-  // Auto-seed default superadmin admin@gmail.com if it doesn't exist yet
-  if (!admin && cleanEmail === 'admin@gmail.com' && password === 'adminadmin') {
-    admin = new Admin({
-      name: 'Super Admin',
-      email: 'admin@gmail.com',
-      password: 'adminadmin',
-      role: 'superadmin',
-      permissions: ['all', 'users_manage', 'hosts_manage', 'finance_manage', 'settings_manage'],
-      status: 'active',
-    });
-    await admin.save();
-  }
+  // If found in Admin collection
+  if (admin) {
+    if (admin.status === 'inactive' || admin.status === 'suspended') {
+      return responses.forbidden(res, `Your account is ${admin.status}`);
+    }
 
-  if (!admin) {
-    return responses.unauthorized(res, 'Invalid email or password');
-  }
-
-  // Check status
-  if (admin.status === 'inactive') {
-    return responses.forbidden(res, 'Your account is inactive');
-  }
-
-  // Compare password
-  const isPasswordCorrect = await admin.comparePassword(password);
-  if (!isPasswordCorrect) {
-    // If admin@gmail.com exists but password was changed/different, allow adminadmin to authenticate & sync
-    if (cleanEmail === 'admin@gmail.com' && password === 'adminadmin') {
-      admin.password = 'adminadmin';
-      await admin.save();
-    } else {
+    const isPasswordCorrect = await admin.comparePassword(password);
+    if (!isPasswordCorrect) {
       return responses.unauthorized(res, 'Invalid email or password');
     }
+
+    // Update last login, IP and session history
+    admin.lastLogin = new Date();
+    admin.lastLoginIp = req.ip || (req.headers['x-forwarded-for'] as string) || '127.0.0.1';
+
+    if (!admin.loginHistory) admin.loginHistory = [];
+    admin.loginHistory.unshift({
+      ip: admin.lastLoginIp,
+      device: (req.headers['user-agent'] as string)?.slice(0, 50) || 'Web Browser',
+      location: 'Dhaka, Bangladesh',
+      timestamp: new Date(),
+      status: 'success',
+    });
+    if (admin.loginHistory.length > 30) admin.loginHistory = admin.loginHistory.slice(0, 30);
+
+    if (!admin.activityLogs) admin.activityLogs = [];
+    admin.activityLogs.unshift({
+      action: 'Admin Login',
+      details: 'Logged into administrative console',
+      timestamp: new Date(),
+      ip: admin.lastLoginIp,
+    });
+    if (admin.activityLogs.length > 50) admin.activityLogs = admin.activityLogs.slice(0, 50);
+
+    await admin.save();
+
+    const jwtPayload: IJWTPayload = {
+      id: admin._id!.toString(),
+      email: admin.email,
+      role: 'admin',
+    };
+
+    const tokens = generateTokens(jwtPayload);
+    const adminObj = admin.toObject();
+    delete (adminObj as any).password;
+
+    return responses.ok(res, 'Login successful', {
+      admin: adminObj,
+      tokens,
+    });
   }
 
-  // Update last login
-  admin.lastLogin = new Date();
-  await admin.save();
+  // 2. Fallback check Staff collection
+  const staff = await Staff.findOne({ email: cleanEmail }).select('+password');
+  if (staff) {
+    if (staff.status === 'inactive') {
+      return responses.forbidden(res, 'Your staff account is inactive');
+    }
 
-  // Generate tokens
-  const jwtPayload: IJWTPayload = {
-    id: admin._id!.toString(),
-    email: admin.email,
-    role: 'admin',
-  };
+    const isMatch = await staff.comparePassword(password);
+    if (!isMatch) {
+      return responses.unauthorized(res, 'Invalid email or password');
+    }
 
-  const tokens = generateTokens(jwtPayload);
+    staff.lastLogin = new Date();
+    await staff.save();
 
-  // Return response
-  const adminObj = admin.toObject();
-  delete (adminObj as any).password;
+    const jwtPayload: IJWTPayload = {
+      id: staff._id!.toString(),
+      email: staff.email,
+      role: 'admin',
+    };
 
-  return responses.ok(res, 'Login successful', {
-    admin: adminObj,
-    tokens,
-  });
+    const tokens = generateTokens(jwtPayload);
+    const staffObj = staff.toObject();
+    delete (staffObj as any).password;
+
+    return responses.ok(res, 'Login successful', {
+      admin: {
+        _id: staffObj._id,
+        name: staffObj.name,
+        email: staffObj.email,
+        phone: staffObj.phone,
+        avatar: staffObj.avatar,
+        role: 'staff',
+        roleTitle: staffObj.roleName || 'Staff Member',
+        permissions: ['users_manage', 'hosts_manage', 'moderation_manage'],
+        status: staffObj.status,
+        lastLogin: staffObj.lastLogin,
+      },
+      tokens,
+    });
+  }
+
+  return responses.unauthorized(res, 'Invalid email or password');
 });
 
 /**

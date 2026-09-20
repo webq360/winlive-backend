@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import { Room, IRoom, ISeat, IRoomMessage } from '../models/Room';
 import { User } from '../models/User';
 import mongoose from 'mongoose';
+import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
+import { deleteImageFile, getImageUrl } from '../middleware/uploadMiddleware';
 
 // Helper to generate clean, dynamic seats array
 const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
@@ -957,20 +959,47 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
       return;
     }
 
-    // Generate image URL based on filename
-    const imageUrl = `${process.env.APP_URL || 'http://localhost:5000'}/uploads/images/${req.file.filename}`;
+    let finalImageUrl = '';
 
-    // Delete old image if exists (optional - cleanup)
-    // if (room.image && room.image.includes('/uploads/images/')) {
-    //   const oldFilename = room.image.split('/').pop();
-    //   if (oldFilename) deleteImageFile(oldFilename);
-    // }
+    if (isCloudinaryConfigured()) {
+      try {
+        const cloudResult = await uploadToCloudinary(req.file.path, 'rooms');
+        deleteImageFile(req.file.filename);
+        finalImageUrl = cloudResult.secureUrl || cloudResult.optimizedUrl;
+
+        room.image = finalImageUrl;
+        await room.save();
+
+        console.log(`☁️ Room ${roomId} cover image uploaded via Cloudinary: ${finalImageUrl}`);
+
+        res.json({
+          success: true,
+          message: 'Room cover image uploaded and optimized via Cloudinary',
+          data: {
+            roomId: room.roomId,
+            url: finalImageUrl,
+            imageUrl: finalImageUrl,
+            thumbnailUrl: cloudResult.thumbnailUrl,
+            publicId: cloudResult.publicId,
+            imageFilename: req.file.filename,
+            size: cloudResult.bytes,
+            provider: 'cloudinary',
+          },
+        });
+        return;
+      } catch (cloudErr: any) {
+        console.warn('⚠️ Cloudinary room upload failed, falling back to local storage:', cloudErr.message);
+      }
+    }
+
+    // Generate image URL based on filename (local fallback)
+    const imageUrl = getImageUrl(req.file.filename);
 
     // Update room with new image
     room.image = imageUrl;
     await room.save();
 
-    console.log(`✅ Room ${roomId} cover image uploaded: ${imageUrl}`);
+    console.log(`✅ Room ${roomId} cover image uploaded locally: ${imageUrl}`);
 
     res.json({
       success: true,
@@ -981,6 +1010,7 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
         imageUrl,
         imageFilename: req.file.filename,
         size: req.file.size,
+        provider: 'local',
       },
     });
   } catch (error: any) {

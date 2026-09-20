@@ -13,6 +13,22 @@ import roomRoutes from './routes/roomRoutes';
 import messageRoutes from './routes/messageRoutes';
 import momentRoutes from './routes/momentRoutes';
 import imageRoutes from './routes/imageRoutes';
+import engagementRoutes from './routes/engagementRoutes';
+import contentRoutes from './routes/contentRoutes';
+import bdRoutes from './routes/bdRoutes';
+import bdmRoutes from './routes/bdmRoutes';
+import coinSellerRoutes from './routes/coinSellerRoutes';
+import gameRoutes from './routes/gameRoutes';
+import levelRoutes from './routes/levelRoutes';
+import roleRoutes from './routes/roleRoutes';
+import vipRoutes from './routes/vipRoutes';
+import safetySupportRoutes from './routes/safetySupportRoutes';
+import adminProfileRoutes from './routes/adminProfileRoutes';
+import coinPlanRoutes from './routes/coinPlanRoutes';
+import currencyRoutes from './routes/currencyRoutes';
+import withdrawalRoutes from './routes/withdrawalRoutes';
+import rechargeRoutes from './routes/rechargeRoutes';
+import dashboardRoutes from './routes/dashboardRoutes';
 
 // Load environment variables
 dotenv.config();
@@ -101,6 +117,28 @@ app.use('/api/rooms', roomRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/moments', momentRoutes);
 app.use('/api/images', imageRoutes);
+app.use('/api/engagement', engagementRoutes);
+app.use('/api/content', contentRoutes);
+app.use('/api/bd', bdRoutes);
+app.use('/api/bdm', bdmRoutes);
+app.use('/api/coin-sellers', coinSellerRoutes);
+app.use('/api/games', gameRoutes);
+app.use('/api/levels', levelRoutes);
+app.use('/api/roles', roleRoutes);
+app.use('/api/vip', vipRoutes);
+app.use('/api/safety', safetySupportRoutes);
+app.use('/api/support', safetySupportRoutes);
+app.use('/api/admin', adminProfileRoutes);
+app.use('/api/coin-plans', coinPlanRoutes);
+app.use('/api/finance/coin-packages', coinPlanRoutes);
+app.use('/api/currencies', currencyRoutes);
+app.use('/api/settings/currency', currencyRoutes);
+app.use('/api/withdrawals', withdrawalRoutes);
+app.use('/api/finance/withdrawals', withdrawalRoutes);
+app.use('/api/recharges', rechargeRoutes);
+app.use('/api/finance/recharge', rechargeRoutes);
+app.use('/api/topups', rechargeRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 
 // Serve uploaded images statically
 app.use('/uploads/images', express.static(path.join(__dirname, '../uploads/images'), {

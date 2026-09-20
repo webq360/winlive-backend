@@ -1,13 +1,17 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IReport extends Document {
+  reportType: 'user' | 'room' | 'message';
+  reportedId: string;
+  reportedName: string;
+  reportedAvatar?: string;
+  reportedContent?: string; // For message reports or room title
   reporterId?: string;
   reporterName?: string;
-  reportedUserId: string;
-  targetUserId?: string;
-  targetUserName?: string;
   reason: string;
   description?: string;
+  evidence?: string[];
+  actionTaken?: string;
   status: 'pending' | 'reviewed' | 'resolved' | 'dismissed';
   createdAt: Date;
   updatedAt: Date;
@@ -15,17 +19,64 @@ export interface IReport extends Document {
 
 const reportSchema = new Schema<IReport>(
   {
-    reporterId: { type: String, default: null, index: true },
-    reporterName: { type: String, default: 'Anonymous' },
-    reportedUserId: { type: String, required: true, index: true },
-    targetUserId: { type: String, default: '' },
-    targetUserName: { type: String, default: '' },
-    reason: { type: String, required: true },
-    description: { type: String, default: '' },
+    reportType: {
+      type: String,
+      enum: ['user', 'room', 'message'],
+      required: true,
+      default: 'user',
+      index: true,
+    },
+    reportedId: {
+      type: String,
+      required: true,
+      index: true,
+    },
+    reportedName: {
+      type: String,
+      required: true,
+      trim: true,
+      index: true,
+    },
+    reportedAvatar: {
+      type: String,
+      default: '',
+    },
+    reportedContent: {
+      type: String,
+      default: '',
+    },
+    reporterId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    reporterName: {
+      type: String,
+      default: 'Anonymous',
+    },
+    reason: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    description: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    evidence: {
+      type: [String],
+      default: [],
+    },
+    actionTaken: {
+      type: String,
+      default: 'None',
+    },
     status: {
       type: String,
       enum: ['pending', 'reviewed', 'resolved', 'dismissed'],
       default: 'pending',
+      index: true,
     },
   },
   {
@@ -35,4 +86,3 @@ const reportSchema = new Schema<IReport>(
 
 export const Report = mongoose.model<IReport>('Report', reportSchema);
 export default Report;
-

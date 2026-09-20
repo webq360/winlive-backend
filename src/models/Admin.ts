@@ -1,14 +1,37 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import bcrypt from 'bcryptjs';
 
-interface IAdminDocument extends Document {
+export interface IAdminLoginHistory {
+  ip: string;
+  device: string;
+  location: string;
+  timestamp: Date;
+  status: 'success' | 'failed';
+}
+
+export interface IAdminActivityLog {
+  action: string;
+  details: string;
+  timestamp: Date;
+  ip?: string;
+}
+
+export interface IAdminDocument extends Document {
   name: string;
   email: string;
   password: string;
-  role: 'superadmin' | 'admin' | 'moderator';
+  phone?: string;
+  avatar?: string;
+  bio?: string;
+  role: 'superadmin' | 'admin' | 'moderator' | 'support' | string;
+  roleTitle?: string;
   permissions: string[];
-  status: 'active' | 'inactive';
+  status: 'active' | 'inactive' | 'suspended';
   lastLogin?: Date;
+  lastLoginIp?: string;
+  twoFactorEnabled?: boolean;
+  loginHistory?: IAdminLoginHistory[];
+  activityLogs?: IAdminActivityLog[];
   comparePassword(password: string): Promise<boolean>;
 }
 
@@ -30,28 +53,68 @@ const adminSchema = new Schema<IAdminDocument>(
     password: {
       type: String,
       required: [true, 'Password is required'],
-      minlength: [8, 'Password must be at least 8 characters'],
-      select: false, // Don't include password in queries by default
+      minlength: [6, 'Password must be at least 6 characters'],
+      select: false,
+    },
+    phone: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    avatar: {
+      type: String,
+      default: '',
+    },
+    bio: {
+      type: String,
+      default: '',
     },
     role: {
       type: String,
-      enum: ['superadmin', 'admin', 'moderator'],
-      default: 'admin',
+      default: 'superadmin',
+    },
+    roleTitle: {
+      type: String,
+      default: 'Super Administrator',
     },
     permissions: {
       type: [String],
-      default: [],
-      // Available permissions: users_view, users_edit, users_delete, rooms_view, rooms_edit, etc.
+      default: ['all', 'users_manage', 'hosts_manage', 'finance_manage', 'settings_manage', 'moderation_manage'],
     },
     status: {
       type: String,
-      enum: ['active', 'inactive'],
+      enum: ['active', 'inactive', 'suspended'],
       default: 'active',
     },
     lastLogin: {
       type: Date,
       default: null,
     },
+    lastLoginIp: {
+      type: String,
+      default: '127.0.0.1',
+    },
+    twoFactorEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    loginHistory: [
+      {
+        ip: { type: String, default: '127.0.0.1' },
+        device: { type: String, default: 'Chrome / Windows 11' },
+        location: { type: String, default: 'Dhaka, Bangladesh' },
+        timestamp: { type: Date, default: Date.now },
+        status: { type: String, default: 'success' },
+      },
+    ],
+    activityLogs: [
+      {
+        action: { type: String, required: true },
+        details: { type: String, default: '' },
+        timestamp: { type: Date, default: Date.now },
+        ip: { type: String, default: '127.0.0.1' },
+      },
+    ],
   },
   {
     timestamps: true,

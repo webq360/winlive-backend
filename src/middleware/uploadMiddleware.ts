@@ -23,17 +23,36 @@ const storage: StorageEngine = multer.diskStorage({
   },
 });
 
-// File filter - only allow images
+// File filter - allow images, audio, and svga animations
 const fileFilter = (_req: any, file: any, cb: any) => {
-  const allowedMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-  const allowedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
+  const allowedMimes = [
+    'image/jpeg',
+    'image/png',
+    'image/gif',
+    'image/webp',
+    'image/svg+xml',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/ogg',
+    'audio/aac',
+    'audio/x-aac',
+    'audio/mp4',
+    'audio/x-m4a',
+    'audio/flac',
+    'application/octet-stream',
+    'application/zip',
+    'application/x-zip-compressed',
+  ];
+  const allowedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.svga', '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.flac'];
   
   const ext = path.extname(file.originalname).toLowerCase();
   
-  if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
+  if (allowedExts.includes(ext) || allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('audio/')) {
     cb(null, true);
   } else {
-    cb(new Error(`Invalid file type. Only images allowed. Got: ${file.mimetype}`), false);
+    cb(new Error(`Invalid file type. Supported formats: .jpg, .jpeg, .png, .webp, .gif, .svga, .mp3, .wav, .aac, .m4a, .ogg. Got: ${file.mimetype}`), false);
   }
 };
 
@@ -42,7 +61,7 @@ export const uploadImage = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5MB max
+    fileSize: 50 * 1024 * 1024, // 50MB max for audio, video, SVGA animations
   },
 });
 
