@@ -29,6 +29,7 @@ import {
   getBlacklist,
   addToBlacklist,
   removeFromBlacklist,
+  getRoomViewers,
 } from '../controllers/roomController';
 import {
   startLive,
@@ -59,6 +60,7 @@ router.get('/countries', getAvailableCountries);
 router.get('/', getRoomList);
 router.post('/', createRoomAdmin);
 router.get('/:roomId', getRoomDetails);
+router.get('/:roomId/viewers', optionalAuth as any, getRoomViewers);
 router.put('/:roomId', updateRoomAdmin);
 router.patch('/:roomId', updateRoomAdmin);
 router.delete('/:roomId', optionalAuth as any, deleteRoom);

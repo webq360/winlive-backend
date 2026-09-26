@@ -30,9 +30,25 @@ import currencyRoutes from './routes/currencyRoutes';
 import withdrawalRoutes from './routes/withdrawalRoutes';
 import rechargeRoutes from './routes/rechargeRoutes';
 import dashboardRoutes from './routes/dashboardRoutes';
+import storeRoutes from './routes/storeRoutes';
+import eventRoutes from './routes/eventRoutes';
+import walletRoutes from './routes/walletRoutes';
+import hashtagRoutes from './routes/hashtagRoutes';
+import { getMomentWebPreview } from './controllers/momentController';
 
 // Load environment variables
 dotenv.config();
+
+// Ensure critical environment variables exist
+if (!process.env.MONGODB_URI && !process.env.MONGO_URI) {
+  console.warn('⚠️  MONGODB_URI not found in environment. Using local development database.');
+  process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/winlive';
+}
+
+if (!process.env.JWT_SECRET) {
+  console.warn('⚠️  JWT_SECRET not configured. Using default development secret.');
+  process.env.JWT_SECRET = 'winlive_super_secret_jwt_key_2024_development';
+}
 
 // Create Express app
 const app: Application = express();
@@ -105,12 +121,17 @@ app.use(
       'http://localhost:8080',
       
       // Local network access
+      'http://192.168.0.103:5000',
+      'http://192.168.0.103:3000',
       'http://192.168.0.104:5000',
-      'http://192.168.0.102:3000',
-      'http://192.168.0.102:5000',
+      'http://192.168.0.103:3000',
+      'http://192.168.0.103:5000',
+      'http://10.0.2.2:5000',
+      'http://10.0.2.2:3000',
       
-      // Allow any local IP pattern (192.168.x.x)
+      // Allow any local IP pattern (192.168.x.x and 10.0.2.x)
       /^http:\/\/192\.168\.\d+\.\d+:\d+$/,
+      /^http:\/\/10\.0\.2\.\d+:\d+$/,
     ],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -130,6 +151,9 @@ app.get('/health', (_req: any, res: any) => {
   });
 });
 
+// Public Moments Deep Link & Web Preview (Direct share link)
+app.get('/moments/:id', getMomentWebPreview);
+
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
@@ -137,8 +161,11 @@ app.use('/api/agencies', agencyRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/moments', momentRoutes);
+app.use('/api/content/posts', momentRoutes);
 app.use('/api/images', imageRoutes);
 app.use('/api/engagement', engagementRoutes);
+app.use('/api/gifts', engagementRoutes);
+app.use('/api/reactions', engagementRoutes);
 app.use('/api/content', contentRoutes);
 app.use('/api/bd', bdRoutes);
 app.use('/api/bdm', bdmRoutes);
@@ -160,6 +187,12 @@ app.use('/api/recharges', rechargeRoutes);
 app.use('/api/finance/recharge', rechargeRoutes);
 app.use('/api/topups', rechargeRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/store', storeRoutes);
+app.use('/api/events', eventRoutes);
+app.use('/api/content/events', eventRoutes);
+app.use('/api/wallet', walletRoutes);
+app.use('/api/content/hashtags', hashtagRoutes);
+app.use('/api/hashtags', hashtagRoutes);
 
 // Serve uploaded images statically
 app.use('/uploads/images', express.static(path.join(__dirname, '../uploads/images'), {

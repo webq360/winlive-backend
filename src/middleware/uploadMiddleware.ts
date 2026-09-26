@@ -23,7 +23,7 @@ const storage: StorageEngine = multer.diskStorage({
   },
 });
 
-// File filter - allow images, audio, and svga animations
+// File filter - allow images, audio, video (mp4), and svga animations
 const fileFilter = (_req: any, file: any, cb: any) => {
   const allowedMimes = [
     'image/jpeg',
@@ -31,6 +31,9 @@ const fileFilter = (_req: any, file: any, cb: any) => {
     'image/gif',
     'image/webp',
     'image/svg+xml',
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
     'audio/mpeg',
     'audio/mp3',
     'audio/wav',
@@ -45,14 +48,14 @@ const fileFilter = (_req: any, file: any, cb: any) => {
     'application/zip',
     'application/x-zip-compressed',
   ];
-  const allowedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.svga', '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.flac'];
+  const allowedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.svga', '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.flac'];
   
   const ext = path.extname(file.originalname).toLowerCase();
   
-  if (allowedExts.includes(ext) || allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('audio/')) {
+  if (allowedExts.includes(ext) || allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('audio/') || file.mimetype.startsWith('video/')) {
     cb(null, true);
   } else {
-    cb(new Error(`Invalid file type. Supported formats: .jpg, .jpeg, .png, .webp, .gif, .svga, .mp3, .wav, .aac, .m4a, .ogg. Got: ${file.mimetype}`), false);
+    cb(new Error(`Invalid file type. Supported formats: .svga, .gif, .mp4, .jpg, .jpeg, .png, .webp, .mp3, .wav. Got: ${file.mimetype}`), false);
   }
 };
 

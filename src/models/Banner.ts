@@ -3,8 +3,8 @@ import mongoose, { Document, Schema } from 'mongoose';
 export interface IBanner extends Document {
   title: string;
   image: string;
-  targetPage: 'home_live' | 'home_chat' | 'home_game' | 'profile_me' | 'explore' | 'live_room' | 'all';
-  position: 'hero' | 'middle' | 'bottom' | 'profile_header';
+  targetPage: string;
+  position: string;
   actionType: 'url' | 'room' | 'recharge' | 'game' | 'profile' | 'none';
   actionValue?: string;
   status: 'active' | 'inactive';
@@ -31,13 +31,11 @@ const bannerSchema = new Schema<IBanner>(
     },
     targetPage: {
       type: String,
-      enum: ['home_live', 'home_chat', 'home_game', 'profile_me', 'explore', 'live_room', 'all'],
       default: 'home_live',
       index: true,
     },
     position: {
       type: String,
-      enum: ['hero', 'middle', 'bottom', 'profile_header'],
       default: 'hero',
       index: true,
     },

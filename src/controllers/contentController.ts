@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Banner } from '../models/Banner';
 import { Popup } from '../models/Popup';
 import { Song } from '../models/Song';
+import { Badge } from '../models/Badge';
 
 /* ==========================================================================
    Banner Controllers
@@ -9,11 +10,16 @@ import { Song } from '../models/Song';
 
 export const getBanners = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { targetPage, position, status, search } = req.query;
+    const { targetPage, bannerType, position, status, search } = req.query;
     const query: Record<string, any> = {};
 
-    if (targetPage && targetPage !== 'all') {
-      query.targetPage = targetPage;
+    const pageTarget = (targetPage || bannerType || '').toString().trim();
+    if (pageTarget && pageTarget !== 'all') {
+      query.$or = [
+        { targetPage: pageTarget },
+        { targetPage: 'all' },
+        { position: pageTarget },
+      ];
     }
     if (position && position !== 'all') {
       query.position = position;
@@ -570,5 +576,170 @@ export const trackSongPlay = async (req: Request, res: Response): Promise<void> 
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+/* ==========================================================================
+   Badge Controllers
+   ========================================================================== */
+
+export const getBadges = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { category, status, search } = req.query;
+
+    const query: Record<string, any> = {};
+
+    if (category && category !== 'all') {
+      query.category = category;
+    }
+    if (status && status !== 'all') {
+      query.status = status;
+    }
+    if (search) {
+      query.$or = [
+        { name: new RegExp(String(search).trim(), 'i') },
+        { description: new RegExp(String(search).trim(), 'i') },
+        { level: new RegExp(String(search).trim(), 'i') },
+      ];
+    }
+
+    const badges = await Badge.find(query).sort({ order: 1, createdAt: -1 });
+    const formatted = badges.map((b) => ({
+      ...b.toObject(),
+      id: b._id.toString(),
+    }));
+
+    res.status(200).json({ success: true, data: formatted });
+  } catch (error: any) {
+    console.error('Error fetching badges:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const getBadgeById = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const badge = await Badge.findById(req.params.id);
+    if (!badge) {
+      res.status(404).json({ success: false, message: 'Badge not found' });
+      return;
+    }
+    res.status(200).json({
+      success: true,
+      data: {
+        ...badge.toObject(),
+        id: badge._id.toString(),
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const createBadge = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { name, icon, description, category, level, order, status, targetCount } = req.body;
+
+    if (!name || !icon) {
+      res.status(400).json({ success: false, message: 'Name and icon are required' });
+      return;
+    }
+
+    const badge = new Badge({
+      name,
+      icon,
+      description: description || '',
+      category: category || 'achievement',
+      level: level || 'Lv.1',
+      order: order !== undefined ? Number(order) : 0,
+      status: status || 'active',
+      targetCount: targetCount ? Number(targetCount) : 1,
+    });
+
+    await badge.save();
+
+    res.status(201).json({
+      success: true,
+      data: {
+        ...badge.toObject(),
+        id: badge._id.toString(),
+      },
+      message: 'Badge created successfully',
+    });
+  } catch (error: any) {
+    console.error('Error creating badge:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateBadge = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { name, icon, description, category, level, order, status, targetCount } = req.body;
+
+    const badge = await Badge.findById(req.params.id);
+    if (!badge) {
+      res.status(404).json({ success: false, message: 'Badge not found' });
+      return;
+    }
+
+    if (name !== undefined) badge.name = name;
+    if (icon !== undefined) badge.icon = icon;
+    if (description !== undefined) badge.description = description;
+    if (category !== undefined) badge.category = category;
+    if (level !== undefined) badge.level = level;
+    if (order !== undefined) badge.order = Number(order);
+    if (status !== undefined) badge.status = status;
+    if (targetCount !== undefined) badge.targetCount = Number(targetCount);
+
+    await badge.save();
+
+    res.status(200).json({
+      success: true,
+      data: {
+        ...badge.toObject(),
+        id: badge._id.toString(),
+      },
+      message: 'Badge updated successfully',
+    });
+  } catch (error: any) {
+    console.error('Error updating badge:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteBadge = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const badge = await Badge.findByIdAndDelete(req.params.id);
+    if (!badge) {
+      res.status(404).json({ success: false, message: 'Badge not found' });
+      return;
+    }
+    res.status(200).json({ success: true, message: 'Badge deleted successfully' });
+  } catch (error: any) {
+    console.error('Error deleting badge:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const toggleBadgeStatus = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const badge = await Badge.findById(req.params.id);
+    if (!badge) {
+      res.status(404).json({ success: false, message: 'Badge not found' });
+      return;
+    }
+    badge.status = badge.status === 'active' ? 'inactive' : 'active';
+    await badge.save();
+
+    res.status(200).json({
+      success: true,
+      data: {
+        ...badge.toObject(),
+        id: badge._id.toString(),
+      },
+      message: `Badge status changed to ${badge.status}`,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 
 

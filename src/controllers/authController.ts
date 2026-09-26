@@ -3,6 +3,7 @@ import { User } from '../models/User';
 import { Admin } from '../models/Admin';
 import { Staff } from '../models/Staff';
 import { Agency } from '../models/Agency';
+import { CoinSellerApplication } from '../models/CoinSellerApplication';
 import { generateTokens } from '../utils/jwt';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
@@ -607,7 +608,51 @@ export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
     await user.save();
   }
 
-  return responses.ok(res, 'User fetched successfully', user);
+  // Check if approved agency owner
+  const approvedAgency = await Agency.findOne({
+    $or: [
+      { ownerId: user._id },
+      ...(user.userId ? [{ ownerUserId: String(user.userId) }] : []),
+      ...(user.phone ? [{ ownerPhone: user.phone.trim() }] : []),
+      ...(user.email ? [{ ownerEmail: user.email.toLowerCase().trim() }] : []),
+    ],
+    status: 'approved',
+  });
+
+  const userObj: any = user.toObject();
+  userObj.isAgencyOwner = !!approvedAgency;
+
+  if (approvedAgency) {
+    userObj.agencyStatus = approvedAgency.status;
+    if (!approvedAgency.ownerId || approvedAgency.ownerId.toString() !== user._id.toString()) {
+      approvedAgency.ownerId = user._id;
+      await approvedAgency.save();
+    }
+  }
+
+  // Check if approved coin seller (Strictly requires active approved agency ownership)
+  if (userObj.isAgencyOwner && approvedAgency) {
+    const coinSellerApp = await CoinSellerApplication.findOne({
+      userId: user._id,
+      agencyCode: approvedAgency.agencyCode,
+      status: 'approved',
+    });
+    userObj.isCoinSeller = !!coinSellerApp;
+    userObj.coinSellerStatus = coinSellerApp ? 'approved' : 'none';
+  } else {
+    userObj.isCoinSeller = false;
+    userObj.coinSellerStatus = 'none';
+  }
+
+  // Dynamic mutual friends calculation
+  if (user.followingList && user.followersList && Array.isArray(user.followingList) && Array.isArray(user.followersList)) {
+    const followingSet = new Set(user.followingList);
+    userObj.friends = user.followersList.filter((id: string) => followingSet.has(id)).length;
+    userObj.followers = user.followersList.length;
+    userObj.following = user.followingList.length;
+  }
+
+  return responses.ok(res, 'User fetched successfully', userObj);
 });
 
 /**

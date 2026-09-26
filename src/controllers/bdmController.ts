@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { BDM } from '../models/BDM';
+import BD from '../models/BD';
 import { User } from '../models/User';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
@@ -237,3 +238,239 @@ export const deleteBDM = asyncHandler(async (req: Request, res: Response) => {
   }
   return responses.ok(res, 'BDM deleted successfully');
 });
+
+/**
+ * USER: Submit BDM Application (BD members only)
+ * POST /api/bdm/apply
+ */
+export const submitBDMApplication = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  // Check if already applied or approved
+  const existingBDM = await BDM.findOne({
+    $or: [{ userId: user._id }, { email: user.email }],
+  });
+
+  if (existingBDM) {
+    if (existingBDM.status === 'active') {
+      return responses.badRequest(res, 'You are already an active BDM');
+    }
+    return responses.ok(res, 'BDM application already submitted', existingBDM);
+  }
+
+  const {
+    name,
+    email,
+    phone,
+    whatsapp,
+    region,
+    country,
+  } = req.body;
+
+  const generatedBDMId = await generate6DigitBDMId();
+
+  const newBDM = new BDM({
+    bdmId: generatedBDMId,
+    code: generatedBDMId,
+    userId: user._id,
+    userNumericId: user.userId ? String(user.userId) : '',
+    name: name || user.fullName || user.username || 'BDM Candidate',
+    email: email || user.email,
+    phone: phone || user.phone || '',
+    whatsapp: whatsapp || phone || user.phone || '',
+    region: region || 'South Asia',
+    country: country || user.country || 'Bangladesh',
+    status: 'pending',
+    commissionRate: 5.0,
+    targetAchievement: 100,
+  });
+
+  await newBDM.save();
+
+  user.bdmStatus = 'pending';
+  await user.save();
+
+  return responses.created(res, 'BDM application submitted successfully', newBDM);
+});
+
+/**
+ * USER: Get my BDM Application Status
+ * GET /api/bdm/my-application
+ */
+export const getMyBDMApplication = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const bdm = await BDM.findOne({
+    $or: [{ userId: user._id }, { email: user.email }],
+  });
+
+  if (!bdm) {
+    return responses.ok(res, 'No BDM application found', {
+      status: user.bdmStatus || 'none',
+      isBDM: user.isBDM || false,
+    });
+  }
+
+  // Sync if status is active
+  if (bdm.status === 'active' && !user.isBDM) {
+    user.isBDM = true;
+    user.bdmStatus = 'approved';
+    await user.save();
+  }
+
+  return responses.ok(res, 'BDM application status retrieved', {
+    status: bdm.status === 'active' ? 'approved' : bdm.status,
+    isBDM: bdm.status === 'active',
+    application: bdm,
+  });
+});
+
+/**
+ * USER: Get BDM Dashboard (With BDs under this BDM)
+ * GET /api/bdm/dashboard
+ */
+export const getBDMDashboard = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const bdm = await BDM.findOne({
+    $or: [
+      { userId: user._id },
+      ...(user.userId ? [{ userNumericId: String(user.userId) }, { bdmId: String(user.userId) }, { code: String(user.userId) }] : []),
+      ...(user.email ? [{ email: user.email }] : []),
+    ],
+  });
+
+  if (!bdm || bdm.status !== 'active') {
+    return responses.forbidden(res, 'You are not an approved BDM');
+  }
+
+  // Find joined BDs under this BDM
+  const joinedBDs = await BD.find({
+    $or: [{ bdmId: bdm._id }, { bdmCode: bdm.bdmId }, ...(bdm.code ? [{ bdmCode: bdm.code }] : [])],
+    bdmJoinStatus: 'approved',
+  }).select('bdId name email phone country agenciesCount hostsCount status createdAt');
+
+  return responses.ok(res, 'BDM Dashboard loaded successfully', {
+    bdm: {
+      bdmId: bdm.bdmId || bdm.code,
+      code: bdm.code || bdm.bdmId,
+      name: bdm.name || user.fullName || user.username || 'BDM Director',
+      email: bdm.email,
+      phone: bdm.phone,
+      country: bdm.country,
+      region: bdm.region,
+      status: bdm.status,
+      commissionRate: bdm.commissionRate || 20,
+    },
+    joinedBDs,
+    stats: {
+      totalBDs: joinedBDs.length || bdm.totalBDs || 0,
+      activeBDs: joinedBDs.length || bdm.totalBDs || 0,
+      totalAgencies: bdm.totalAgencies || 0,
+      totalRevenue: bdm.totalRevenue || 0,
+      targetAchievement: bdm.targetAchievement || 100,
+      commissionRate: bdm.commissionRate || 20.0,
+      bdmId: bdm.bdmId || bdm.code,
+    },
+  });
+});
+
+/**
+ * BDM: Get Pending BD Join Requests
+ * GET /api/bdm/pending-bds
+ */
+export const getPendingBDs = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id || (req as any).user?._id;
+
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  const user = await User.findById(userId);
+
+  const bdm = await BDM.findOne({
+    $or: [
+      { userId },
+      ...(user?.userId ? [{ userNumericId: String(user.userId) }, { bdmId: String(user.userId) }, { code: String(user.userId) }] : []),
+      ...(user?.email ? [{ email: user.email }] : []),
+    ],
+  });
+
+  if (!bdm) {
+    return responses.ok(res, 'No BDM record found', []);
+  }
+
+  const pendingBDs = await BD.find({
+    $or: [
+      { bdmId: bdm._id },
+      { bdmCode: bdm.bdmId },
+      ...(bdm.code ? [{ bdmCode: bdm.code }] : []),
+      ...(bdm.userNumericId ? [{ bdmCode: bdm.userNumericId }] : []),
+      ...(bdm.bdmId ? [{ bdmCode: new RegExp(`^${bdm.bdmId}$`, 'i') }] : []),
+    ],
+    bdmJoinStatus: 'pending',
+  }).select('bdId name email phone country agenciesCount hostsCount bdmJoinStatus createdAt');
+
+  return responses.ok(res, 'Pending BDs retrieved successfully', pendingBDs);
+});
+
+/**
+ * BDM: Approve BD Join Request
+ * POST /api/bdm/bds/:bdId/approve
+ */
+export const approveBDJoinRequest = asyncHandler(async (req: Request, res: Response) => {
+  const { bdId } = req.params;
+  const userId = (req as any).user?.id || (req as any).user?._id;
+
+  const bd = await BD.findById(bdId);
+  if (!bd) {
+    return responses.notFound(res, 'BD leader not found');
+  }
+
+  bd.bdmJoinStatus = 'approved';
+  await bd.save();
+
+  // Increment total BDs count for BDM
+  const bdm = await BDM.findOne({ userId });
+  if (bdm) {
+    const liveBDsCount = await BD.countDocuments({
+      $or: [{ bdmId: bdm._id }, { bdmCode: bdm.bdmId }],
+      bdmJoinStatus: 'approved',
+    });
+    bdm.totalBDs = liveBDsCount;
+    await bdm.save();
+  }
+
+  return responses.ok(res, `BD leader "${bd.name}" approved under BDM successfully! 🎉`, { bd });
+});
+
+/**
+ * BDM: Reject BD Join Request
+ * POST /api/bdm/bds/:bdId/reject
+ */
+export const rejectBDJoinRequest = asyncHandler(async (req: Request, res: Response) => {
+  const { bdId } = req.params;
+
+  const bd = await BD.findById(bdId);
+  if (!bd) {
+    return responses.notFound(res, 'BD leader not found');
+  }
+
+  bd.bdmJoinStatus = 'rejected';
+  await bd.save();
+
+  return responses.ok(res, `BD request for "${bd.name}" rejected.`, { bd });
+});
+

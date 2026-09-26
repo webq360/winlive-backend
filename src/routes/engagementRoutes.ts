@@ -26,17 +26,26 @@ const router = Router();
 
 // Gift Categories routes
 router.get('/gift-categories', getGiftCategories);
+router.get('/categories', getGiftCategories);
 router.get('/gift-categories/:id', getGiftCategoryById);
+router.get('/categories/:id', getGiftCategoryById);
 router.post('/gift-categories', createGiftCategory);
+router.post('/categories', createGiftCategory);
 router.put('/gift-categories/:id', updateGiftCategory);
+router.put('/categories/:id', updateGiftCategory);
 router.delete('/gift-categories/:id', deleteGiftCategory);
+router.delete('/categories/:id', deleteGiftCategory);
 
 // Gifts routes
 router.get('/gifts', getGifts);
+router.get('/', getGifts);
 router.get('/gifts/:id', getGiftById);
 router.post('/gifts', createGift);
+router.post('/', createGift);
 router.put('/gifts/:id', updateGift);
+router.put('/:id', updateGift);
 router.delete('/gifts/:id', deleteGift);
+router.delete('/:id', deleteGift);
 
 // Reactions routes
 router.get('/reactions', getReactions);

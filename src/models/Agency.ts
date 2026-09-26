@@ -23,6 +23,10 @@ export interface IAgency extends Document {
   suspensionReason?: string;
   totalHosts: number;
   totalEarnings: number;
+  bdCode?: string;
+  bdJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  bdId?: mongoose.Types.ObjectId;
+  joinedBDName?: string;
   approvedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -131,6 +135,24 @@ const agencySchema = new Schema<IAgency>(
     totalEarnings: {
       type: Number,
       default: 0,
+    },
+    bdCode: {
+      type: String,
+      trim: true,
+    },
+    bdJoinStatus: {
+      type: String,
+      enum: ['none', 'pending', 'approved', 'rejected'],
+      default: 'none',
+      index: true,
+    },
+    bdId: {
+      type: Schema.Types.ObjectId,
+      ref: 'BD',
+    },
+    joinedBDName: {
+      type: String,
+      trim: true,
     },
     approvedAt: {
       type: Date,

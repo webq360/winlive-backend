@@ -1,67 +1,398 @@
 import { Request, Response } from 'express';
-import { BD } from '../models/BD';
+import mongoose from 'mongoose';
+import BDApplication from '../models/BDApplication';
+import BD from '../models/BD';
 import { BDM } from '../models/BDM';
+import { User } from '../models/User';
 import { Agency } from '../models/Agency';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
 
-// Helper to generate unique 6-digit numeric BD ID (e.g. 104859)
-const generate6DigitBDId = async (): Promise<string> => {
-  for (let i = 0; i < 20; i++) {
-    const candidate = Math.floor(100000 + Math.random() * 900000).toString();
-    const exists = await BD.findOne({ $or: [{ bdId: candidate }, { code: candidate }] });
-    if (!exists) return candidate;
-  }
-  return (Date.now() % 900000 + 100000).toString();
-};
-
 /**
- * ADMIN: Get eligible Agency Owners for BD selection
- * Must be registered User, ID/Approved Agency Owner
- * GET /api/bd/eligible-agency-owners
+ * USER: Submit BD Application
+ * POST /api/bd/apply
  */
-export const getEligibleAgencyOwners = asyncHandler(async (_req: Request, res: Response) => {
-  // Find approved agencies
-  const agencies = await Agency.find({ status: 'approved' })
-    .populate('ownerId', 'userId username fullName email phone country isPhoneVerified isEmailVerified verificationStatus')
-    .sort({ createdAt: -1 });
+export const submitBDApplication = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id || (req as any).user?._id;
 
-  // Filter out users who are already registered as BD
-  const existingBDs = await BD.find().select('userId agencyId');
-  const existingUserIds = new Set(existingBDs.map((b) => b.userId?.toString()));
-  const existingAgencyIds = new Set(existingBDs.map((b) => b.agencyId?.toString()));
+  if (!userId) {
+    return responses.unauthorized(res, 'User not authenticated');
+  }
 
-  const eligibleList = agencies
-    .filter((agency) => {
-      const owner = agency.ownerId as any;
-      if (!owner) return false;
-      const ownerIdStr = owner._id ? owner._id.toString() : agency.ownerId.toString();
-      const agencyIdStr = agency._id.toString();
-      return !existingUserIds.has(ownerIdStr) && !existingAgencyIds.has(agencyIdStr);
-    })
-    .map((agency) => {
-      const owner = agency.ownerId as any;
-      return {
-        userId: owner?._id?.toString() || agency.ownerId?.toString(),
-        userNumericId: owner?.userId ? String(owner.userId) : agency.ownerUserId || '',
-        name: owner?.fullName || owner?.username || agency.ownerName,
-        email: owner?.email || agency.ownerEmail || '',
-        phone: owner?.phone || agency.ownerPhone || '',
-        whatsapp: agency.whatsapp || owner?.phone || '',
-        country: agency.country || owner?.country || 'Bangladesh',
-        agencyId: agency._id.toString(),
-        agencyCode: agency.agencyCode,
-        agencyName: agency.agencyName,
-        isVerified: true,
-        totalHosts: agency.totalHosts || 0,
-      };
-    });
+  // Check if user is Agency Owner (has approved agency)
+  const agency = await Agency.findOne({
+    $or: [{ ownerId: userId }, { ownerUserId: String(userId) }],
+    status: 'approved',
+  });
+  
+  if (!agency) {
+    return responses.badRequest(res, 'Only approved Agency Owners can apply to become BDs');
+  }
 
-  return responses.ok(res, 'Eligible agency owners retrieved successfully', eligibleList);
+  // Check if application already exists
+  const existingApplication = await BDApplication.findOne({ userId });
+  if (existingApplication) {
+    if (existingApplication.status === 'pending' || existingApplication.status === 'under_review') {
+      return responses.badRequest(res, 'You already have a pending application');
+    }
+    if (existingApplication.status === 'approved') {
+      return responses.badRequest(res, 'You are already an approved BD');
+    }
+    // Allow reapplication if rejected
+    if (existingApplication.status === 'rejected') {
+      await BDApplication.deleteMany({ userId, status: 'rejected' });
+    }
+  }
+
+  const {
+    fullName,
+    phone,
+    email,
+    experience,
+    referralPlan,
+    targetMarket,
+    whyJoin,
+  } = req.body;
+
+  // Validation
+  if (!fullName || !phone || !email || !experience || !referralPlan || !targetMarket || !whyJoin) {
+    return responses.badRequest(res, 'All fields are required');
+  }
+
+  // Create new application
+  const application = new BDApplication({
+    userId,
+    fullName,
+    phone,
+    email,
+    experience,
+    referralPlan,
+    targetMarket,
+    whyJoin,
+    status: 'pending',
+    submittedAt: new Date(),
+  });
+
+  await application.save();
+
+  // Sync user status
+  await User.findByIdAndUpdate(userId, {
+    bdStatus: 'pending',
+  });
+
+  return responses.created(res, 'BD application submitted successfully', { application });
 });
 
 /**
- * ADMIN: Get all BDs with search, filter, pagination, and stats
+ * USER: Get My BD Application
+ * GET /api/bd/my-application
+ */
+export const getMyBDApplication = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id || (req as any).user?._id;
+
+  if (!userId) {
+    return responses.unauthorized(res, 'User not authenticated');
+  }
+
+  const user = await User.findById(userId);
+  const application = await BDApplication.findOne({ userId }).sort({ submittedAt: -1 });
+
+  // If application was approved, but BD member was deleted or user.isBD is false
+  if (application && application.status === 'approved') {
+    const bd = await BD.findOne({ userId });
+    if (!bd || (user && !user.isBD)) {
+      await BDApplication.deleteMany({ userId });
+      if (user && (user.isBD || user.bdStatus !== 'none')) {
+        await User.findByIdAndUpdate(userId, { isBD: false, bdStatus: 'none' });
+      }
+      return responses.ok(res, 'No application found', { application: null });
+    }
+  }
+
+  if (!application) {
+    return responses.ok(res, 'No application found', { application: null });
+  }
+
+  return responses.ok(res, 'BD application retrieved successfully', { application });
+});
+
+/**
+ * USER: Get BD Dashboard
+ * GET /api/bd/dashboard
+ */
+export const getBDDashboard = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id || (req as any).user?._id;
+
+  if (!userId) {
+    return responses.unauthorized(res, 'User not authenticated');
+  }
+
+  // Check if user is approved BD
+  const application = await BDApplication.findOne({ userId, status: 'approved' });
+  const user = await User.findById(userId);
+  if (!application && !user?.isBD) {
+    return responses.forbidden(res, 'You are not an approved BD');
+  }
+
+  const bd = await BD.findOne({ userId });
+
+  if (!bd || bd.status !== 'active') {
+    if (user?.isBD) {
+      await User.findByIdAndUpdate(userId, { isBD: false, bdStatus: 'none' });
+    }
+    return responses.forbidden(res, 'You are not an approved BD');
+  }
+
+  // Fetch joined agencies under this BD
+  const joinedAgencies = await Agency.find({
+    $or: [{ bdId: bd._id }, { bdCode: bd.bdId }, ...(bd.code ? [{ bdCode: bd.code }] : [])],
+    status: 'approved',
+    bdJoinStatus: 'approved',
+  }).select('agencyCode agencyName ownerName totalHosts status country createdAt');
+
+  const dashboardData = {
+    bd: {
+      bdId: bd.bdId || bd.code,
+      code: bd.code || bd.bdId,
+      name: bd.name || user?.fullName || user?.username || 'BD Leader',
+      email: bd.email,
+      phone: bd.phone,
+      country: bd.country,
+      status: bd.status,
+      commissionRate: bd.commissionRate || 20,
+    },
+    stats: {
+      totalAgencies: joinedAgencies.length || bd.agenciesCount || 0,
+      activeAgencies: joinedAgencies.length || bd.agenciesCount || 0,
+      totalRevenue: bd.monthlyRevenue || 0,
+      monthlyEarnings: bd.monthlyRevenue || 0,
+      commissionRate: bd.commissionRate || 20.0,
+      bdId: bd.bdId || bd.code,
+    },
+    joinedAgencies,
+    recentReferrals: [],
+  };
+
+  return responses.ok(res, 'BD dashboard data retrieved successfully', dashboardData);
+});
+
+/**
+ * ADMIN: Get All BD Applications
+ * GET /api/bd/applications/list
+ */
+export const getBDApplications = asyncHandler(async (req: Request, res: Response) => {
+  const { search, status, page = '1', limit = '50' } = req.query;
+
+  const query: Record<string, any> = {};
+
+  if (status && status !== 'all') {
+    query.status = status;
+  }
+
+  if (search) {
+    const searchRegex = new RegExp(String(search).trim(), 'i');
+    query.$or = [
+      { fullName: searchRegex },
+      { email: searchRegex },
+      { phone: searchRegex },
+    ];
+  }
+
+  const pageNum = parseInt(page as string, 10) || 1;
+  const limitNum = parseInt(limit as string, 10) || 50;
+  const skip = (pageNum - 1) * limitNum;
+
+  const [applications, total, todayCount, pendingCount, approvedCount, rejectedCount] = await Promise.all([
+    BDApplication.find(query)
+      .populate('userId', 'userId username fullName email phone avatar')
+      .sort({ submittedAt: -1 })
+      .skip(skip)
+      .limit(limitNum),
+    BDApplication.countDocuments(query),
+    BDApplication.countDocuments({
+      submittedAt: {
+        $gte: new Date(new Date().setHours(0, 0, 0, 0)),
+      },
+    }),
+    BDApplication.countDocuments({ status: { $in: ['pending', 'under_review'] } }),
+    BDApplication.countDocuments({ status: 'approved' }),
+    BDApplication.countDocuments({ status: 'rejected' }),
+  ]);
+
+  const stats = {
+    total: await BDApplication.countDocuments(),
+    today: todayCount,
+    underReview: pendingCount,
+    pending: pendingCount,
+    approved: approvedCount,
+    rejected: rejectedCount,
+  };
+
+  return responses.ok(res, 'BD applications retrieved successfully', {
+    applications,
+    pagination: {
+      total,
+      page: pageNum,
+      limit: limitNum,
+      pages: Math.ceil(total / limitNum),
+    },
+    stats,
+  });
+});
+
+/**
+ * ADMIN: Get BD Application by ID
+ * GET /api/bd/applications/:id
+ */
+export const getBDApplicationById = asyncHandler(async (req: Request, res: Response) => {
+  const { id } = req.params;
+
+  const application = await BDApplication.findById(id)
+    .populate('userId', 'userId username fullName email phone avatar country')
+    .populate('reviewedBy', 'username fullName');
+
+  if (!application) {
+    return responses.notFound(res, 'BD application not found');
+  }
+
+  return responses.ok(res, 'BD application retrieved successfully', { application });
+});
+
+/**
+ * ADMIN: Approve BD Application
+ * POST /api/bd/applications/:id/approve
+ */
+export const approveBDApplication = asyncHandler(async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const adminId = (req as any).admin?.id || (req as any).user?.id;
+
+  const application = await BDApplication.findById(id);
+
+  if (!application) {
+    return responses.notFound(res, 'BD application not found');
+  }
+
+  if (application.status === 'approved') {
+    return responses.badRequest(res, 'Application is already approved');
+  }
+
+  // Update application status
+  application.status = 'approved';
+  application.reviewedAt = new Date();
+  application.reviewedBy = adminId;
+  await application.save();
+
+  // Update user's isBD and bdStatus
+  await User.findByIdAndUpdate(application.userId, {
+    isBD: true,
+    bdStatus: 'approved',
+  });
+
+  // Ensure record in BD collection
+  let bd = await BD.findOne({ userId: application.userId });
+  if (!bd) {
+    let bdId = Math.floor(100000 + Math.random() * 900000).toString();
+    while (await BD.findOne({ bdId })) {
+      bdId = Math.floor(100000 + Math.random() * 900000).toString();
+    }
+    const agency = await Agency.findOne({ ownerId: application.userId });
+    const user = await User.findById(application.userId);
+    bd = new BD({
+      bdId,
+      code: bdId,
+      userId: application.userId,
+      userNumericId: user?.userId ? String(user.userId) : '',
+      name: application.fullName,
+      email: application.email,
+      phone: application.phone,
+      agencyId: agency?._id,
+      agencyCode: agency?.agencyCode,
+      agencyName: agency?.agencyName,
+      country: user?.country || 'Bangladesh',
+      commissionRate: 8.0,
+      monthlyTarget: 50000,
+      status: 'active',
+      isVerified: true,
+    });
+    await bd.save();
+  } else {
+    bd.status = 'active';
+    await bd.save();
+  }
+
+  return responses.ok(res, 'BD application approved successfully', { application });
+});
+
+/**
+ * ADMIN: Reject BD Application
+ * POST /api/bd/applications/:id/reject
+ */
+export const rejectBDApplication = asyncHandler(async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { reason } = req.body;
+  const adminId = (req as any).admin?.id || (req as any).user?.id;
+
+  if (!reason) {
+    return responses.badRequest(res, 'Rejection reason is required');
+  }
+
+  const application = await BDApplication.findById(id);
+
+  if (!application) {
+    return responses.notFound(res, 'BD application not found');
+  }
+
+  if (application.status === 'rejected') {
+    return responses.badRequest(res, 'Application is already rejected');
+  }
+
+  // Update application status
+  application.status = 'rejected';
+  application.rejectionReason = reason;
+  application.reviewedAt = new Date();
+  application.reviewedBy = adminId;
+  await application.save();
+
+  // Update user's isBD status
+  await User.findByIdAndUpdate(application.userId, {
+    isBD: false,
+    bdStatus: 'rejected',
+  });
+
+  // If BD member existed, mark suspended/inactive
+  await BD.findOneAndUpdate({ userId: application.userId }, { status: 'suspended' });
+
+  return responses.ok(res, 'BD application rejected successfully', { application });
+});
+
+/**
+ * ADMIN: Delete BD Application
+ * DELETE /api/bd/applications/:id
+ */
+export const deleteBDApplication = asyncHandler(async (req: Request, res: Response) => {
+  const { id } = req.params;
+
+  const application = await BDApplication.findById(id);
+
+  if (!application) {
+    return responses.notFound(res, 'BD application not found');
+  }
+
+  // Reset user's BD status and remove BD member if existed
+  await User.findByIdAndUpdate(application.userId, {
+    isBD: false,
+    bdStatus: 'none',
+  });
+  await BD.findOneAndDelete({ userId: application.userId });
+
+  await BDApplication.findByIdAndDelete(id);
+
+  return responses.ok(res, 'BD application deleted successfully');
+});
+
+/**
+ * ADMIN: Get Active BD Members List
+ * GET /api/bd/list
  */
 export const getBDs = asyncHandler(async (req: Request, res: Response) => {
   const { search, status, country, bdmId, page = '1', limit = '50' } = req.query;
@@ -77,18 +408,15 @@ export const getBDs = asyncHandler(async (req: Request, res: Response) => {
   if (bdmId && bdmId !== 'all') {
     query.bdmId = bdmId;
   }
+
   if (search) {
-    const searchRegex = new RegExp(String(search).trim(), 'i');
+    const s = new RegExp(String(search).trim(), 'i');
     query.$or = [
-      { name: searchRegex },
-      { bdId: searchRegex },
-      { code: searchRegex },
-      { email: searchRegex },
-      { phone: searchRegex },
-      { agencyName: searchRegex },
-      { agencyCode: searchRegex },
-      { bdmName: searchRegex },
-      { userNumericId: searchRegex },
+      { name: s },
+      { email: s },
+      { phone: s },
+      { bdId: s },
+      { agencyName: s },
     ];
   }
 
@@ -96,155 +424,365 @@ export const getBDs = asyncHandler(async (req: Request, res: Response) => {
   const limitNum = parseInt(limit as string, 10) || 50;
   const skip = (pageNum - 1) * limitNum;
 
-  const [bds, total, totalAll, activeCount, pendingCount, suspendedCount] = await Promise.all([
+  const [bds, total, activeCount, pendingCount, suspendedCount] = await Promise.all([
     BD.find(query).sort({ createdAt: -1 }).skip(skip).limit(limitNum),
     BD.countDocuments(query),
-    BD.countDocuments(),
     BD.countDocuments({ status: 'active' }),
     BD.countDocuments({ status: 'pending' }),
     BD.countDocuments({ status: 'suspended' }),
   ]);
 
-  const allBDs = await BD.find();
-  const totalAgenciesSum = allBDs.reduce((sum, b) => sum + (b.agenciesCount || 0), 0);
-  const totalHostsSum = allBDs.reduce((sum, b) => sum + (b.hostsCount || 0), 0);
-  const totalMonthlyRevenueSum = allBDs.reduce((sum, b) => sum + (b.monthlyRevenue || 0), 0);
+  const stats = {
+    total: await BD.countDocuments(),
+    active: activeCount,
+    pending: pendingCount,
+    suspended: suspendedCount,
+    totalAgencies: bds.reduce((acc, curr) => acc + (curr.agenciesCount || 0), 0),
+    totalHosts: bds.reduce((acc, curr) => acc + (curr.hostsCount || 0), 0),
+    totalRevenue: bds.reduce((acc, curr) => acc + (curr.monthlyRevenue || 0), 0),
+  };
 
-  return responses.ok(res, 'BDs retrieved successfully', {
+  return responses.ok(res, 'BD list retrieved successfully', {
     bds,
-    stats: {
-      total: totalAll,
-      active: activeCount,
-      pending: pendingCount,
-      suspended: suspendedCount,
-      totalAgencies: totalAgenciesSum,
-      totalHosts: totalHostsSum,
-      totalRevenue: totalMonthlyRevenueSum,
-    },
     pagination: {
       total,
       page: pageNum,
       limit: limitNum,
-      totalPages: Math.ceil(total / limitNum) || 1,
+      pages: Math.ceil(total / limitNum),
     },
+    stats,
   });
 });
 
 /**
- * ADMIN: Get single BD by ID
- */
-export const getBDById = asyncHandler(async (req: Request, res: Response) => {
-  const bd = await BD.findById(req.params.id);
-  if (!bd) {
-    return responses.notFound(res, 'BD not found');
-  }
-  return responses.ok(res, 'BD retrieved successfully', bd);
-});
-
-/**
- * ADMIN: Create new BD
- * Generates 6-digit numeric BD ID, verifies user is an Agency Owner
+ * ADMIN: Create Active BD Member Manually
+ * POST /api/bd/create
  */
 export const createBD = asyncHandler(async (req: Request, res: Response) => {
-  const {
-    userId,
-    userNumericId,
-    name,
-    email,
-    phone,
-    whatsapp,
-    agencyId,
-    agencyCode,
-    agencyName,
-    bdmId,
-    bdmName,
-    country,
-    commissionRate,
-    monthlyTarget,
-    status,
-    bdId: customBdId,
-  } = req.body;
+  const data = req.body;
 
-  if (!name || !email || !phone) {
-    return responses.badRequest(res, 'Name, email, and phone are required');
+  if (!data.bdId) {
+    let bdId = Math.floor(100000 + Math.random() * 900000).toString();
+    while (await BD.findOne({ bdId })) {
+      bdId = Math.floor(100000 + Math.random() * 900000).toString();
+    }
+    data.bdId = bdId;
+  }
+  data.code = data.bdId;
+
+  const newBD = new BD(data);
+  await newBD.save();
+
+  if (data.userId) {
+    await User.findByIdAndUpdate(data.userId, {
+      isBD: true,
+      bdStatus: 'approved',
+    });
   }
 
-  // Generate 6-digit numeric BD ID or sanitize
-  let generatedBdId = customBdId && /^\d{6}$/.test(String(customBdId))
-    ? String(customBdId)
-    : await generate6DigitBDId();
-
-  // Ensure uniqueness
-  const existingBdWithId = await BD.findOne({ bdId: generatedBdId });
-  if (existingBdWithId) {
-    generatedBdId = await generate6DigitBDId();
-  }
-
-  const bd = new BD({
-    bdId: generatedBdId,
-    code: generatedBdId,
-    userId: userId || undefined,
-    userNumericId: userNumericId ? String(userNumericId) : undefined,
-    name: name.trim(),
-    email: email.trim().toLowerCase(),
-    phone: phone.trim(),
-    whatsapp: whatsapp ? whatsapp.trim() : undefined,
-    agencyId: agencyId || undefined,
-    agencyCode: agencyCode ? agencyCode.trim() : undefined,
-    agencyName: agencyName ? agencyName.trim() : undefined,
-    isVerified: true,
-    bdmId: bdmId || undefined,
-    bdmName: (bdmName || 'Tanvir Ahmed').trim(),
-    country: (country || 'Bangladesh').trim(),
-    commissionRate: Number(commissionRate) || 8.0,
-    monthlyTarget: Number(monthlyTarget) || 50000,
-    status: status || 'active',
-  });
-
-  await bd.save();
-
-  // If assigned to BDM, increment BDM totalBDs count
-  if (bdmId) {
-    await BDM.findByIdAndUpdate(bdmId, { $inc: { totalBDs: 1 } });
-  }
-
-  return responses.created(res, `BD created successfully with ID: ${generatedBdId}`, bd);
+  return responses.created(res, 'BD created successfully', { bd: newBD });
 });
 
 /**
- * ADMIN: Update BD
+ * ADMIN: Update BD Member
+ * PUT /api/bd/:id
  */
 export const updateBD = asyncHandler(async (req: Request, res: Response) => {
-  const bd = await BD.findByIdAndUpdate(req.params.id, req.body, { new: true });
-  if (!bd) {
+  const { id } = req.params;
+  const updated = await BD.findByIdAndUpdate(id, req.body, { new: true });
+
+  if (!updated) {
     return responses.notFound(res, 'BD not found');
   }
-  return responses.ok(res, 'BD updated successfully', bd);
+
+  return responses.ok(res, 'BD updated successfully', { bd: updated });
 });
 
 /**
- * ADMIN: Update BD Status
+ * ADMIN: Update BD Member Status
+ * PATCH /api/bd/:id/status
  */
 export const updateBDStatus = asyncHandler(async (req: Request, res: Response) => {
+  const { id } = req.params;
   const { status } = req.body;
-  if (!['active', 'pending', 'suspended'].includes(status)) {
-    return responses.badRequest(res, 'Invalid status value');
-  }
 
-  const bd = await BD.findByIdAndUpdate(req.params.id, { status }, { new: true });
-  if (!bd) {
+  const updated = await BD.findByIdAndUpdate(id, { status }, { new: true });
+
+  if (!updated) {
     return responses.notFound(res, 'BD not found');
   }
-  return responses.ok(res, `BD status updated to ${status}`, bd);
+
+  if (updated.userId) {
+    await User.findByIdAndUpdate(updated.userId, {
+      isBD: status === 'active',
+      bdStatus: status === 'active' ? 'approved' : status === 'suspended' ? 'rejected' : 'pending',
+    });
+  }
+
+  return responses.ok(res, 'BD status updated successfully', { bd: updated });
 });
 
 /**
- * ADMIN: Delete BD
+ * ADMIN: Delete BD Member
+ * DELETE /api/bd/member/:id
  */
 export const deleteBD = asyncHandler(async (req: Request, res: Response) => {
-  const bd = await BD.findByIdAndDelete(req.params.id);
-  if (!bd) {
-    return responses.notFound(res, 'BD not found');
+  const { id } = req.params;
+  const bd = await BD.findById(id);
+
+  if (bd && bd.userId) {
+    await User.findByIdAndUpdate(bd.userId, {
+      isBD: false,
+      bdStatus: 'none',
+    });
+    // Clean up any BD applications for this user so they can apply afresh
+    await BDApplication.deleteMany({ userId: bd.userId });
   }
+
+  await BD.findByIdAndDelete(id);
+
   return responses.ok(res, 'BD deleted successfully');
 });
+
+/**
+ * ADMIN: Get Eligible Agency Owners for BD
+ * GET /api/bd/eligible-agency-owners
+ */
+export const getEligibleAgencyOwnersForBD = asyncHandler(async (_req: Request, res: Response) => {
+  const agencies = await Agency.find({ status: 'approved' }).populate(
+    'ownerId',
+    'userId username fullName email phone country'
+  );
+
+  const existingBDs = await BD.find().select('userId');
+  const existingUserIds = new Set(existingBDs.map((b) => (b.userId ? String(b.userId) : '')));
+
+  const eligible = agencies
+    .filter((a) => a.ownerId && !existingUserIds.has(String((a.ownerId as any)._id)))
+    .map((a) => {
+      const u = a.ownerId as any;
+      return {
+        userId: String(u._id),
+        userNumericId: u.userId ? String(u.userId) : '',
+        name: u.fullName || u.username || 'Agency Owner',
+        email: u.email || '',
+        phone: u.phone || '',
+        whatsapp: u.phone || '',
+        country: u.country || 'Bangladesh',
+        agencyId: String(a._id),
+        agencyCode: a.agencyCode || '',
+        agencyName: a.agencyName || '',
+        isVerified: true,
+        totalHosts: 0,
+      };
+    });
+
+  return responses.ok(res, 'Eligible agency owners retrieved', eligible);
+});
+
+/**
+ * BD: Get Pending Agency Join Requests
+ * GET /api/bd/pending-agencies
+ */
+export const getPendingAgencies = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id || (req as any).user?._id;
+
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  const user = await User.findById(userId);
+
+  const bd = await BD.findOne({
+    $or: [
+      { userId },
+      ...(user?.userId ? [{ userNumericId: String(user.userId) }, { bdId: String(user.userId) }, { code: String(user.userId) }] : []),
+      ...(user?.email ? [{ email: user.email }] : []),
+      ...(user?.phone ? [{ phone: user.phone }] : []),
+    ],
+  });
+
+  if (!bd) {
+    return responses.ok(res, 'No BD record found', []);
+  }
+
+  const pendingAgencies = await Agency.find({
+    $or: [
+      { bdId: bd._id },
+      { bdCode: bd.bdId },
+      ...(bd.code ? [{ bdCode: bd.code }] : []),
+      ...(bd.userNumericId ? [{ bdCode: bd.userNumericId }] : []),
+      ...(bd.agencyCode ? [{ bdCode: bd.agencyCode }] : []),
+      ...(bd.bdId ? [{ bdCode: new RegExp(`^${bd.bdId}$`, 'i') }] : []),
+    ],
+    bdJoinStatus: 'pending',
+  }).select('agencyCode agencyName ownerName ownerPhone ownerEmail expectedHosts bdJoinStatus createdAt');
+
+  return responses.ok(res, 'Pending agencies retrieved successfully', pendingAgencies);
+});
+
+/**
+ * BD: Approve Agency Join Request
+ * POST /api/bd/agencies/:agencyId/approve
+ */
+export const approveAgencyJoinRequest = asyncHandler(async (req: Request, res: Response) => {
+  const { agencyId } = req.params;
+  const userId = (req as any).user?.id || (req as any).user?._id;
+
+  const agency = await Agency.findById(agencyId);
+  if (!agency) {
+    return responses.notFound(res, 'Agency not found');
+  }
+
+  agency.bdJoinStatus = 'approved';
+  await agency.save();
+
+  // Increment total agencies count for BD
+  const bd = await BD.findOne({ userId });
+  if (bd) {
+    const liveAgenciesCount = await Agency.countDocuments({
+      $or: [{ bdId: bd._id }, { bdCode: bd.bdId }],
+      bdJoinStatus: 'approved',
+    });
+    bd.agenciesCount = liveAgenciesCount;
+    await bd.save();
+  }
+
+  return responses.ok(res, `Agency "${agency.agencyName}" approved under BD successfully! 🎉`, { agency });
+});
+
+/**
+ * BD: Reject Agency Join Request
+ * POST /api/bd/agencies/:agencyId/reject
+ */
+export const rejectAgencyJoinRequest = asyncHandler(async (req: Request, res: Response) => {
+  const { agencyId } = req.params;
+
+  const agency = await Agency.findById(agencyId);
+  if (!agency) {
+    return responses.notFound(res, 'Agency not found');
+  }
+
+  agency.bdJoinStatus = 'rejected';
+  await agency.save();
+
+  return responses.ok(res, `Agency request for "${agency.agencyName}" rejected.`, { agency });
+});
+
+/**
+ * BD: Send Join Request to BDM
+ * POST /api/bd/join-bdm
+ */
+export const requestJoinBDM = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  const { bdmCode } = req.body;
+
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  if (!bdmCode || typeof bdmCode !== 'string' || bdmCode.trim().length === 0) {
+    return responses.badRequest(res, 'Please provide a valid BDM Code');
+  }
+
+  const cleanBdmCode = bdmCode.trim();
+  const codeRegex = new RegExp(`^${cleanBdmCode.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i');
+
+  const user = await User.findById(userId);
+
+  const bd = await BD.findOne({
+    $or: [
+      { userId },
+      ...(user?.userId ? [{ userNumericId: String(user.userId) }, { bdId: String(user.userId) }, { code: String(user.userId) }] : []),
+      ...(user?.email ? [{ email: user.email }] : []),
+    ],
+  });
+
+  if (!bd) {
+    return responses.badRequest(res, 'You do not have an approved BD leader account');
+  }
+
+  // Find target BDM Director by bdmId or code or userNumericId or _id or associated User
+  let bdm = null;
+  if (mongoose.Types.ObjectId.isValid(cleanBdmCode)) {
+    bdm = await BDM.findById(cleanBdmCode);
+  }
+
+  if (!bdm) {
+    bdm = await BDM.findOne({
+      $or: [
+        { bdmId: codeRegex },
+        { code: codeRegex },
+        { userNumericId: cleanBdmCode },
+      ],
+    });
+  }
+
+  // Also check by searching User by numeric userId or username
+  if (!bdm) {
+    const targetUser = await User.findOne({
+      $or: [
+        ...(isNaN(Number(cleanBdmCode)) ? [] : [{ userId: Number(cleanBdmCode) }]),
+        { username: codeRegex },
+      ],
+    });
+    if (targetUser) {
+      bdm = await BDM.findOne({
+        $or: [
+          { userId: targetUser._id },
+          { email: targetUser.email },
+          ...(targetUser.userId ? [{ userNumericId: String(targetUser.userId) }] : []),
+        ],
+      });
+    }
+  }
+
+  if (!bdm) {
+    return responses.notFound(res, `BDM Director with code "${cleanBdmCode}" not found`);
+  }
+
+  bd.bdmCode = bdm.bdmId || bdm.code;
+  bd.bdmId = bdm._id as any;
+  bd.joinedBDMName = bdm.name;
+  bd.bdmJoinStatus = 'pending';
+  await bd.save();
+
+  return responses.ok(res, `BDM join request sent to Director ${bdm.name} (${bdm.bdmId}) successfully! ⏳`, {
+    bd,
+    bdm,
+  });
+});
+
+/**
+ * BD: Cancel BDM Join Request
+ * POST /api/bd/cancel-bdm-join
+ */
+export const cancelBDMJoinRequest = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  const user = await User.findById(userId);
+
+  const bd = await BD.findOne({
+    $or: [
+      { userId },
+      ...(user?.userId ? [{ userNumericId: String(user.userId) }] : []),
+    ],
+  });
+
+  if (!bd) {
+    return responses.badRequest(res, 'You do not have an approved BD leader account');
+  }
+
+  bd.bdmJoinStatus = 'none';
+  bd.bdmCode = undefined;
+  bd.bdmId = undefined;
+  bd.joinedBDMName = undefined;
+  await bd.save();
+
+  return responses.ok(res, 'BDM join request cancelled successfully.', { bd });
+});
+
+

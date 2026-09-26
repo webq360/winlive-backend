@@ -1,22 +1,156 @@
 import { Router } from 'express';
 import {
+  submitBDApplication,
+  getMyBDApplication,
+  getBDDashboard,
+  getBDApplications,
+  getBDApplicationById,
+  approveBDApplication,
+  rejectBDApplication,
+  deleteBDApplication,
   getBDs,
-  getEligibleAgencyOwners,
-  getBDById,
   createBD,
   updateBD,
   updateBDStatus,
   deleteBD,
+  getEligibleAgencyOwnersForBD,
+  getPendingAgencies,
+  approveAgencyJoinRequest,
+  rejectAgencyJoinRequest,
+  requestJoinBDM,
+  cancelBDMJoinRequest,
 } from '../controllers/bdController';
+import { authMiddleware } from '../middleware/auth';
 
 const router = Router();
 
-router.get('/list', getBDs);
-router.get('/eligible-agency-owners', getEligibleAgencyOwners);
-router.get('/:id', getBDById);
-router.post('/create', createBD);
-router.put('/:id', updateBD);
-router.patch('/:id/status', updateBDStatus);
-router.delete('/:id', deleteBD);
+// ==================== USER ROUTES ====================
+
+/**
+ * @route   POST /api/bd/apply
+ * @desc    Submit BD application (Agency Owners only)
+ * @access  Private (User)
+ */
+router.post('/apply', authMiddleware, submitBDApplication);
+
+/**
+ * @route   GET /api/bd/my-application
+ * @desc    Get my BD application status
+ * @access  Private (User)
+ */
+router.get('/my-application', authMiddleware, getMyBDApplication);
+
+/**
+ * @route   GET /api/bd/dashboard
+ * @desc    Get BD dashboard data (referrals, earnings, stats)
+ * @access  Private (Approved BD only)
+ */
+router.get('/dashboard', authMiddleware, getBDDashboard);
+
+// BDM Join Endpoints for BD leaders
+router.post('/join-bdm', authMiddleware, requestJoinBDM);
+router.post('/cancel-bdm-join', authMiddleware, cancelBDMJoinRequest);
+
+/**
+ * @route   GET /api/bd/pending-agencies
+ * @desc    Get pending agency join requests under this BD
+ * @access  Private (Approved BD only)
+ */
+router.get('/pending-agencies', authMiddleware, getPendingAgencies);
+
+/**
+ * @route   POST /api/bd/agencies/:agencyId/approve
+ * @desc    Approve agency join request
+ * @access  Private (Approved BD only)
+ */
+router.post('/agencies/:agencyId/approve', authMiddleware, approveAgencyJoinRequest);
+
+/**
+ * @route   POST /api/bd/agencies/:agencyId/reject
+ * @desc    Reject agency join request
+ * @access  Private (Approved BD only)
+ */
+router.post('/agencies/:agencyId/reject', authMiddleware, rejectAgencyJoinRequest);
+
+// ==================== ACTIVE BD MANAGEMENT ROUTES ====================
+
+/**
+ * @route   GET /api/bd/list
+ * @desc    Get all active BD members
+ * @access  Private (Admin)
+ */
+router.get('/list', authMiddleware, getBDs);
+
+/**
+ * @route   POST /api/bd/create
+ * @desc    Create BD member manually
+ * @access  Private (Admin)
+ */
+router.post('/create', authMiddleware, createBD);
+
+/**
+ * @route   GET /api/bd/eligible-agency-owners
+ * @desc    Get eligible agency owners for BD creation
+ * @access  Private (Admin)
+ */
+router.get('/eligible-agency-owners', authMiddleware, getEligibleAgencyOwnersForBD);
+
+/**
+ * @route   PUT /api/bd/:id
+ * @desc    Update BD member
+ * @access  Private (Admin)
+ */
+router.put('/:id', authMiddleware, updateBD);
+
+/**
+ * @route   PATCH /api/bd/:id/status
+ * @desc    Update BD member status
+ * @access  Private (Admin)
+ */
+router.patch('/:id/status', authMiddleware, updateBDStatus);
+
+/**
+ * @route   DELETE /api/bd/member/:id
+ * @desc    Delete BD member
+ * @access  Private (Admin)
+ */
+router.delete('/member/:id', authMiddleware, deleteBD);
+
+// ==================== ADMIN APPLICATION ROUTES ====================
+
+/**
+ * @route   GET /api/bd/applications/list
+ * @desc    Get all BD applications (with search, filter, pagination)
+ * @access  Private (Admin)
+ */
+router.get('/applications/list', authMiddleware, getBDApplications);
+
+/**
+ * @route   GET /api/bd/applications/:id
+ * @desc    Get BD application by ID
+ * @access  Private (Admin)
+ */
+router.get('/applications/:id', authMiddleware, getBDApplicationById);
+
+/**
+ * @route   POST /api/bd/applications/:id/approve
+ * @desc    Approve BD application
+ * @access  Private (Admin)
+ */
+router.post('/applications/:id/approve', authMiddleware, approveBDApplication);
+
+/**
+ * @route   POST /api/bd/applications/:id/reject
+ * @desc    Reject BD application
+ * @access  Private (Admin)
+ */
+router.post('/applications/:id/reject', authMiddleware, rejectBDApplication);
+
+/**
+ * @route   DELETE /api/bd/applications/:id
+ * @desc    Delete BD application
+ * @access  Private (Admin)
+ */
+router.delete('/applications/:id', authMiddleware, deleteBDApplication);
 
 export default router;

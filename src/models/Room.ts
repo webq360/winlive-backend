@@ -25,12 +25,19 @@ export interface ITopFan {
 export interface IRoomMessage {
   id: string;
   user: string;
-  userId?: string;
-  avatar?: string;
+  userId?: string | null;
+  avatar?: string | null;
   badge?: string | null;
   badgeType?: string | null;
   time: string;
   text: string;
+  type?: string;
+  messageType?: string;
+  giftImage?: string | null;
+  giftName?: string | null;
+  giftCoins?: number | null;
+  giftQuantity?: number | null;
+  isWelcome?: boolean;
   createdAt: Date;
 }
 
@@ -158,6 +165,13 @@ const RoomMessageSchema = new Schema<IRoomMessage>(
     badgeType: { type: String, default: 'star' },
     time: { type: String, required: true },
     text: { type: String, required: true },
+    type: { type: String, default: 'public' },
+    messageType: { type: String, default: 'public' },
+    giftImage: { type: String, default: null },
+    giftName: { type: String, default: null },
+    giftCoins: { type: Number, default: 0 },
+    giftQuantity: { type: Number, default: 1 },
+    isWelcome: { type: Boolean, default: false },
     createdAt: { type: Date, default: Date.now },
   },
   { _id: false }

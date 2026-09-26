@@ -10,7 +10,10 @@ import {
   updateVipMember,
   deleteVipMember,
   getRankings,
+  purchaseVip,
+  getMyVipStatus,
 } from '../controllers/vipController';
+import { optionalAuth } from '../middleware/auth';
 
 const router = Router();
 
@@ -26,6 +29,10 @@ router.get('/members', getVipMembers);
 router.post('/members', grantVipMember);
 router.put('/members/:id', updateVipMember);
 router.delete('/members/:id', deleteVipMember);
+
+// VIP Purchase & Status
+router.post('/purchase', optionalAuth, purchaseVip);
+router.get('/my-status', optionalAuth, getMyVipStatus);
 
 // Rankings
 router.get('/rankings', getRankings);

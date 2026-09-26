@@ -14,7 +14,10 @@ export interface IBD extends Document {
   agencyName?: string;
   isVerified: boolean;
   bdmId?: mongoose.Types.ObjectId | string;
+  bdmCode?: string;
   bdmName?: string;
+  joinedBDMName?: string;
+  bdmJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   country: string;
   agenciesCount: number;
   hostsCount: number;
@@ -94,6 +97,20 @@ const bdSchema = new Schema<IBD>(
     bdmName: {
       type: String,
       trim: true,
+    },
+    joinedBDMName: {
+      type: String,
+      trim: true,
+    },
+    bdmCode: {
+      type: String,
+      trim: true,
+    },
+    bdmJoinStatus: {
+      type: String,
+      enum: ['none', 'pending', 'approved', 'rejected'],
+      default: 'none',
+      index: true,
     },
     country: {
       type: String,

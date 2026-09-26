@@ -7,10 +7,26 @@ import {
   updateBDM,
   updateBDMStatus,
   deleteBDM,
+  submitBDMApplication,
+  getMyBDMApplication,
+  getBDMDashboard,
+  getPendingBDs,
+  approveBDJoinRequest,
+  rejectBDJoinRequest,
 } from '../controllers/bdmController';
+import { authMiddleware } from '../middleware/auth';
 
 const router = Router();
 
+// User Routes
+router.post('/apply', authMiddleware, submitBDMApplication);
+router.get('/my-application', authMiddleware, getMyBDMApplication);
+router.get('/dashboard', authMiddleware, getBDMDashboard);
+router.get('/pending-bds', authMiddleware, getPendingBDs);
+router.post('/bds/:bdId/approve', authMiddleware, approveBDJoinRequest);
+router.post('/bds/:bdId/reject', authMiddleware, rejectBDJoinRequest);
+
+// Admin Routes
 router.get('/', getBDMs);
 router.get('/list', getBDMs);
 router.get('/eligible-users', getEligibleBDMUsers);

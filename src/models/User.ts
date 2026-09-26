@@ -28,11 +28,15 @@ interface IUserDocument extends Document {
   friends?: number;
   visited?: number;
   visitors?: number;
+  followingList?: string[];
+  followersList?: string[];
   vipStatus: 'none' | 'silver' | 'gold' | 'platinum' | 'diamond';
   status: 'active' | 'inactive' | 'suspended' | 'banned';
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   isVerifiedHost?: boolean;
+  isHost?: boolean;
+  hostStatus?: string;
   verificationStatus?: 'unverified' | 'pending' | 'verified';
   verifiedRealName?: string;
   verifiedDate?: Date;
@@ -43,6 +47,12 @@ interface IUserDocument extends Document {
   agencyLogo?: string;
   agencyJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   agencyJoinDate?: Date;
+  isCoinSeller?: boolean;
+  coinSellerStatus?: 'none' | 'pending' | 'under_review' | 'approved' | 'rejected';
+  isBD?: boolean;
+  bdStatus?: 'none' | 'pending' | 'under_review' | 'approved' | 'rejected';
+  isBDM?: boolean;
+  bdmStatus?: 'none' | 'pending' | 'under_review' | 'approved' | 'rejected';
   hostMetrics?: any;
   hasActiveRoom?: boolean;
   activeRoomId?: string | null;
@@ -58,6 +68,13 @@ interface IUserDocument extends Document {
   suspensionReason?: string | null;
   blockedUsers?: string[];
   fcmToken?: string; // Firebase Cloud Messaging token for push notifications
+  preferences?: {
+    voiceOn?: boolean;
+    gameEntry?: boolean;
+    entryEffect?: boolean;
+    giftEffects?: boolean;
+    luckyGiftSound?: boolean;
+  };
   comparePassword(password: string): Promise<boolean>;
 }
 
@@ -196,6 +213,14 @@ const userSchema = new Schema<IUserDocument>(
       default: 0,
       min: 0,
     },
+    followingList: {
+      type: [String],
+      default: [],
+    },
+    followersList: {
+      type: [String],
+      default: [],
+    },
     vipStatus: {
       type: String,
       enum: ['none', 'silver', 'gold', 'platinum', 'diamond'],
@@ -272,6 +297,33 @@ const userSchema = new Schema<IUserDocument>(
       type: Date,
       default: null,
     },
+    isCoinSeller: {
+      type: Boolean,
+      default: false,
+    },
+    coinSellerStatus: {
+      type: String,
+      enum: ['none', 'pending', 'under_review', 'approved', 'rejected'],
+      default: 'none',
+    },
+    isBD: {
+      type: Boolean,
+      default: false,
+    },
+    bdStatus: {
+      type: String,
+      enum: ['none', 'pending', 'under_review', 'approved', 'rejected'],
+      default: 'none',
+    },
+    isBDM: {
+      type: Boolean,
+      default: false,
+    },
+    bdmStatus: {
+      type: String,
+      enum: ['none', 'pending', 'under_review', 'approved', 'rejected'],
+      default: 'none',
+    },
     hostMetrics: {
       type: Schema.Types.Mixed,
       default: null,
@@ -329,6 +381,13 @@ const userSchema = new Schema<IUserDocument>(
       type: String,
       sparse: true,
       default: undefined,
+    },
+    preferences: {
+      voiceOn: { type: Boolean, default: true },
+      gameEntry: { type: Boolean, default: true },
+      entryEffect: { type: Boolean, default: true },
+      giftEffects: { type: Boolean, default: true },
+      luckyGiftSound: { type: Boolean, default: true },
     },
   },
   {

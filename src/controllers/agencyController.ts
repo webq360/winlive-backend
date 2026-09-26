@@ -2,6 +2,9 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { Agency } from '../models/Agency';
 import { User } from '../models/User';
+import BD from '../models/BD';
+import { CoinSeller } from '../models/CoinSeller';
+import { CoinSellerApplication } from '../models/CoinSellerApplication';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
 
@@ -408,6 +411,17 @@ export const createAdminAgency = asyncHandler(async (req: Request, res: Response
 
   await newAgency.save();
 
+  if (owner && status === 'approved') {
+    owner.isVerifiedHost = true;
+    owner.isHost = true;
+    owner.hostStatus = 'active';
+    owner.hostApplicationStatus = 'approved';
+    owner.agencyCode = newAgency.agencyCode;
+    owner.agencyJoinStatus = 'approved';
+    owner.agencyJoinDate = owner.agencyJoinDate || new Date();
+    await owner.save();
+  }
+
   return responses.created(res, 'Agency created successfully', {
     agency: newAgency,
   });
@@ -483,6 +497,41 @@ export const updateAgencyStatus = asyncHandler(async (req: Request, res: Respons
     if (commissionRate !== undefined && !isNaN(Number(commissionRate))) {
       agency.commissionRate = Number(commissionRate);
     }
+
+    // Automatically make the Agency Owner an Approved Host under their own Agency
+    let owner = null;
+    if (agency.ownerId) {
+      owner = await User.findById(agency.ownerId);
+    }
+    if (!owner && agency.ownerUserId) {
+      owner = await User.findOne({
+        $or: [
+          { userId: isNaN(Number(agency.ownerUserId)) ? undefined : Number(agency.ownerUserId) },
+          { _id: mongoose.Types.ObjectId.isValid(agency.ownerUserId) ? agency.ownerUserId : undefined },
+        ].filter(Boolean) as any,
+      });
+    }
+    if (!owner && agency.ownerPhone) {
+      owner = await User.findOne({ phone: agency.ownerPhone.trim() });
+    }
+    if (!owner && agency.ownerEmail) {
+      owner = await User.findOne({ email: agency.ownerEmail.toLowerCase().trim() });
+    }
+
+    if (owner) {
+      owner.isVerifiedHost = true;
+      owner.isHost = true;
+      owner.hostStatus = 'active';
+      owner.hostApplicationStatus = 'approved';
+      owner.agencyCode = agency.agencyCode;
+      owner.agencyJoinStatus = 'approved';
+      owner.agencyJoinDate = owner.agencyJoinDate || new Date();
+      await owner.save();
+
+      if (!agency.ownerId) {
+        agency.ownerId = owner._id;
+      }
+    }
   } else if (status === 'rejected') {
     agency.rejectionReason = (reason || rejectionReason) ? String(reason || rejectionReason).trim() : 'Application did not meet official requirements.';
   } else if (status === 'suspended') {
@@ -511,6 +560,18 @@ export const deleteAgency = asyncHandler(async (req: Request, res: Response) => 
   }
 
   await Agency.findByIdAndDelete(agency._id);
+
+  // Clean up associated coin seller records for this agency
+  try {
+    await CoinSeller.deleteMany({
+      $or: [{ agencyId: agency._id }, { agencyCode: agency.agencyCode }, { userId: agency.ownerId }],
+    });
+    await CoinSellerApplication.deleteMany({
+      $or: [{ agencyId: agency._id }, { agencyCode: agency.agencyCode }, { userId: agency.ownerId }],
+    });
+  } catch (err) {
+    console.warn('Failed to clean up associated coin seller records for deleted agency:', err);
+  }
 
   return responses.ok(res, `Agency '${agency.agencyName}' (${agency.agencyCode}) deleted successfully.`);
 });
@@ -619,4 +680,89 @@ export const rejectHostJoinRequest = asyncHandler(async (req: any, res: Response
     user,
   });
 });
+
+/**
+ * AGENCY: Send Join Request to BD
+ * POST /api/agencies/join-bd
+ */
+export const requestJoinBD = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const { bdCode } = req.body;
+
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  if (!bdCode || typeof bdCode !== 'string' || bdCode.trim().length === 0) {
+    return responses.badRequest(res, 'Please provide a valid BD Code');
+  }
+
+  const cleanBdCode = bdCode.trim();
+  const codeRegex = new RegExp(`^${cleanBdCode.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i');
+
+  // Find agency owned by user
+  const agency = await Agency.findOne({
+    $or: [{ ownerId: userId }, { ownerUserId: String(userId) }],
+    status: 'approved',
+  });
+
+  if (!agency) {
+    return responses.badRequest(res, 'You do not have an approved agency');
+  }
+
+  // Find BD Leader by bdId or code or userNumericId or agencyCode
+  const bd = await BD.findOne({
+    $or: [
+      { bdId: codeRegex },
+      { code: codeRegex },
+      { userNumericId: cleanBdCode },
+      { agencyCode: codeRegex },
+    ],
+  });
+
+  if (!bd) {
+    return responses.notFound(res, `BD Leader with code "${cleanBdCode}" not found or inactive`);
+  }
+
+  // Update agency record
+  agency.bdCode = bd.bdId || bd.code;
+  agency.bdId = bd._id as any;
+  agency.joinedBDName = bd.name;
+  agency.bdJoinStatus = 'pending';
+  await agency.save();
+
+  return responses.ok(res, `BD join request sent to ${bd.name} (${bd.bdId}) successfully! ⏳`, {
+    agency,
+    bd,
+  });
+});
+
+/**
+ * AGENCY: Cancel BD Join Request
+ * POST /api/agencies/cancel-bd-join
+ */
+export const cancelBDJoinRequest = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  const agency = await Agency.findOne({
+    $or: [{ ownerId: userId }, { ownerUserId: String(userId) }],
+    status: 'approved',
+  });
+
+  if (!agency) {
+    return responses.badRequest(res, 'You do not have an approved agency');
+  }
+
+  agency.bdJoinStatus = 'none';
+  agency.bdCode = undefined;
+  agency.bdId = undefined;
+  agency.joinedBDName = undefined;
+  await agency.save();
+
+  return responses.ok(res, 'BD join request cancelled successfully.', { agency });
+});
+
 

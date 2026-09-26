@@ -20,7 +20,44 @@ export const getVipPackages = async (req: Request, res: Response): Promise<void>
       query.$or = [{ name: searchRegex }, { benefits: searchRegex }];
     }
 
-    const packages = await VipPackage.find(query).sort({ order: 1, price: 1, createdAt: 1 });
+    let packages = await VipPackage.find(query).sort({ order: 1, price: 1, createdAt: 1 });
+
+    if (packages.length === 0 && (!status || status === 'all' || status === 'active') && !search) {
+      const defaultTiers = [
+        {
+          name: 'VIP 1 - Knight',
+          price: 10000,
+          duration: 30,
+          color: '#00E5FF',
+          image: 'https://res.cloudinary.com/kg5zedhc/image/upload/v1789848485/winlive/general/iv8w4vuyftxmomj5qwmq.png',
+          benefits: 'VIP Badge, Dynamic Avatar Frame, Green Jade Chat Bubble, Glowing Cyan Entry Strip, Free Daily Coins, 10% Extra EXP',
+          status: 'active',
+          order: 1,
+        },
+        {
+          name: 'VIP 2 - King',
+          price: 30000,
+          duration: 30,
+          color: '#7C4DFF',
+          image: 'https://res.cloudinary.com/kg5zedhc/image/upload/v1789848493/winlive/general/nrl0isc9ec9ic7o5mz9q.png',
+          benefits: 'All VIP 1 Perks, Celestial Mount Entrance Animation, Public Chat Image Sending, 20% Extra EXP, Mic Priority Seat',
+          status: 'active',
+          order: 2,
+        },
+        {
+          name: 'VIP 3 - Emperor',
+          price: 80000,
+          duration: 30,
+          color: '#FFD600',
+          image: 'https://res.cloudinary.com/kg5zedhc/image/upload/v1789848526/winlive/general/rz5egl7cnmubppy4ednp.png',
+          benefits: 'All VIP 2 Perks, Top Audience Priority Ranking, Dedicated VIP Account Manager, Global Room Announcement, 35% Extra EXP',
+          status: 'active',
+          order: 3,
+        },
+      ];
+      await VipPackage.insertMany(defaultTiers);
+      packages = await VipPackage.find(query).sort({ order: 1, price: 1, createdAt: 1 });
+    }
 
     // Update activeMembers count dynamically for each package
     const formatted = await Promise.all(
@@ -383,3 +420,154 @@ export const getRankings = async (req: Request, res: Response): Promise<void> =>
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+/* ==========================================================================
+   User VIP Purchase & Status Controllers
+   ========================================================================== */
+
+export const purchaseVip = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id || req.body.userId;
+    const { packageId, durationDays } = req.body;
+
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required. Please login.' });
+      return;
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+
+    if (!packageId) {
+      res.status(400).json({ success: false, message: 'VIP Package ID is required' });
+      return;
+    }
+
+    const pkg = await VipPackage.findById(packageId);
+    if (!pkg) {
+      res.status(404).json({ success: false, message: 'VIP Package not found' });
+      return;
+    }
+
+    const price = pkg.price || 0;
+    if ((user.coins || 0) < price) {
+      res.status(400).json({
+        success: false,
+        message: `Insufficient coins. You have ${user.coins || 0} coins, but ${price} coins are required.`,
+      });
+      return;
+    }
+
+    // Deduct coins
+    user.coins = (user.coins || 0) - price;
+
+    const days = durationDays ? Number(durationDays) : (pkg.duration || 30);
+    const now = new Date();
+
+    // Check if user has active VIP member record to extend
+    let newExpiry = new Date();
+    const existingMember = await VipMember.findOne({
+      userId: user._id,
+      status: 'active',
+      expiryDate: { $gte: now },
+    });
+
+    if (existingMember && existingMember.expiryDate > now) {
+      newExpiry = new Date(existingMember.expiryDate);
+      newExpiry.setDate(newExpiry.getDate() + days);
+      existingMember.expiryDate = newExpiry;
+      existingMember.packageName = pkg.name;
+      existingMember.packageId = pkg._id;
+      existingMember.pricePaid = (existingMember.pricePaid || 0) + price;
+      await existingMember.save();
+    } else {
+      newExpiry.setDate(now.getDate() + days);
+      const newMember = new VipMember({
+        userId: user._id,
+        userNumericId: String(user.userId || ''),
+        userName: user.fullName || user.username,
+        userAvatar: user.avatar || '',
+        packageId: pkg._id,
+        packageName: pkg.name,
+        packageImage: pkg.image || '',
+        pricePaid: price,
+        startDate: now,
+        expiryDate: newExpiry,
+        status: 'active',
+      });
+      await newMember.save();
+    }
+
+    // Set VIP status on user model
+    user.vipStatus = (pkg.name.toLowerCase().includes('gold') || pkg.name.toLowerCase().includes('3') ? 'gold' :
+                     pkg.name.toLowerCase().includes('silver') || pkg.name.toLowerCase().includes('1') ? 'silver' :
+                     pkg.name.toLowerCase().includes('platinum') || pkg.name.toLowerCase().includes('2') ? 'platinum' : 'gold') as any;
+
+    await user.save();
+
+    res.status(200).json({
+      success: true,
+      message: `Congratulations! ${pkg.name} activated successfully for ${days} days! 👑✨`,
+      data: {
+        coins: user.coins,
+        vipStatus: user.vipStatus,
+        packageName: pkg.name,
+        packageId: pkg._id.toString(),
+        expiryDate: newExpiry,
+      },
+    });
+  } catch (error: any) {
+    console.error('Error purchasing VIP:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const getMyVipStatus = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id || req.query.userId;
+    if (!userId) {
+      res.status(200).json({ success: true, data: { isVip: false, vipStatus: 'none' } });
+      return;
+    }
+
+    const now = new Date();
+    const member = await VipMember.findOne({
+      userId,
+      status: 'active',
+      expiryDate: { $gte: now },
+    }).sort({ expiryDate: -1 });
+
+    if (!member) {
+      res.status(200).json({
+        success: true,
+        data: {
+          isVip: false,
+          vipStatus: 'none',
+        },
+      });
+      return;
+    }
+
+    const daysRemaining = Math.max(0, Math.ceil((member.expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
+
+    res.status(200).json({
+      success: true,
+      data: {
+        isVip: true,
+        packageName: member.packageName,
+        packageId: member.packageId?.toString(),
+        packageImage: member.packageImage,
+        expiryDate: member.expiryDate,
+        startDate: member.startDate,
+        daysRemaining,
+      },
+    });
+  } catch (error: any) {
+    console.error('Error fetching VIP status:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+

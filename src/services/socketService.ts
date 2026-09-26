@@ -9,6 +9,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
 const userSockets = new Map<string, string>(); // userId -> socketId
 const roomSockets = new Map<string, Set<string>>(); // roomId -> Set of socketIds
 const broadcasterSockets = new Map<string, string>(); // roomId -> broadcaster socketId
+const userRoomState = new Map<string, 'joined' | 'left'>(); // roomId_userId -> 'joined' | 'left'
 
 export class SocketService {
   private io: SocketIOServer;
@@ -119,18 +120,52 @@ export class SocketService {
           viewerCount: currentViewerCount,
         });
 
-        this.io.to(roomId).emit('system-message', {
-          roomId,
-          type: 'join',
-          userId: effectiveUserId,
-          userName: effectiveUserName,
-          viewerCount: currentViewerCount,
-          timestamp: new Date(),
-        });
+        const stateKey = `${roomId}_${effectiveUserId || effectiveUserName}`;
+        const lastState = userRoomState.get(stateKey);
+
+        // Emit join if user was not in 'joined' state
+        if (lastState !== 'joined') {
+          userRoomState.set(stateKey, 'joined');
+
+          const effectiveAvatar = data?.avatar || data?.userAvatar || null;
+          const joinMsg = {
+            id: `join-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            user: effectiveUserName,
+            userId: effectiveUserId,
+            avatar: effectiveAvatar,
+            userAvatar: effectiveAvatar,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            text: 'joined the room 🎉',
+            type: 'join',
+            messageType: 'system',
+            createdAt: new Date(),
+          };
+
+          this.io.to(roomId).emit('system-message', {
+            ...joinMsg,
+            roomId,
+            userName: effectiveUserName,
+            avatar: effectiveAvatar,
+            userAvatar: effectiveAvatar,
+            viewerCount: currentViewerCount,
+            timestamp: new Date(),
+          });
+
+          Room.updateOne(
+            { roomId },
+            {
+              $push: {
+                messages: {
+                  $each: [joinMsg],
+                  $slice: -100,
+                },
+              },
+            }
+          ).catch((err) => console.error('Error persisting join message:', err));
+        }
       };
 
       socket.on('join-room', handleJoinRoom);
-      socket.on('room-join', handleJoinRoom);
 
       // Leave room handler (supports string roomId or object payload, both 'leave-room' and 'room-leave')
       const handleLeaveRoom = (data: any) => {
@@ -139,6 +174,7 @@ export class SocketService {
 
         const effectiveUserId = data?.userId || userId;
         const effectiveUserName = data?.userName || userName;
+        const effectiveAvatar = data?.avatar || data?.userAvatar || null;
 
         socket.leave(roomId);
         roomSockets.get(roomId)?.delete(socket.id);
@@ -174,6 +210,7 @@ export class SocketService {
         this.io.to(roomId).emit('user-left', {
           userId: effectiveUserId,
           userName: effectiveUserName,
+          avatar: effectiveAvatar,
           roomId,
           viewerCount: currentViewerCount,
           timestamp: new Date(),
@@ -183,10 +220,52 @@ export class SocketService {
           roomId,
           viewerCount: currentViewerCount,
         });
+
+        const stateKey = `${roomId}_${effectiveUserId || effectiveUserName}`;
+        const lastState = userRoomState.get(stateKey);
+
+        // Emit leave if user was in 'joined' state or initial leave
+        if (lastState === 'joined' || !lastState) {
+          userRoomState.set(stateKey, 'left');
+
+          const leaveMsg = {
+            id: `leave-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            user: effectiveUserName,
+            userId: effectiveUserId,
+            avatar: effectiveAvatar,
+            userAvatar: effectiveAvatar,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            text: 'left the room 👋',
+            type: 'leave',
+            messageType: 'system',
+            createdAt: new Date(),
+          };
+
+          this.io.to(roomId).emit('system-message', {
+            ...leaveMsg,
+            roomId,
+            userName: effectiveUserName,
+            avatar: effectiveAvatar,
+            userAvatar: effectiveAvatar,
+            viewerCount: currentViewerCount,
+            timestamp: new Date(),
+          });
+
+          Room.updateOne(
+            { roomId },
+            {
+              $push: {
+                messages: {
+                  $each: [leaveMsg],
+                  $slice: -100,
+                },
+              },
+            }
+          ).catch((err) => console.error('Error persisting leave message:', err));
+        }
       };
 
       socket.on('leave-room', handleLeaveRoom);
-      socket.on('room-leave', handleLeaveRoom);
 
       // Real-time Chat Messages (handles send-chat-message, chat-message, send-message)
       const handleChatMessage = async (data: any) => {
@@ -198,12 +277,24 @@ export class SocketService {
             return;
           }
 
+          const msgId = data?.id || `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+          const effectiveUser = data?.userName || data?.user || userName || 'User';
+          const effectiveId = data?.userId || userId;
+          const msgText = String(message).trim();
+          const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
           const chatPayload = {
+            id: msgId,
             roomId,
-            userId: data?.userId || userId,
-            userName: data?.userName || data?.user || userName,
+            userId: effectiveId,
+            userName: effectiveUser,
+            user: effectiveUser,
             avatar: data?.avatar || null,
-            message: String(message).trim(),
+            message: msgText,
+            text: msgText,
+            type: 'public',
+            messageType: 'public',
+            time: timeStr,
             timestamp: new Date(),
           };
 
@@ -217,12 +308,14 @@ export class SocketService {
               $push: {
                 messages: {
                   $each: [{
-                    id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+                    id: msgId,
                     user: chatPayload.userName,
                     userId: chatPayload.userId,
                     avatar: chatPayload.avatar,
-                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                    text: chatPayload.message,
+                    time: timeStr,
+                    text: msgText,
+                    type: 'public',
+                    messageType: 'public',
                     createdAt: new Date(),
                   }],
                   $slice: -100,
@@ -236,8 +329,6 @@ export class SocketService {
       };
 
       socket.on('send-chat-message', handleChatMessage);
-      socket.on('chat-message', handleChatMessage);
-      socket.on('send-message', handleChatMessage);
 
       // Real-time Virtual Gifts
       socket.on('send-gift', (data: any) => {
@@ -468,7 +559,61 @@ export class SocketService {
             console.log(`🛑 [Room ${rId}] Broadcaster disconnected, live stream ended in DB`);
           }
         }
+      // Direct 1-on-1 Conversation Handlers
+      socket.on('join-conversation', (data: any) => {
+        const conversationId = typeof data === 'string' ? data : data?.conversationId;
+        const myUserId = typeof data === 'object' ? data?.userId : null;
+        if (myUserId) {
+          userSockets.set(String(myUserId), socket.id);
+        }
+        if (conversationId) {
+          socket.join(conversationId);
+          console.log(`💬 Socket ${socket.id} (${userName}) joined conversation: ${conversationId}`);
+        }
       });
+
+      socket.on('leave-conversation', (data: any) => {
+        const conversationId = typeof data === 'string' ? data : data?.conversationId;
+        if (conversationId) {
+          socket.leave(conversationId);
+          console.log(`💬 Socket ${socket.id} (${userName}) left conversation: ${conversationId}`);
+        }
+      });
+
+      // Typing Indicator
+      socket.on('typing', (data: any) => {
+        const { conversationId, senderId, recipientId, isTyping } = data || {};
+        const payload = {
+          conversationId,
+          senderId: senderId || userId,
+          recipientId,
+          isTyping: !!isTyping,
+          timestamp: new Date(),
+        };
+
+        if (conversationId) {
+          socket.to(conversationId).emit('typing', payload);
+        }
+        if (recipientId) {
+          const recSocket = userSockets.get(String(recipientId));
+          if (recSocket && recSocket !== socket.id) {
+            this.io.to(recSocket).emit('typing', payload);
+          }
+        }
+      });
+
+      // Read Receipts
+      socket.on('mark-as-read', (data: any) => {
+        const { conversationId, userId: readerId } = data || {};
+        if (conversationId) {
+          socket.to(conversationId).emit('messages-read', {
+            conversationId,
+            readerId: readerId || userId,
+            timestamp: new Date(),
+          });
+        }
+      });
+    });
 
       // Error handler
       socket.on('error', (error) => {
@@ -585,13 +730,15 @@ export class SocketService {
    * Emit system message (join/leave) to room
    */
   public emitSystemMessage(roomId: string, messageType: 'join' | 'leave', userData: any) {
+    const msgId = userData?.id || `sys_${messageType}_${userData?.userId || 'u'}_${Date.now()}`;
     this.io.to(roomId).emit('system-message', {
+      id: msgId,
       roomId,
       type: messageType,
       ...userData,
       timestamp: new Date(),
     });
-    console.log(`📨 System message (${messageType}) in room ${roomId}: ${userData.userName}`);
+    console.log(`📨 System message (${messageType}) in room ${roomId}: ${userData.userName} (ID: ${msgId})`);
   }
 
   /**
@@ -650,5 +797,38 @@ export class SocketService {
    */
   public isUserConnected(userId: string): boolean {
     return userSockets.has(userId);
+  }
+
+  /**
+   * Emit direct 1-to-1 message in real-time
+   */
+  public emitDirectMessage(conversationId: string, messageData: any) {
+    this.io.to(conversationId).emit('direct-message', messageData);
+    this.io.to(conversationId).emit('new-message', messageData);
+    this.io.to(conversationId).emit('receive_message', messageData);
+
+    if (messageData.recipientId) {
+      const recipientSocket = userSockets.get(String(messageData.recipientId));
+      if (recipientSocket) {
+        this.io.to(recipientSocket).emit('direct-message', messageData);
+        this.io.to(recipientSocket).emit('new-message', messageData);
+        this.io.to(recipientSocket).emit('receive_message', messageData);
+      }
+    }
+  }
+
+  /**
+   * Emit read receipt in real-time
+   */
+  public emitMessageRead(conversationId: string, readData: any) {
+    this.io.to(conversationId).emit('messages-read', readData);
+    this.io.to(conversationId).emit('message-read', readData);
+    if (readData.senderId) {
+      const senderSocket = userSockets.get(String(readData.senderId));
+      if (senderSocket) {
+        this.io.to(senderSocket).emit('messages-read', readData);
+        this.io.to(senderSocket).emit('message-read', readData);
+      }
+    }
   }
 }

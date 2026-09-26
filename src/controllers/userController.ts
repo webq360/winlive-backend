@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import { User } from '../models/User';
 import { Room } from '../models/Room';
 import { Report } from '../models/Report';
+import { Agency } from '../models/Agency';
 import { responses } from '../utils/response';
 
 /**
@@ -252,6 +253,41 @@ export const getUserById = async (req: Request, res: Response) => {
     const richLv = user.richLevel ?? Math.floor((user.level || 1) / 2);
     const charmLv = user.charmLevel ?? (user.level || 1);
 
+    // Dynamic mutual friends count
+    const mutualFriendsCount = (user.followingList && user.followersList && Array.isArray(user.followingList) && Array.isArray(user.followersList))
+      ? user.followersList.filter((id: string) => user.followingList.includes(id)).length
+      : (user.friends || 0);
+
+    // Track profile visitors if visitorId is provided and different from profile user
+    const visitorId = (req.query.visitorId as string) || (req as any).user?.id || (req as any).user?._id;
+    if (visitorId && user._id && visitorId.toString() !== user._id.toString() && visitorId.toString() !== String(user.userId)) {
+      try {
+        await User.findByIdAndUpdate(user._id, { $inc: { visitors: 1 } });
+        user.visitors = (user.visitors || 0) + 1;
+      } catch (_) {}
+    }
+
+    // Check if requester is following this user
+    let isRequesterFollowing = false;
+    const currentRequesterId = (req.query.currentUserId as string) || (req.query.visitorId as string) || (req as any).user?.id || (req as any).user?._id;
+    if (currentRequesterId) {
+      try {
+        const requesterUser = await User.findOne({
+          $or: [
+            mongoose.Types.ObjectId.isValid(currentRequesterId) ? { _id: currentRequesterId } : null,
+            { userId: !isNaN(Number(currentRequesterId)) ? Number(currentRequesterId) : -1 },
+            { username: currentRequesterId },
+          ].filter(Boolean) as any[],
+        });
+        if (requesterUser && requesterUser.followingList) {
+          const targetId = user._id.toString();
+          const targetUserIdStr = user.userId !== undefined ? user.userId.toString() : '';
+          isRequesterFollowing = requesterUser.followingList.includes(targetId) ||
+            (targetUserIdStr !== '' && requesterUser.followingList.includes(targetUserIdStr));
+        }
+      } catch (_) {}
+    }
+
     return responses.ok(res, 'User details retrieved', {
       id: user._id.toString(),
       _id: user._id.toString(),
@@ -276,7 +312,9 @@ export const getUserById = async (req: Request, res: Response) => {
       beans: user.beans || 0,
       followers: user.followers !== undefined && user.followers !== null ? user.followers : 0,
       following: user.following !== undefined && user.following !== null ? user.following : 0,
-      friends: user.friends !== undefined && user.friends !== null ? user.friends : 0,
+      isFollowing: isRequesterFollowing,
+      followingList: user.followingList || [],
+      friends: mutualFriendsCount,
       visited: user.visited || 0,
       visitors: user.visitors || 0,
       vipStatus: user.vipStatus || 'none',
@@ -620,6 +658,73 @@ export const deleteUser = async (req: Request, res: Response) => {
 };
 
 /**
+ * Remove / Delete Host status from user (Admin Host management)
+ * Reverts host to normal user without deleting the user account
+ */
+export const deleteAdminHost = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(id) ? { _id: id } : null,
+        { userId: !isNaN(Number(id)) ? Number(id) : -1 },
+        { username: id },
+      ].filter(Boolean) as any[],
+    });
+
+    if (!user) {
+      return responses.notFound(res, 'User not found');
+    }
+
+    const previousAgencyCode = user.agencyCode;
+    const wasApproved = user.agencyJoinStatus === 'approved';
+
+    // Revert host statuses back to normal user
+    user.isVerifiedHost = false;
+    user.isHost = false;
+    user.hostApplicationStatus = 'none';
+    user.hostStatus = undefined;
+    user.agencyJoinStatus = 'none';
+    user.agencyCode = undefined;
+    user.agencyName = undefined;
+    user.agencyLogo = undefined;
+    user.agencyJoinDate = undefined;
+    user.hostApplicationData = undefined;
+
+    await user.save();
+
+    // If host was in an agency, update agency's host count
+    if (wasApproved && previousAgencyCode) {
+      try {
+        const remainingHosts = await User.countDocuments({
+          agencyCode: previousAgencyCode,
+          agencyJoinStatus: 'approved',
+          _id: { $ne: user._id },
+        });
+        await Agency.updateOne(
+          { agencyCode: previousAgencyCode },
+          { $set: { totalHosts: remainingHosts } }
+        );
+      } catch (err) {
+        console.warn('Failed to update agency totalHosts:', err);
+      }
+    }
+
+    return responses.ok(res, 'Host removed successfully. User reverted to normal user.', {
+      user: {
+        id: user._id.toString(),
+        userId: user.userId,
+        isVerifiedHost: user.isVerifiedHost,
+        isHost: user.isHost,
+        agencyJoinStatus: user.agencyJoinStatus,
+      },
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to remove host');
+  }
+};
+
+/**
  * Get all hosts for Admin Dashboard (/users/hosts)
  */
 export const getAdminHosts = async (req: Request, res: Response) => {
@@ -775,42 +880,108 @@ export const toggleFollowUser = async (req: Request, res: Response) => {
       return responses.notFound(res, 'User not found');
     }
 
-    const currentlyFollowing = typeof isFollowing === 'boolean' ? isFollowing : false;
-    const newFollowingState = !currentlyFollowing;
+    const targetId = targetUser._id.toString();
+    const targetUserIdStr = targetUser.userId !== undefined ? targetUser.userId.toString() : '';
 
-    if (newFollowingState) {
-      targetUser.followers = (targetUser.followers || 0) + 1;
-    } else {
-      targetUser.followers = Math.max(0, (targetUser.followers || 1) - 1);
-    }
+    if (!targetUser.followersList) targetUser.followersList = [];
+    if (!targetUser.followingList) targetUser.followingList = [];
 
-    await targetUser.save();
-
-    // Also update current follower user's following count
+    // Find the current follower user
+    let followerUser: any = null;
     if (effectiveCurrentUserId) {
-      const followerUser = await User.findOne({
+      followerUser = await User.findOne({
         $or: [
           mongoose.Types.ObjectId.isValid(effectiveCurrentUserId) ? { _id: effectiveCurrentUserId } : null,
           { userId: !isNaN(Number(effectiveCurrentUserId)) ? Number(effectiveCurrentUserId) : -1 },
           { username: effectiveCurrentUserId },
         ].filter(Boolean) as any[],
       });
+    }
+
+    const followerId = followerUser ? followerUser._id.toString() : (effectiveCurrentUserId ? effectiveCurrentUserId.toString() : null);
+    const followerUserIdStr = followerUser && followerUser.userId !== undefined ? followerUser.userId.toString() : '';
+
+    if (followerUser) {
+      if (!followerUser.followersList) followerUser.followersList = [];
+      if (!followerUser.followingList) followerUser.followingList = [];
+    }
+
+    // Determine if follower currently follows target
+    const alreadyFollowing = typeof isFollowing === 'boolean'
+      ? isFollowing
+      : (followerUser
+          ? (followerUser.followingList.includes(targetId) || (targetUserIdStr && followerUser.followingList.includes(targetUserIdStr)))
+          : (followerId ? targetUser.followersList.includes(followerId) : false));
+
+    const newFollowingState = !alreadyFollowing;
+
+    if (newFollowingState) {
+      // Follow action: add target to follower's followingList
       if (followerUser) {
-        if (newFollowingState) {
-          followerUser.following = (followerUser.following || 0) + 1;
-        } else {
-          followerUser.following = Math.max(0, (followerUser.following || 1) - 1);
+        if (!followerUser.followingList.includes(targetId)) {
+          followerUser.followingList.push(targetId);
         }
-        await followerUser.save();
+        if (targetUserIdStr && !followerUser.followingList.includes(targetUserIdStr)) {
+          followerUser.followingList.push(targetUserIdStr);
+        }
       }
+      // Add follower to target's followersList
+      if (followerId && !targetUser.followersList.includes(followerId)) {
+        targetUser.followersList.push(followerId);
+      }
+      if (followerUserIdStr && !targetUser.followersList.includes(followerUserIdStr)) {
+        targetUser.followersList.push(followerUserIdStr);
+      }
+    } else {
+      // Unfollow action: remove target from follower's followingList
+      if (followerUser) {
+        followerUser.followingList = followerUser.followingList.filter(
+          (fid: string) => fid !== targetId && fid !== targetUserIdStr
+        );
+      }
+      // Remove follower from target's followersList
+      if (followerId) {
+        targetUser.followersList = targetUser.followersList.filter(
+          (fid: string) => fid !== followerId && fid !== followerUserIdStr && fid !== effectiveCurrentUserId?.toString()
+        );
+      }
+    }
+
+    // Update counts
+    targetUser.followers = targetUser.followersList.length;
+    targetUser.following = targetUser.followingList.length;
+
+    // Helper to calculate mutual friends: user A follows user B AND user B follows user A
+    // Both user A and user B must be in each other's followingList / followersList
+    const calcMutualFriends = (u: any) => {
+      if (!u.followingList || !u.followersList) return 0;
+      const followingSet = new Set(u.followingList);
+      return u.followersList.filter((fid: string) => followingSet.has(fid)).length;
+    };
+
+    targetUser.friends = calcMutualFriends(targetUser);
+    await targetUser.save();
+
+    let myFriendsCount = 0;
+    let myFollowingCount = 0;
+    if (followerUser) {
+      followerUser.followers = followerUser.followersList.length;
+      followerUser.following = followerUser.followingList.length;
+      followerUser.friends = calcMutualFriends(followerUser);
+      await followerUser.save();
+      myFriendsCount = followerUser.friends;
+      myFollowingCount = followerUser.following;
     }
 
     return responses.ok(res, newFollowingState ? 'Followed successfully' : 'Unfollowed successfully', {
       isFollowing: newFollowingState,
       followersCount: targetUser.followers,
-      followingCount: targetUser.following || 0,
-      friendsCount: targetUser.friends || 0,
+      followingCount: targetUser.following,
+      friendsCount: targetUser.friends,
+      myFriendsCount,
+      myFollowingCount,
       userId: targetUser.userId,
+      followingList: followerUser ? followerUser.followingList : [],
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to toggle follow status');
@@ -1057,6 +1228,74 @@ export const submitUserReport = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to submit report');
+  }
+};
+
+/**
+ * Get User Room & App Preferences
+ */
+export const getUserPreferences = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(id) ? { _id: id } : null,
+        { userId: !isNaN(Number(id)) ? Number(id) : -1 },
+        { username: id },
+      ].filter(Boolean) as any[],
+    }).select('preferences');
+
+    const defaultPrefs = {
+      voiceOn: true,
+      gameEntry: true,
+      entryEffect: true,
+      giftEffects: true,
+      luckyGiftSound: true,
+    };
+
+    return responses.ok(res, 'User preferences retrieved', {
+      preferences: user?.preferences || defaultPrefs,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to fetch preferences');
+  }
+};
+
+/**
+ * Update User Room & App Preferences
+ */
+export const updateUserPreferences = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { voiceOn, gameEntry, entryEffect, giftEffects, luckyGiftSound } = req.body;
+
+    const user = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(id) ? { _id: id } : null,
+        { userId: !isNaN(Number(id)) ? Number(id) : -1 },
+        { username: id },
+      ].filter(Boolean) as any[],
+    });
+
+    if (!user) {
+      return responses.notFound(res, 'User not found');
+    }
+
+    user.preferences = {
+      voiceOn: typeof voiceOn === 'boolean' ? voiceOn : user.preferences?.voiceOn ?? true,
+      gameEntry: typeof gameEntry === 'boolean' ? gameEntry : user.preferences?.gameEntry ?? true,
+      entryEffect: typeof entryEffect === 'boolean' ? entryEffect : user.preferences?.entryEffect ?? true,
+      giftEffects: typeof giftEffects === 'boolean' ? giftEffects : user.preferences?.giftEffects ?? true,
+      luckyGiftSound: typeof luckyGiftSound === 'boolean' ? luckyGiftSound : user.preferences?.luckyGiftSound ?? true,
+    };
+
+    await user.save();
+
+    return responses.ok(res, 'Preferences updated successfully', {
+      preferences: user.preferences,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to update preferences');
   }
 };
 

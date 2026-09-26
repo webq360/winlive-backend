@@ -23,14 +23,26 @@ export interface IMoment extends Document {
   hashtag?: string;
   caption: string;
   image?: string;
+  images?: string[];
   music?: string;
   likesCount: number;
   likedBy: string[];
   commentsCount: number;
   comments: IMomentComment[];
   sharesCount: number;
+  sharesBreakdown?: {
+    whatsapp: number;
+    facebook: number;
+    telegram: number;
+    copy: number;
+  };
+  savedBy: string[];
+  bookmarksCount: number;
   giftsCount: number;
   giftCoinsTotal: number;
+  status: 'active' | 'hidden' | 'flagged';
+  isFeatured: boolean;
+  reportCount: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -61,14 +73,31 @@ const MomentSchema: Schema = new Schema(
     hashtag: { type: String, default: '#WinLive Event', index: true },
     caption: { type: String, required: true },
     image: { type: String },
+    images: { type: [String], default: [] },
     music: { type: String, default: '🎵 Original Audio - WinLive' },
     likesCount: { type: Number, default: 0 },
     likedBy: { type: [String], default: [] },
     commentsCount: { type: Number, default: 0 },
     comments: { type: [MomentCommentSchema], default: [] },
     sharesCount: { type: Number, default: 0 },
+    sharesBreakdown: {
+      whatsapp: { type: Number, default: 0 },
+      facebook: { type: Number, default: 0 },
+      telegram: { type: Number, default: 0 },
+      copy: { type: Number, default: 0 },
+    },
+    savedBy: { type: [String], default: [] },
+    bookmarksCount: { type: Number, default: 0 },
     giftsCount: { type: Number, default: 0 },
     giftCoinsTotal: { type: Number, default: 0 },
+    status: {
+      type: String,
+      enum: ['active', 'hidden', 'flagged'],
+      default: 'active',
+      index: true,
+    },
+    isFeatured: { type: Boolean, default: false },
+    reportCount: { type: Number, default: 0 },
   },
   {
     timestamps: true,
@@ -77,6 +106,7 @@ const MomentSchema: Schema = new Schema(
 
 MomentSchema.index({ createdAt: -1 });
 MomentSchema.index({ hashtag: 1, createdAt: -1 });
+MomentSchema.index({ status: 1, createdAt: -1 });
 
 export const Moment = mongoose.model<IMoment>('Moment', MomentSchema);
 

@@ -21,6 +21,12 @@ import {
   deleteSong,
   toggleSongStatus,
   trackSongPlay,
+  getBadges,
+  getBadgeById,
+  createBadge,
+  updateBadge,
+  deleteBadge,
+  toggleBadgeStatus,
 } from '../controllers/contentController';
 
 const router = Router();
@@ -51,6 +57,14 @@ router.put('/songs/:id', updateSong);
 router.delete('/songs/:id', deleteSong);
 router.patch('/songs/:id/status', toggleSongStatus);
 router.post('/songs/:id/play', trackSongPlay);
+
+// Badge routes
+router.get('/badges', getBadges);
+router.get('/badges/:id', getBadgeById);
+router.post('/badges', createBadge);
+router.put('/badges/:id', updateBadge);
+router.delete('/badges/:id', deleteBadge);
+router.patch('/badges/:id/status', toggleBadgeStatus);
 
 export default router;
 

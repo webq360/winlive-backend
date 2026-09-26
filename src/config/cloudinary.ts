@@ -43,27 +43,70 @@ export const uploadToCloudinary = async (
 ): Promise<CloudinaryUploadResult> => {
   return new Promise((resolve, reject) => {
     const targetFolder = `winlive/${folder}`;
-    const filePath = typeof file === 'string' ? file : file.path || file.originalname || '';
-    const isMediaOrAudio =
-      filePath.toLowerCase().endsWith('.svga') ||
-      filePath.toLowerCase().endsWith('.mp3') ||
-      filePath.toLowerCase().endsWith('.wav') ||
-      filePath.toLowerCase().endsWith('.m4a') ||
-      filePath.toLowerCase().endsWith('.ogg') ||
-      filePath.toLowerCase().endsWith('.aac') ||
-      filePath.toLowerCase().endsWith('.flac');
+    let filename = '';
+    let mimetype = '';
+    let filePath = '';
+
+    if (typeof file === 'string') {
+      filePath = file;
+      filename = file;
+    } else {
+      filePath = file.path || '';
+      filename = file.originalname || file.filename || '';
+      mimetype = file.mimetype || '';
+    }
+
+    const lowerName = filename.toLowerCase();
+    const lowerPath = filePath.toLowerCase();
+
+    const isVideo =
+      lowerName.endsWith('.mp4') ||
+      lowerName.endsWith('.webm') ||
+      lowerName.endsWith('.mov') ||
+      lowerName.endsWith('.mkv') ||
+      lowerName.endsWith('.avi') ||
+      lowerPath.endsWith('.mp4') ||
+      lowerPath.endsWith('.webm') ||
+      lowerPath.endsWith('.mov') ||
+      mimetype.startsWith('video/');
+
+    const isAudio =
+      lowerName.endsWith('.mp3') ||
+      lowerName.endsWith('.wav') ||
+      lowerName.endsWith('.m4a') ||
+      lowerName.endsWith('.ogg') ||
+      lowerName.endsWith('.aac') ||
+      lowerName.endsWith('.flac') ||
+      lowerPath.endsWith('.mp3') ||
+      lowerPath.endsWith('.wav') ||
+      mimetype.startsWith('audio/');
+
+    const isSvgaOrRaw =
+      lowerName.endsWith('.svga') ||
+      lowerPath.endsWith('.svga') ||
+      lowerName.endsWith('.zip') ||
+      lowerPath.endsWith('.zip');
+
+    let resourceType: 'image' | 'video' | 'raw' | 'auto' = 'image';
+    if (isVideo || isAudio) {
+      resourceType = 'video';
+    } else if (isSvgaOrRaw) {
+      resourceType = 'raw';
+    } else {
+      resourceType = 'image';
+    }
 
     const uploadOptions: Record<string, any> = {
       folder: targetFolder,
-      resource_type: isMediaOrAudio ? 'auto' : 'image',
-      ...(isMediaOrAudio
-        ? {}
-        : {
+      resource_type: resourceType,
+      ...(resourceType === 'image'
+        ? {
             transformation: [
               { quality: 'auto', fetch_format: 'auto' },
               ...customTransformations,
             ],
-          }),
+          }
+        : {}),
     };
 
     if (typeof file === 'string') {
@@ -127,31 +170,39 @@ export const uploadMultipleToCloudinary = async (
  * Helper to build optimized CDN transformation URLs
  */
 const formatResult = (result: any, folder: string): CloudinaryUploadResult => {
-  // Generate optimized URL with f_auto,q_auto
-  const optimizedUrl = cloudinary.url(result.public_id, {
-    fetch_format: 'auto',
-    quality: 'auto',
-    secure: true,
-  });
+  const isRaw = result.resource_type === 'raw';
+  const isVideo = result.resource_type === 'video';
+  const secureUrl = result.secure_url || result.url;
 
-  // Generate thumbnail URL (200x200 crop)
-  const thumbnailUrl = cloudinary.url(result.public_id, {
-    width: 200,
-    height: 200,
-    crop: 'fill',
-    fetch_format: 'auto',
-    quality: 'auto',
-    secure: true,
-  });
+  // Generate optimized URL with f_auto,q_auto for images
+  const optimizedUrl = isRaw || isVideo
+    ? secureUrl
+    : cloudinary.url(result.public_id, {
+        fetch_format: 'auto',
+        quality: 'auto',
+        secure: true,
+      });
+
+  // Generate thumbnail URL (200x200 crop for images)
+  const thumbnailUrl = isRaw || isVideo
+    ? secureUrl
+    : cloudinary.url(result.public_id, {
+        width: 200,
+        height: 200,
+        crop: 'fill',
+        fetch_format: 'auto',
+        quality: 'auto',
+        secure: true,
+      });
 
   return {
-    url: result.secure_url || result.url || optimizedUrl,
-    secureUrl: result.secure_url || optimizedUrl,
+    url: secureUrl,
+    secureUrl: secureUrl,
     publicId: result.public_id,
     format: result.format,
-    width: result.width,
-    height: result.height,
-    bytes: result.bytes,
+    width: result.width || 0,
+    height: result.height || 0,
+    bytes: result.bytes || 0,
     optimizedUrl,
     thumbnailUrl,
     folder,

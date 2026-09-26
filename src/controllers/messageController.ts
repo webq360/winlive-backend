@@ -144,6 +144,16 @@ export const getConversations = async (req: Request, res: Response): Promise<voi
       }
     }
 
+    // Fetch active live rooms to detect if any chat partner is currently streaming live
+    const activeRooms = await Room.find({ status: 'active' }).select('roomId host hostInfo').lean();
+    const activeRoomMap = new Map<string, any>();
+    for (const r of activeRooms) {
+      if (r.host) activeRoomMap.set(r.host.toString(), r);
+      if (r.hostInfo?.displayId) activeRoomMap.set(String(r.hostInfo.displayId), r);
+    }
+
+    const twentyMinsAgo = new Date(Date.now() - 20 * 60 * 1000);
+
     const formatted = conversations.map((c) => {
       // Find the other participant
       let targetUser: any = null;
@@ -194,8 +204,16 @@ export const getConversations = async (req: Request, res: Response): Promise<voi
         }
       }
 
+      const targetRoom = targetUser
+        ? (activeRoomMap.get(targetUser._id.toString()) ||
+           (targetUser.userId !== undefined ? activeRoomMap.get(String(targetUser.userId)) : null))
+        : null;
+      const isTargetLive = !!targetRoom || targetUser?.hasActiveRoom === true;
+      const targetRoomId = targetRoom?.roomId || targetUser?.activeRoomId || null;
+      const isTargetOnline = isTargetLive || (targetUser?.lastActive && new Date(targetUser.lastActive) >= twentyMinsAgo);
+
       const convAvatar = c.type === 'system'
-        ? (c.avatar || '')
+        ? 'assets/images/logo.png'
         : (targetUser?.avatar || otherParticipant?.avatar || c.avatar || '');
 
       return {
@@ -208,7 +226,9 @@ export const getConversations = async (req: Request, res: Response): Promise<voi
         vip: targetUser ? getVipLabel(targetUser.vipStatus) : (c.vip || otherParticipant?.vip),
         flag: targetUser ? (targetUser.country === 'Bangladesh' ? '🇧🇩' : '👑') : (c.flag || otherParticipant?.flag || '👑'),
         isOfficial: c.isOfficial || otherParticipant?.isOfficial || c.type === 'system',
-        isOnline: true,
+        isOnline: c.type === 'system' ? true : !!isTargetOnline,
+        isLive: isTargetLive,
+        roomId: targetRoomId,
         lastMessage: c.lastMessage,
         lastMessageType: c.lastMessageType,
         time: formatMessageTime(c.lastMessageTime),
@@ -251,70 +271,176 @@ export const getOnlineFriendsAndStreamers = async (req: Request, res: Response):
       id: 'system_bot',
       conversationId: `conv_system_${rawUserId}`,
       name: 'WinLive Official Team',
-      avatar: '',
+      avatar: 'assets/images/logo.png',
       isOfficial: true,
       isOnline: true,
       isLive: false,
       type: 'system',
     };
 
-    // Find direct conversations current user has participated in
-    const userConvs = await Conversation.find({
-      participants: { $in: userIdentifiers },
-      type: 'direct',
+    // 1. Fetch user's friends (mutual following or followers/following list)
+    const userFollowing: string[] = Array.isArray(userDoc?.followingList)
+      ? userDoc.followingList.map(String)
+      : [];
+    const userFollowers: string[] = Array.isArray(userDoc?.followersList)
+      ? userDoc.followersList.map(String)
+      : [];
+
+    const followerSet = new Set(userFollowers);
+    const friendIds = new Set<string>();
+
+    // Mutual followers are Friends
+    for (const id of userFollowing) {
+      if (followerSet.has(id)) {
+        friendIds.add(id);
+      }
+    }
+
+    // Also check if users in followingList follow back in DB
+    if (userFollowing.length > 0) {
+      const mutualUsers = await User.find({
+        $or: buildUserQueryOr(userFollowing),
+        followingList: { $in: userIdentifiers },
+      })
+        .select('_id userId username')
+        .lean();
+
+      for (const mu of mutualUsers) {
+        friendIds.add(mu._id.toString());
+        if (mu.userId !== undefined) friendIds.add(String(mu.userId));
+      }
+    }
+
+    // Include following connections so user sees their followed friends
+    for (const id of userFollowing) {
+      friendIds.add(id);
+    }
+
+    // 2. Fetch users with 2-way messaging (user sent message to them AND received message from them)
+    const userSentRecipients = await Message.distinct('recipientId', {
+      senderId: { $in: userIdentifiers },
+      type: { $ne: 'system_card' },
     });
 
-    const chattedUserIds: string[] = [];
-    for (const conv of userConvs) {
-      for (const p of conv.participants) {
-        if (!userIdentifiers.includes(p) && !chattedUserIds.includes(p)) {
-          chattedUserIds.push(p);
+    const userReceivedSenders = await Message.distinct('senderId', {
+      recipientId: { $in: userIdentifiers },
+      senderId: { $ne: 'system' },
+      type: { $ne: 'system_card' },
+    });
+
+    const userSentSet = new Set(userSentRecipients.map(String));
+    const twoWayChatUserIds = new Set<string>();
+    for (const sender of userReceivedSenders) {
+      const sStr = String(sender);
+      if (userSentSet.has(sStr) && !userIdentifiers.includes(sStr)) {
+        twoWayChatUserIds.add(sStr);
+      }
+    }
+
+    // Also check direct conversations where both sides exchanged messages
+    const directConvs = await Conversation.find({
+      participants: { $in: userIdentifiers },
+      type: 'direct',
+    }).lean();
+
+    for (const conv of directConvs) {
+      const others = conv.participants.filter((p) => !userIdentifiers.includes(p));
+      for (const otherId of others) {
+        if (twoWayChatUserIds.has(otherId)) continue;
+        const [sentByMe, sentByOther] = await Promise.all([
+          Message.exists({
+            conversationId: conv.conversationId,
+            senderId: { $in: userIdentifiers },
+          }),
+          Message.exists({
+            conversationId: conv.conversationId,
+            senderId: { $nin: userIdentifiers },
+          }),
+        ]);
+        if (sentByMe && sentByOther) {
+          twoWayChatUserIds.add(otherId);
         }
       }
     }
 
-    if (chattedUserIds.length === 0) {
-      res.json({
-        success: true,
-        data: [botItem],
-      });
-      return;
-    }
+    // 3. Strictly combine only Friends & 2-way message contacts
+    const targetUserIds = Array.from(
+      new Set([...Array.from(friendIds), ...Array.from(twoWayChatUserIds)])
+    ).filter((id) => !userIdentifiers.includes(id));
 
-    // Get live rooms
-    const liveRooms = await Room.find({ status: 'active' }).limit(10);
-    const liveHostIds = new Set(liveRooms.map((r) => r.host?.toString()));
-
-    // Get only users with whom the current user has chats
-    const chattedQueryOr = buildUserQueryOr(chattedUserIds);
     let users: any[] = [];
-    if (chattedQueryOr.length > 0) {
-      users = await User.find({
-        $or: chattedQueryOr,
-        status: 'active',
-      }).lean();
+    if (targetUserIds.length > 0) {
+      const targetQueryOr = buildUserQueryOr(targetUserIds);
+      if (targetQueryOr.length > 0) {
+        users = await User.find({
+          $or: targetQueryOr,
+          status: 'active',
+        }).lean();
+      }
     }
 
-    const onlineList = [
-      botItem,
-      ...users.map((u) => {
-        const isLive = liveHostIds.has(u._id.toString());
-        const room = liveRooms.find((r) => r.host?.toString() === u._id.toString());
+    // 4. Fetch active live streaming rooms to check if any of these friends/contacts are live
+    const liveRooms = await Room.find({ status: 'active' }).lean();
+    const liveRoomMap = new Map<string, any>();
+    for (const room of liveRooms) {
+      if (room.host) {
+        liveRoomMap.set(room.host.toString(), room);
+      }
+      if (room.hostInfo?.displayId) {
+        liveRoomMap.set(String(room.hostInfo.displayId), room);
+      }
+      if (room.roomId) {
+        liveRoomMap.set(String(room.roomId), room);
+      }
+    }
 
-        return {
-          id: u._id,
-          name: u.fullName || u.username,
-          avatar: u.avatar || '',
-          isLive,
-          roomId: room?.roomId,
-          isOnline: true,
-          level: u.level || 1,
-          vip: getVipLabel(u.vipStatus),
-          country: u.country || 'Bangladesh',
-          flag: u.country === 'Bangladesh' ? '🇧🇩' : '👑',
-        };
-      }),
-    ];
+    const twentyMinsAgo = new Date(Date.now() - 20 * 60 * 1000);
+    const mappedList: any[] = [];
+    const seenIds = new Set<string>();
+
+    for (const u of users) {
+      const uIdStr = u._id.toString();
+      if (seenIds.has(uIdStr)) continue;
+      seenIds.add(uIdStr);
+
+      const room =
+        liveRoomMap.get(uIdStr) ||
+        (u.userId !== undefined ? liveRoomMap.get(String(u.userId)) : null);
+
+      const isLive = !!room || u.hasActiveRoom === true;
+      const roomId = room?.roomId || u.activeRoomId || null;
+      const isOnline =
+        isLive || (u.lastActive ? new Date(u.lastActive) >= twentyMinsAgo : true);
+
+      mappedList.push({
+        id: u._id,
+        name: u.fullName || u.username || 'WinLive Friend',
+        avatar:
+          u.avatar ||
+          room?.hostInfo?.avatar ||
+          room?.image ||
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+        isLive,
+        roomId: isLive ? (roomId || '1001') : null,
+        isOnline,
+        isOfficial: false,
+        level: u.level || 1,
+        vip: getVipLabel(u.vipStatus),
+        country: u.country || 'Bangladesh',
+        flag: u.country === 'Bangladesh' ? '🇧🇩' : '👑',
+      });
+    }
+
+    // Sort: Live contacts first, then online contacts, then others
+    mappedList.sort((a, b) => {
+      if (a.isLive && !b.isLive) return -1;
+      if (!a.isLive && b.isLive) return 1;
+      if (a.isOnline && !b.isOnline) return -1;
+      if (!a.isOnline && b.isOnline) return 1;
+      return 0;
+    });
+
+    const onlineList = [botItem, ...mappedList];
 
     res.json({
       success: true,
@@ -392,11 +518,17 @@ export const getMessages = async (req: Request, res: Response): Promise<void> =>
       type: m.type,
       title: m.metadata?.title,
       coins: m.metadata?.coins,
+      giftName: m.metadata?.giftName,
+      giftIcon: m.metadata?.giftIcon,
+      imageUrl: m.metadata?.imageUrl,
+      audioUrl: m.metadata?.audioUrl,
+      duration: m.metadata?.duration,
       text: m.text,
       metadata: m.metadata,
       time: formatMessageTime(m.createdAt),
       createdAt: m.createdAt,
       read: m.read,
+      status: m.status || (m.read ? 'read' : 'sent'),
     }));
 
     res.json({
@@ -457,6 +589,23 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
       ? recipientName
       : (recipientUser?.fullName || recipientUser?.username || 'WinLive User');
 
+    if (type === 'gift') {
+      const giftCoins = parseInt(String(metadata?.coins || '0').replace(/,/g, ''), 10) || 0;
+      if (senderUser && giftCoins > 0) {
+        if ((senderUser.coins || 0) < giftCoins) {
+          res.status(400).json({
+            success: false,
+            message: 'Insufficient coins balance to send this gift',
+          });
+          return;
+        }
+        await User.findByIdAndUpdate(senderUser._id, { $inc: { coins: -giftCoins } });
+        if (recipientUser) {
+          await User.findByIdAndUpdate(recipientUser._id, { $inc: { beans: giftCoins } });
+        }
+      }
+    }
+
     const newMessage = await Message.create({
       conversationId,
       senderId,
@@ -469,11 +618,14 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
       text: text || '',
       metadata,
       read: false,
+      status: 'sent',
     });
 
     let displayLastMsg = text || '';
     if (type === 'gift') {
       displayLastMsg = `🎁 Sent ${metadata?.giftName || 'Gift'} (${metadata?.coins || 0} Coins)`;
+    } else if (type === 'image') {
+      displayLastMsg = '📷 Photo';
     } else if (type === 'voice') {
       displayLastMsg = `🎵 Voice Message (${metadata?.duration || '0:15'})`;
     }
@@ -530,22 +682,41 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
 
+    const formattedPayload = {
+      id: newMessage._id,
+      conversationId: newMessage.conversationId,
+      senderId: newMessage.senderId,
+      senderName: newMessage.senderName,
+      senderAvatar: newMessage.senderAvatar,
+      recipientId: newMessage.recipientId,
+      type: newMessage.type,
+      text: newMessage.text,
+      metadata: newMessage.metadata,
+      giftName: newMessage.metadata?.giftName,
+      giftIcon: newMessage.metadata?.giftIcon,
+      coins: newMessage.metadata?.coins,
+      imageUrl: newMessage.metadata?.imageUrl,
+      audioUrl: newMessage.metadata?.audioUrl,
+      duration: newMessage.metadata?.duration,
+      time: formatMessageTime(newMessage.createdAt),
+      createdAt: newMessage.createdAt,
+      read: newMessage.read,
+      status: newMessage.status || 'sent',
+    };
+
+    // Real-time socket broadcast to both participants
+    try {
+      const socketService = (global as any).socketService;
+      if (socketService) {
+        socketService.emitDirectMessage(conversationId, formattedPayload);
+      }
+    } catch (sockErr) {
+      console.warn('Socket broadcast error for direct message:', sockErr);
+    }
+
     res.status(201).json({
       success: true,
-      data: {
-        id: newMessage._id,
-        conversationId: newMessage.conversationId,
-        senderId: newMessage.senderId,
-        senderName: newMessage.senderName,
-        senderAvatar: newMessage.senderAvatar,
-        recipientId: newMessage.recipientId,
-        type: newMessage.type,
-        text: newMessage.text,
-        metadata: newMessage.metadata,
-        time: formatMessageTime(newMessage.createdAt),
-        createdAt: newMessage.createdAt,
-        read: newMessage.read,
-      },
+      data: formattedPayload,
     });
   } catch (error: any) {
     console.error('Error sending message:', error);
@@ -570,8 +741,21 @@ export const markAsRead = async (req: Request, res: Response): Promise<void> => 
 
       await Message.updateMany(
         { conversationId, recipientId: userId, read: false },
-        { $set: { read: true } }
+        { $set: { read: true, status: 'read' } }
       );
+
+      try {
+        const socketService = (global as any).socketService;
+        if (socketService) {
+          socketService.emitMessageRead(conversationId, {
+            conversationId,
+            readerId: userId,
+            timestamp: new Date(),
+          });
+        }
+      } catch (sockErr) {
+        console.warn('Socket broadcast error for mark-as-read:', sockErr);
+      }
     }
 
     res.json({
@@ -580,6 +764,91 @@ export const markAsRead = async (req: Request, res: Response): Promise<void> => 
     });
   } catch (error: any) {
     console.error('Error marking as read:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const clearChat = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { conversationId } = req.params;
+    await Message.deleteMany({ conversationId });
+    await Conversation.findOneAndUpdate(
+      { conversationId },
+      { $set: { lastMessage: '', lastMessageType: 'text' } }
+    );
+    res.json({
+      success: true,
+      message: 'Chat history cleared successfully',
+    });
+  } catch (error: any) {
+    console.error('Error clearing chat:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const toggleMuteConversation = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { conversationId } = req.params;
+    const userId = (req.body.userId as string) || (req as any).user?.id || 'guest';
+
+    let conv = await Conversation.findOne({ conversationId });
+    if (!conv) {
+      conv = await Conversation.create({
+        conversationId,
+        type: 'direct',
+        participants: [userId],
+        participantDetails: [],
+        lastMessage: '',
+        lastMessageType: 'text',
+        mutedBy: [userId],
+      });
+      res.json({
+        success: true,
+        message: 'Notifications muted',
+        data: { isMuted: true },
+      });
+      return;
+    }
+
+    const mutedList: string[] = Array.isArray(conv.mutedBy) ? conv.mutedBy : [];
+    const isCurrentlyMuted = mutedList.includes(userId);
+    let newMuted = false;
+
+    if (isCurrentlyMuted) {
+      conv.mutedBy = mutedList.filter((id) => id !== userId);
+      newMuted = false;
+    } else {
+      conv.mutedBy = [...mutedList, userId];
+      newMuted = true;
+    }
+
+    await conv.save();
+
+    res.json({
+      success: true,
+      message: newMuted ? 'Notifications muted' : 'Notifications unmuted',
+      data: { isMuted: newMuted },
+    });
+  } catch (error: any) {
+    console.error('Error toggling mute status:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const getConversationStatus = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { conversationId } = req.params;
+    const userId = (req.query.userId as string) || (req as any).user?.id || 'guest';
+
+    const conv = await Conversation.findOne({ conversationId }).lean();
+    const mutedList: string[] = Array.isArray(conv?.mutedBy) ? conv.mutedBy : [];
+    const isMuted = mutedList.includes(userId);
+
+    res.json({
+      success: true,
+      data: { isMuted },
+    });
+  } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 };

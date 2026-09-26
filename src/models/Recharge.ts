@@ -1,9 +1,10 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type RechargeStatus = 'completed' | 'pending' | 'failed' | 'refunded';
+export type RechargeStatus = 'completed' | 'pending' | 'failed' | 'refunded' | 'rejected';
 
 export interface IRecharge extends Document {
   userId?: mongoose.Types.ObjectId;
+  userNumericId?: string;
   userName: string;
   userEmail?: string;
   userPhone?: string;
@@ -20,6 +21,9 @@ export interface IRecharge extends Document {
   gatewayTransactionId?: string;
   paymentPhone?: string;
   paymentAccount?: string;
+  bankName?: string;
+  branchName?: string;
+  accountNumber?: string;
   status: RechargeStatus;
   adminNote?: string;
   failureReason?: string;
@@ -35,6 +39,11 @@ const RechargeSchema: Schema = new Schema(
       type: Schema.Types.ObjectId,
       ref: 'User',
       required: false,
+    },
+    userNumericId: {
+      type: String,
+      trim: true,
+      default: '',
     },
     userName: {
       type: String,
@@ -114,10 +123,25 @@ const RechargeSchema: Schema = new Schema(
       trim: true,
       default: '',
     },
+    bankName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    branchName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    accountNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     status: {
       type: String,
-      enum: ['completed', 'pending', 'failed', 'refunded'],
-      default: 'completed',
+      enum: ['completed', 'pending', 'failed', 'refunded', 'rejected'],
+      default: 'pending',
       index: true,
     },
     adminNote: {

@@ -13,6 +13,8 @@ import {
   getAgencyPendingHosts,
   approveHostJoinRequest,
   rejectHostJoinRequest,
+  requestJoinBD,
+  cancelBDJoinRequest,
 } from '../controllers/agencyController';
 import { authMiddleware } from '../middleware/auth';
 
@@ -25,6 +27,10 @@ router.post('/apply', authMiddleware as any, applyForAgency);
 router.get('/my-application', authMiddleware as any, getMyAgencyApplication);
 router.get('/my-agency', authMiddleware as any, getMyAgencyDetails);
 router.get('/list', getPublicAgencies);
+
+// Agency BD Join Endpoints
+router.post('/join-bd', authMiddleware as any, requestJoinBD);
+router.post('/cancel-bd-join', authMiddleware as any, cancelBDJoinRequest);
 
 // Agency Host Management Endpoints
 router.get('/hosts/pending', authMiddleware as any, getAgencyPendingHosts);

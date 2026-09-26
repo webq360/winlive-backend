@@ -1,5 +1,8 @@
 import { Request, Response } from 'express';
 import { Recharge } from '../models/Recharge';
+import { CoinSeller } from '../models/CoinSeller';
+import { User } from '../models/User';
+import { WalletTransaction } from '../models/WalletTransaction';
 
 export const getAllRecharges = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -59,180 +62,6 @@ export const getAllRecharges = async (req: Request, res: Response): Promise<void
     if (sort === 'amount_asc') sortOption = { amount: 1 };
 
     let recharges = await Recharge.find(filter).sort(sortOption);
-
-    if (recharges.length === 0 && Object.keys(filter).length === 0) {
-      const count = await Recharge.countDocuments();
-      if (count === 0) {
-        const DEFAULT_RECHARGES = [
-          {
-            userName: 'Alex Chost',
-            userEmail: 'alex.chost@gmail.com',
-            userPhone: '+14155552671',
-            userRole: 'User',
-            packageName: 'Premium Pack',
-            coins: 1000,
-            bonusCoins: 200,
-            totalCoins: 1200,
-            amount: 9.99,
-            currency: 'USD',
-            paymentMethod: 'Credit Card (Stripe)',
-            transactionId: 'TXN-STRIPE-8829104',
-            gatewayTransactionId: 'ch_3M42918829104',
-            status: 'completed',
-            processedAt: new Date('2026-09-19T20:15:00Z'),
-            processedBy: 'Stripe Webhook',
-            createdAt: new Date('2026-09-19T20:14:00Z'),
-          },
-          {
-            userName: 'Mishti Vibes',
-            userEmail: 'mishti.fan@gmail.com',
-            userPhone: '+8801712345678',
-            userRole: 'Host',
-            packageName: 'Standard Viewer Bundle',
-            coins: 500,
-            bonusCoins: 75,
-            totalCoins: 575,
-            amount: 4.99,
-            currency: 'USD',
-            paymentMethod: 'bKash',
-            transactionId: 'BKASH-TOP-9928172',
-            gatewayTransactionId: 'TRX9928172B',
-            paymentPhone: '01712345678',
-            status: 'completed',
-            processedAt: new Date('2026-09-19T17:30:00Z'),
-            processedBy: 'bKash Gateway',
-            createdAt: new Date('2026-09-19T17:29:00Z'),
-          },
-          {
-            userName: 'GiftKing BD',
-            userEmail: 'giftking@winlive.tv',
-            userPhone: '+8801811223344',
-            userRole: 'Coin Seller',
-            packageName: 'Merchant Gold Mega Reseller',
-            coins: 70000,
-            bonusCoins: 25000,
-            totalCoins: 95000,
-            amount: 499.99,
-            currency: 'USD',
-            paymentMethod: 'Binance USDT (TRC20)',
-            transactionId: 'TXN-USDT-900281928',
-            gatewayTransactionId: '0x8892189283719283719283',
-            status: 'pending',
-            adminNote: 'Waiting for blockchain network 12 confirmations',
-            createdAt: new Date('2026-09-20T02:00:00Z'),
-          },
-          {
-            userName: 'Queen Maya',
-            userEmail: 'queen.maya@gmail.com',
-            userPhone: '+919876543210',
-            userRole: 'Host',
-            packageName: 'Host Daily Booster',
-            coins: 1600,
-            bonusCoins: 300,
-            totalCoins: 1900,
-            amount: 14.99,
-            currency: 'USD',
-            paymentMethod: 'UPI',
-            transactionId: 'UPI-TXN-77281920',
-            gatewayTransactionId: 'UPI-GATEWAY-9921',
-            status: 'completed',
-            processedAt: new Date('2026-09-18T15:45:00Z'),
-            createdAt: new Date('2026-09-18T15:44:00Z'),
-          },
-          {
-            userName: 'Global Talent Agency',
-            userEmail: 'finance@globalagency.com',
-            userPhone: '+971501234567',
-            userRole: 'Agency',
-            packageName: 'Agency Grand Master Bundle',
-            coins: 40000,
-            bonusCoins: 12000,
-            totalCoins: 52000,
-            amount: 299.99,
-            currency: 'USD',
-            paymentMethod: 'Bank Wire Transfer',
-            transactionId: 'WIRE-20260918-0019',
-            status: 'completed',
-            adminNote: 'Verified bank swift credit',
-            processedAt: new Date('2026-09-18T12:00:00Z'),
-            processedBy: 'Super Admin',
-            createdAt: new Date('2026-09-18T09:30:00Z'),
-          },
-          {
-            userName: 'Silent Streamer',
-            userEmail: 'silent.stream@gmail.com',
-            userPhone: '+8801999887766',
-            userRole: 'Host',
-            packageName: 'Starter Coin Pack',
-            coins: 100,
-            bonusCoins: 10,
-            totalCoins: 110,
-            amount: 0.99,
-            currency: 'USD',
-            paymentMethod: 'Nagad',
-            transactionId: 'NAGAD-TOP-662819',
-            paymentPhone: '01999887766',
-            status: 'completed',
-            processedAt: new Date('2026-09-17T11:20:00Z'),
-            createdAt: new Date('2026-09-17T11:19:00Z'),
-          },
-          {
-            userName: 'Unknown Payer',
-            userEmail: 'cardfail@test.com',
-            userPhone: '+19990001111',
-            userRole: 'User',
-            packageName: 'Diamond VIP User Bundle',
-            coins: 3200,
-            bonusCoins: 800,
-            totalCoins: 4000,
-            amount: 29.99,
-            currency: 'USD',
-            paymentMethod: 'Credit Card',
-            transactionId: 'TXN-FAIL-3391028',
-            status: 'failed',
-            failureReason: 'Card issuer declined transaction / Insufficient funds',
-            processedAt: new Date('2026-09-16T19:00:00Z'),
-            createdAt: new Date('2026-09-16T18:59:00Z'),
-          },
-          {
-            userName: 'BD Talent Manager',
-            userEmail: 'bdmanager@winlive.tv',
-            userPhone: '+8801600112233',
-            userRole: 'BD',
-            packageName: 'BD Operations Growth Pack',
-            coins: 9500,
-            bonusCoins: 2200,
-            totalCoins: 11700,
-            amount: 79.99,
-            currency: 'USD',
-            paymentMethod: 'Google Pay',
-            transactionId: 'GPAY-TOP-11029384',
-            status: 'completed',
-            processedAt: new Date('2026-09-15T14:10:00Z'),
-            createdAt: new Date('2026-09-15T14:09:00Z'),
-          },
-          {
-            userName: 'Pending Merchant User',
-            userEmail: 'merchant.pending@gmail.com',
-            userPhone: '+8801777000111',
-            userRole: 'Coin Seller',
-            packageName: 'Merchant Silver Pack',
-            coins: 26000,
-            bonusCoins: 7500,
-            totalCoins: 33500,
-            amount: 199.99,
-            currency: 'USD',
-            paymentMethod: 'Manual Bank Deposit',
-            transactionId: 'MANUAL-DEP-991823',
-            status: 'pending',
-            adminNote: 'User uploaded bank deposit slip #DEP-991823',
-            createdAt: new Date('2026-09-20T03:00:00Z'),
-          },
-        ];
-        await Recharge.insertMany(DEFAULT_RECHARGES);
-        recharges = await Recharge.find(filter).sort(sortOption);
-      }
-    }
 
     res.json({
       success: true,
@@ -338,17 +167,90 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    if (recharge.status === 'completed') {
+      res.status(400).json({ success: false, message: 'Recharge transaction is already completed and credited' });
+      return;
+    }
+
+    const coinsToCredit = recharge.totalCoins || (recharge.coins + (recharge.bonusCoins || 0));
+
+    // 1. Credit coins to Coin Seller if applicable
+    let seller = null;
+    if (recharge.userId) {
+      seller = await CoinSeller.findOne({ userId: recharge.userId });
+    }
+    if (!seller && recharge.userNumericId) {
+      seller = await CoinSeller.findOne({ userNumericId: String(recharge.userNumericId) });
+    }
+    if (!seller && recharge.userName) {
+      seller = await CoinSeller.findOne({
+        $or: [
+          { merchantName: recharge.userName },
+          { ownerName: recharge.userName },
+          { phone: recharge.userPhone },
+        ],
+      });
+    }
+
+    if (seller) {
+      seller.coinBalance = (seller.coinBalance || 0) + coinsToCredit;
+      await seller.save();
+    }
+
+    // 2. Also credit user's coin wallet
+    if (recharge.userId) {
+      await User.findByIdAndUpdate(recharge.userId, {
+        $inc: { coins: coinsToCredit },
+      });
+    } else if (recharge.userNumericId) {
+      await User.findOneAndUpdate(
+        { userId: Number(recharge.userNumericId) },
+        { $inc: { coins: coinsToCredit } }
+      );
+    }
+
     recharge.status = 'completed';
     if (gatewayTransactionId) recharge.gatewayTransactionId = gatewayTransactionId.trim();
-    recharge.adminNote = adminNote?.trim() || 'Manual TopUp approved and coins credited to user account.';
+    recharge.adminNote = adminNote?.trim() || 'Manual TopUp approved and coins credited to wallet.';
     recharge.processedAt = new Date();
     if (processedBy) recharge.processedBy = processedBy;
 
     await recharge.save();
 
+    // 3. Upsert completed WalletTransaction record for the user
+    try {
+      const targetUserId = recharge.userId || (await User.findOne({ userId: Number(recharge.userNumericId) }))?._id;
+      if (targetUserId) {
+        await WalletTransaction.findOneAndUpdate(
+          { referenceId: recharge._id.toString() },
+          {
+            userId: targetUserId,
+            userNumericId: recharge.userNumericId || '',
+            userName: recharge.userName,
+            walletType: 'coin',
+            transactionType: 'recharge',
+            title: `Recharge (${recharge.packageName || 'Coin Pack'})`,
+            amount: coinsToCredit,
+            isPositive: true,
+            status: 'completed',
+            referenceId: recharge._id.toString(),
+            metadata: {
+              amountUSD: recharge.amount,
+              currency: recharge.currency,
+              paymentMethod: recharge.paymentMethod,
+              transactionId: recharge.transactionId,
+            },
+          },
+          { upsert: true, new: true }
+        );
+      }
+    } catch (logErr) {
+      console.warn('Could not upsert WalletTransaction on recharge approval:', logErr);
+    }
+
     res.json({
       success: true,
-      message: 'Recharge transaction approved and completed',
+      message: `Recharge transaction approved and ${coinsToCredit.toLocaleString()} coins credited successfully!`,
       data: recharge,
     });
   } catch (error: any) {
@@ -372,8 +274,13 @@ export const cancelRecharge = async (req: Request, res: Response): Promise<void>
       return;
     }
 
+    if (recharge.status === 'completed') {
+      res.status(400).json({ success: false, message: 'Cannot cancel an already completed and credited recharge' });
+      return;
+    }
+
     recharge.status = 'failed';
-    recharge.failureReason = failureReason?.trim() || 'Payment failed or transaction cancelled by admin';
+    recharge.failureReason = failureReason?.trim() || 'Payment not verified / Rejected by admin';
     if (adminNote) recharge.adminNote = adminNote.trim();
     recharge.processedAt = new Date();
     if (processedBy) recharge.processedBy = processedBy;
@@ -382,7 +289,7 @@ export const cancelRecharge = async (req: Request, res: Response): Promise<void>
 
     res.json({
       success: true,
-      message: 'Recharge transaction cancelled',
+      message: 'Recharge transaction rejected successfully. No coins credited.',
       data: recharge,
     });
   } catch (error: any) {
@@ -398,6 +305,8 @@ export const cancelRecharge = async (req: Request, res: Response): Promise<void>
 export const createRecharge = async (req: Request, res: Response): Promise<void> => {
   try {
     const {
+      userId,
+      userNumericId,
       userName,
       userEmail,
       userPhone,
@@ -413,7 +322,10 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       gatewayTransactionId,
       paymentPhone,
       paymentAccount,
-      status = 'completed',
+      bankName,
+      branchName,
+      accountNumber,
+      status = 'pending',
       adminNote,
     } = req.body;
 
@@ -441,7 +353,15 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
     const generatedTxnId = transactionId?.trim() || `TXN-TOP-${Date.now()}`;
     const totalCoins = Number(coins) + (Number(bonusCoins) || 0);
 
+    const existingTxn = await Recharge.findOne({ transactionId: generatedTxnId });
+    if (existingTxn) {
+      res.status(400).json({ success: false, message: 'This Transaction ID has already been recorded' });
+      return;
+    }
+
     const newRecharge = new Recharge({
+      userId: userId || undefined,
+      userNumericId: userNumericId ? String(userNumericId).trim() : '',
       userName: userName.trim(),
       userEmail: userEmail?.trim() || '',
       userPhone: userPhone?.trim() || '',
@@ -458,7 +378,10 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       gatewayTransactionId: gatewayTransactionId?.trim() || '',
       paymentPhone: paymentPhone?.trim() || '',
       paymentAccount: paymentAccount?.trim() || '',
-      status,
+      bankName: bankName?.trim() || '',
+      branchName: branchName?.trim() || '',
+      accountNumber: accountNumber?.trim() || '',
+      status: status || 'pending',
       adminNote: adminNote?.trim() || '',
     });
 
