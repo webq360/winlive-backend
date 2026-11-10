@@ -30,6 +30,8 @@ import {
   addToBlacklist,
   removeFromBlacklist,
   getRoomViewers,
+  sendRedPacket,
+  claimRedPacket,
 } from '../controllers/roomController';
 import {
   startLive,
@@ -97,6 +99,10 @@ router.post('/:roomId/upload-cover-image', optionalAuth as any, uploadImage.sing
 // Room Admin Routes
 router.post('/:roomId/admins', createRoomAdmin);
 router.put('/:roomId/admins/:adminId', updateRoomAdmin);
+
+// Lucky Red Packet (Coin Treasure Box) Routes
+router.post('/:roomId/red-packet', optionalAuth as any, sendRedPacket);
+router.post('/:roomId/red-packet/:packetId/claim', optionalAuth as any, claimRedPacket);
 
 // ============ LIVE STREAMING ROUTES ============
 

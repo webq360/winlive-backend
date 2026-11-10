@@ -679,8 +679,7 @@ export const deleteAdminHost = async (req: Request, res: Response) => {
     const previousAgencyCode = user.agencyCode;
     const wasApproved = user.agencyJoinStatus === 'approved';
 
-    // Revert host statuses back to normal user
-    user.isVerifiedHost = false;
+    // Revert host statuses back to normal user (leaves agency)
     user.isHost = false;
     user.hostApplicationStatus = 'none';
     user.hostStatus = undefined;
@@ -1296,6 +1295,58 @@ export const updateUserPreferences = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to update preferences');
+  }
+};
+
+/**
+ * Change user password (Admin endpoint)
+ * POST /api/users/:id/change-password
+ */
+export const changeUserPassword = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { newPassword, confirmPassword } = req.body;
+
+    // Validation
+    if (!newPassword || !confirmPassword) {
+      return responses.badRequest(res, 'New password and confirmation are required');
+    }
+
+    if (newPassword.length < 6) {
+      return responses.badRequest(res, 'Password must be at least 6 characters long');
+    }
+
+    if (newPassword !== confirmPassword) {
+      return responses.badRequest(res, 'Passwords do not match');
+    }
+
+    // Find user
+    const user = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(id) ? { _id: id } : null,
+        { userId: !isNaN(Number(id)) ? Number(id) : -1 },
+        { username: id },
+      ].filter(Boolean) as any[],
+    });
+
+    if (!user) {
+      return responses.notFound(res, 'User not found');
+    }
+
+    // Update password
+    user.password = newPassword;
+    await user.save();
+
+    return responses.ok(res, 'Password changed successfully', {
+      id: user._id.toString(),
+      userId: user.userId,
+      username: user.username,
+      email: user.email,
+      message: `Password for ${user.username} has been updated`,
+    });
+  } catch (error: any) {
+    console.error('Error changing user password:', error);
+    return responses.serverError(res, error.message || 'Failed to change password');
   }
 };
 

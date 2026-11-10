@@ -68,7 +68,7 @@ export const getAllWithdrawals = async (req: Request, res: Response): Promise<vo
 
     res.json({
       success: true,
-      total: withdrawals.length,
+      withdrawals,
       data: withdrawals,
     });
   } catch (error: any) {
@@ -83,49 +83,42 @@ export const getAllWithdrawals = async (req: Request, res: Response): Promise<vo
 
 export const getWithdrawalStats = async (_req: Request, res: Response): Promise<void> => {
   try {
-    const totalRequests = await Withdrawal.countDocuments();
-    const pendingRequests = await Withdrawal.countDocuments({ status: 'pending' });
-    const acceptedRequests = await Withdrawal.countDocuments({ status: 'accepted' });
-    const cancelledRequests = await Withdrawal.countDocuments({
-      status: { $in: ['rejected', 'cancelled'] },
-    });
+    const all = await Withdrawal.find();
 
-    const amountAgg = await Withdrawal.aggregate([
-      {
-        $group: {
-          _id: '$status',
-          totalAmount: { $sum: '$amount' },
-          totalDiamonds: { $sum: '$diamonds' },
-          count: { $sum: 1 },
-        },
-      },
-    ]);
+    const pending = all.filter((w) => w.status === 'pending');
+    const accepted = all.filter((w) => w.status === 'accepted');
+    const rejected = all.filter((w) => w.status === 'rejected' || w.status === 'cancelled');
 
-    let totalAmountWithdrawn = 0;
-    let pendingAmount = 0;
+    const totalAmount = all.reduce((sum, w) => sum + (w.amount || 0), 0);
+    const acceptedAmount = accepted.reduce((sum, w) => sum + (w.amount || 0), 0);
+    const pendingAmount = pending.reduce((sum, w) => sum + (w.amount || 0), 0);
+    const rejectedAmount = rejected.reduce((sum, w) => sum + (w.amount || 0), 0);
 
-    amountAgg.forEach((item) => {
-      if (item._id === 'accepted') totalAmountWithdrawn = item.totalAmount;
-      if (item._id === 'pending') pendingAmount = item.totalAmount;
-    });
+    const totalDiamonds = all.reduce((sum, w) => sum + (w.diamonds || 0), 0);
+    const acceptedDiamonds = accepted.reduce((sum, w) => sum + (w.diamonds || 0), 0);
+    const pendingDiamonds = pending.reduce((sum, w) => sum + (w.diamonds || 0), 0);
 
     res.json({
       success: true,
       data: {
-        totalRequests,
-        pendingRequests,
-        acceptedRequests,
-        cancelledRequests,
-        totalAmountWithdrawn,
+        totalRequests: all.length,
+        pendingRequests: pending.length,
+        acceptedRequests: accepted.length,
+        rejectedRequests: rejected.length,
+        totalAmount,
+        acceptedAmount,
         pendingAmount,
-        breakdown: amountAgg,
+        rejectedAmount,
+        totalDiamonds,
+        acceptedDiamonds,
+        pendingDiamonds,
       },
     });
   } catch (error: any) {
     console.error('Error fetching withdrawal stats:', error);
     res.status(500).json({
       success: false,
-      message: 'Failed to fetch statistics',
+      message: 'Failed to fetch withdrawal stats',
       error: error.message,
     });
   }
@@ -137,16 +130,19 @@ export const getWithdrawalById = async (req: Request, res: Response): Promise<vo
     const withdrawal = await Withdrawal.findById(id);
 
     if (!withdrawal) {
-      res.status(404).json({ success: false, message: 'Withdrawal request not found' });
+      res.status(404).json({ success: false, message: 'Withdrawal not found' });
       return;
     }
 
-    res.json({ success: true, data: withdrawal });
+    res.json({
+      success: true,
+      data: withdrawal,
+    });
   } catch (error: any) {
     console.error('Error fetching withdrawal by ID:', error);
     res.status(500).json({
       success: false,
-      message: 'Failed to fetch withdrawal details',
+      message: 'Failed to fetch withdrawal',
       error: error.message,
     });
   }
@@ -224,9 +220,24 @@ export const rejectWithdrawal = async (req: Request, res: Response): Promise<voi
         await User.findByIdAndUpdate(withdrawal.userId, {
           $inc: { beans: beansToRefund },
         });
+
+        // Create a refund WalletTransaction
+        await WalletTransaction.create({
+          userId: withdrawal.userId,
+          userNumericId: String(withdrawal.userId),
+          userName: withdrawal.userName,
+          walletType: 'bean',
+          transactionType: 'bonus',
+          amount: beansToRefund,
+          isCredit: true,
+          status: 'completed',
+          description: `Withdrawal Rejected Refund: ${withdrawal.rejectionReason}`,
+          referenceModel: 'Withdrawal',
+          referenceId: withdrawal._id,
+        });
       }
 
-      // Update status in WalletTransaction
+      // Update status in original WalletTransaction
       await WalletTransaction.findOneAndUpdate(
         { referenceId: withdrawal._id.toString() },
         { status: 'rejected' }
@@ -248,14 +259,48 @@ export const rejectWithdrawal = async (req: Request, res: Response): Promise<voi
   }
 };
 
-export const createWithdrawal = async (req: Request, res: Response): Promise<void> => {
+/**
+ * USER / ANY ROLE: Get user's own withdrawal history
+ * GET /api/withdrawals/my
+ */
+export const getMyWithdrawals = async (req: any, res: Response): Promise<void> => {
   try {
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
+
+    const withdrawals = await Withdrawal.find({ userId }).sort({ createdAt: -1 });
+
+    res.json({
+      success: true,
+      data: withdrawals,
+    });
+  } catch (error: any) {
+    console.error('Error fetching my withdrawals:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch withdrawal history',
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * ANY ROLE: Create Withdrawal Request (Host, Agency, BD, BDM, User)
+ * POST /api/withdrawals
+ */
+export const createWithdrawal = async (req: any, res: Response): Promise<void> => {
+  try {
+    const authUserId = req.user?.id || req.user?._id;
     const {
+      userId,
       userName,
       userEmail,
       userPhone,
       userAvatar,
-      userRole = 'Host',
+      userRole,
       amount,
       currency = 'USD',
       diamonds,
@@ -269,9 +314,25 @@ export const createWithdrawal = async (req: Request, res: Response): Promise<voi
       adminNote,
     } = req.body;
 
-    if (!userName || !userName.trim()) {
-      res.status(400).json({ success: false, message: 'User name is required' });
-      return;
+    const targetUserId = authUserId || userId;
+    let userDoc: any = null;
+
+    if (targetUserId) {
+      userDoc = await User.findById(targetUserId);
+    }
+
+    const finalUserName = (userDoc?.fullName || userDoc?.username || userName || 'User').trim();
+    const finalEmail = (userDoc?.email || userEmail || '').trim();
+    const finalPhone = (userDoc?.phone || userPhone || '').trim();
+    const finalAvatar = userDoc?.avatar || userAvatar || '';
+
+    // Determine user role if not explicitly passed
+    let determinedRole = userRole || 'User';
+    if (!userRole && userDoc) {
+      if (userDoc.isBDM) determinedRole = 'BDM';
+      else if (userDoc.isBD) determinedRole = 'BD';
+      else if (userDoc.isAgencyOwner) determinedRole = 'Agency';
+      else if (userDoc.isHost || userDoc.isVerifiedHost) determinedRole = 'Host';
     }
 
     if (!amount || Number(amount) <= 0) {
@@ -280,26 +341,44 @@ export const createWithdrawal = async (req: Request, res: Response): Promise<voi
     }
 
     if (!paymentMethod || !paymentMethod.trim()) {
-      res.status(400).json({ success: false, message: 'Payment method is required' });
+      res.status(400).json({ success: false, message: 'Payment method is required (e.g. bKash, Nagad, Bank, USDT)' });
       return;
     }
 
     if (!accountNumber || !accountNumber.trim()) {
-      res.status(400).json({ success: false, message: 'Account number / wallet is required' });
+      res.status(400).json({ success: false, message: 'Account number / wallet address is required' });
       return;
     }
 
+    // 1000 Beans = $1.00 USD (or equivalent)
+    const beansNeeded = Number(diamonds) || Math.round(Number(amount) * 1000);
+
+    if (userDoc) {
+      if ((userDoc.beans || 0) < beansNeeded) {
+        res.status(400).json({
+          success: false,
+          message: `Insufficient beans balance. You have ${userDoc.beans || 0} beans, but this withdrawal requires ${beansNeeded} beans.`,
+        });
+        return;
+      }
+
+      // Deduct beans immediately to prevent double spending
+      userDoc.beans = (userDoc.beans || 0) - beansNeeded;
+      await userDoc.save();
+    }
+
     const newWithdrawal = new Withdrawal({
-      userName: userName.trim(),
-      userEmail: userEmail?.trim() || '',
-      userPhone: userPhone?.trim() || '',
-      userAvatar: userAvatar?.trim() || '',
-      userRole,
+      userId: userDoc?._id || targetUserId,
+      userName: finalUserName,
+      userEmail: finalEmail,
+      userPhone: finalPhone,
+      userAvatar: finalAvatar,
+      userRole: determinedRole,
       amount: Number(amount),
       currency: currency.trim().toUpperCase(),
-      diamonds: Number(diamonds) || Math.round(Number(amount) * 100),
+      diamonds: beansNeeded,
       paymentMethod: paymentMethod.trim(),
-      accountName: (accountName || userName).trim(),
+      accountName: (accountName || finalUserName).trim(),
       accountNumber: accountNumber.trim(),
       bankName: bankName?.trim() || '',
       routingNumber: routingNumber?.trim() || '',
@@ -311,10 +390,30 @@ export const createWithdrawal = async (req: Request, res: Response): Promise<voi
 
     await newWithdrawal.save();
 
+    // Create a pending WalletTransaction for record
+    if (userDoc) {
+      await WalletTransaction.create({
+        userId: userDoc._id,
+        userNumericId: String(userDoc.userId || userDoc._id),
+        userName: finalUserName,
+        walletType: 'bean',
+        transactionType: 'withdrawal',
+        amount: beansNeeded,
+        isCredit: false,
+        balanceBefore: userDoc.beans + beansNeeded,
+        balanceAfter: userDoc.beans,
+        status: 'pending',
+        description: `Withdrawal request of $${amount} (${beansNeeded} beans) via ${paymentMethod}`,
+        referenceModel: 'Withdrawal',
+        referenceId: newWithdrawal._id,
+      });
+    }
+
     res.status(201).json({
       success: true,
-      message: 'Withdrawal request created successfully',
+      message: 'Withdrawal request submitted successfully! Admin will review and process your payment.',
       data: newWithdrawal,
+      remainingBeans: userDoc ? userDoc.beans : undefined,
     });
   } catch (error: any) {
     console.error('Error creating withdrawal:', error);

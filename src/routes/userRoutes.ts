@@ -17,6 +17,7 @@ import {
   submitUserReport,
   getUserPreferences,
   updateUserPreferences,
+  changeUserPassword,
 } from '../controllers/userController';
 
 const router = Router();
@@ -33,6 +34,7 @@ router.patch('/:id/preferences', optionalAuth, updateUserPreferences);
 router.post('/:id/follow', toggleFollowUser);
 router.post('/:id/block', optionalAuth, toggleBlockUser);
 router.post('/:id/report', optionalAuth, submitUserReport);
+router.post('/:id/change-password', changeUserPassword);
 router.post('/', createUser);
 router.put('/:id', updateUser);
 router.patch('/:id/status', updateUserStatus);

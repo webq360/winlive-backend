@@ -504,6 +504,27 @@ export const deleteRoom = async (req: any, res: Response): Promise<void> => {
       await room.save();
     }
 
+    // Real-time broadcast to all viewers and speakers currently in the room
+    try {
+      const socketSvc = (global as any).socketService;
+      if (socketSvc) {
+        socketSvc.broadcastToRoom(room.roomId, 'room-terminated-by-admin', {
+          roomId: room.roomId,
+          reason: isAdmin
+            ? 'This room was terminated by administration.'
+            : 'This room was closed by the host.',
+          closedByAdmin: isAdmin,
+          timestamp: new Date(),
+        });
+        socketSvc.broadcastToRoom(room.roomId, 'stream-ended', {
+          roomId: room.roomId,
+          timestamp: new Date(),
+        });
+      }
+    } catch (socketErr) {
+      console.warn('Error broadcasting room termination socket event:', socketErr);
+    }
+
     res.json({
       success: true,
       message: 'Room deleted successfully',
@@ -931,7 +952,7 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
       return;
     }
 
-    if (micCount && [7, 12, 15, 20, 9, 25].includes(Number(micCount))) {
+    if (micCount && [2, 7, 9, 12, 15, 20, 25].includes(Number(micCount))) {
       const newCount = Number(micCount);
       room.micCount = newCount;
       room.seats = generateSeats(newCount, room.hostInfo);
@@ -1597,7 +1618,7 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         }
       }
       if (assignedSeat === 0) {
-        for (let i = 1; i <= 6; i++) {
+        for (let i = 1; i < (room.seats?.length || 7); i++) {
           const seat = room.seats.find((s) => s.seatNumber === i);
           if (seat && seat.isEmpty && !seat.isHost) {
             assignedSeat = i;
@@ -3149,6 +3170,172 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
   } catch (error: any) {
     console.error('Error in getRoomViewers:', error);
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Send / Drop a Lucky Red Packet (Coin Treasure Box) into a room
+ */
+export const sendRedPacket = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const { totalCoins, totalPackets, senderId, senderName, senderAvatar } = req.body;
+
+    const coins = Number(totalCoins);
+    const count = Number(totalPackets);
+
+    if (isNaN(coins) || coins <= 0 || isNaN(count) || count <= 0) {
+      res.status(400).json({ success: false, message: 'Invalid coins or packet count' });
+      return;
+    }
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    // Deduct coins from sender wallet
+    const user = (await User.findById(senderId)) || (await User.findOne({ userId: senderId }));
+    if (user) {
+      if ((user.coins || 0) < coins) {
+        res.status(400).json({ success: false, message: 'Insufficient coins in wallet' });
+        return;
+      }
+      user.coins = Math.max(0, (user.coins || 0) - coins);
+      await user.save();
+    }
+
+    const packetId = `rp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const newPacket = {
+      id: packetId,
+      senderId: senderId || user?._id?.toString() || 'user',
+      senderName: senderName || user?.fullName || user?.username || 'VIP User',
+      senderAvatar: senderAvatar || user?.avatar || null,
+      totalCoins: coins,
+      remainingCoins: coins,
+      totalPackets: count,
+      remainingPackets: count,
+      claimedUsers: [],
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000), // 5 minutes
+      createdAt: new Date(),
+    };
+
+    if (!room.redPackets) room.redPackets = [];
+    room.redPackets.push(newPacket as any);
+    await room.save();
+
+    // Broadcast red packet dropped event to all viewers in room
+    try {
+      const socketSvc = (global as any).socketService;
+      if (socketSvc) {
+        socketSvc.broadcastToRoom(roomId, 'red-packet-dropped', {
+          packet: newPacket,
+          roomId,
+          timestamp: new Date(),
+        });
+      }
+    } catch (_) {}
+
+    res.json({
+      success: true,
+      message: 'Lucky Red Packet dropped successfully! 🧧🎉',
+      data: newPacket,
+    });
+  } catch (error: any) {
+    console.error('Error in sendRedPacket:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to drop Red Packet' });
+  }
+};
+
+/**
+ * Claim coins from a Lucky Red Packet
+ */
+export const claimRedPacket = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId, packetId } = req.params;
+    const { userId, userName, userAvatar } = req.body;
+
+    const room = await Room.findOne({ roomId });
+    if (!room || !room.redPackets) {
+      res.status(404).json({ success: false, message: 'Room or Red Packet not found' });
+      return;
+    }
+
+    const packet = room.redPackets.find((p: any) => p.id === packetId);
+    if (!packet) {
+      res.status(404).json({ success: false, message: 'Red Packet not found' });
+      return;
+    }
+
+    if (packet.remainingPackets <= 0 || packet.remainingCoins <= 0) {
+      res.status(400).json({ success: false, message: 'All Red Packets have been claimed!' });
+      return;
+    }
+
+    // Check if user already claimed
+    const alreadyClaimed = packet.claimedUsers.some((c: any) => String(c.userId) === String(userId));
+    if (alreadyClaimed) {
+      res.status(400).json({ success: false, message: 'You have already claimed this Red Packet!' });
+      return;
+    }
+
+    // Calculate random share
+    let coinsWon = 1;
+    if (packet.remainingPackets === 1) {
+      coinsWon = packet.remainingCoins;
+    } else {
+      const maxShare = Math.floor((packet.remainingCoins / packet.remainingPackets) * 2);
+      coinsWon = Math.max(1, Math.floor(Math.random() * maxShare) + 1);
+      coinsWon = Math.min(coinsWon, packet.remainingCoins - (packet.remainingPackets - 1));
+    }
+
+    packet.remainingCoins = Math.max(0, packet.remainingCoins - coinsWon);
+    packet.remainingPackets = Math.max(0, packet.remainingPackets - 1);
+    packet.claimedUsers.push({
+      userId: String(userId),
+      userName: userName || 'Lucky User',
+      avatar: userAvatar || null,
+      coins: coinsWon,
+      claimedAt: new Date(),
+    });
+
+    await room.save();
+
+    // Credit coins to claimant user wallet
+    const user = (await User.findById(userId)) || (await User.findOne({ userId }));
+    if (user) {
+      user.coins = (user.coins || 0) + coinsWon;
+      await user.save();
+    }
+
+    // Broadcast claim event
+    try {
+      const socketSvc = (global as any).socketService;
+      if (socketSvc) {
+        socketSvc.broadcastToRoom(roomId, 'red-packet-claimed', {
+          packetId,
+          userId,
+          userName,
+          coinsWon,
+          remainingPackets: packet.remainingPackets,
+          timestamp: new Date(),
+        });
+      }
+    } catch (_) {}
+
+    res.json({
+      success: true,
+      message: `Congratulations! You received ${coinsWon} coins! 🪙🎉`,
+      data: {
+        coinsWon,
+        remainingPackets: packet.remainingPackets,
+        remainingCoins: packet.remainingCoins,
+      },
+    });
+  } catch (error: any) {
+    console.error('Error in claimRedPacket:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to claim Red Packet' });
   }
 };
 

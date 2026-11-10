@@ -34,6 +34,9 @@ import storeRoutes from './routes/storeRoutes';
 import eventRoutes from './routes/eventRoutes';
 import walletRoutes from './routes/walletRoutes';
 import hashtagRoutes from './routes/hashtagRoutes';
+import countryRoutes from './routes/countryRoutes';
+import dailyTaskRoutes from './routes/dailyTaskRoutes';
+import rankingRoutes from './routes/rankingRoutes';
 import { getMomentWebPreview } from './controllers/momentController';
 
 // Load environment variables
@@ -121,11 +124,11 @@ app.use(
       'http://localhost:8080',
       
       // Local network access
-      'http://192.168.0.103:5000',
-      'http://192.168.0.103:3000',
+      'http://192.168.0.100:5000',
+      'http://192.168.0.100:3000',
       'http://192.168.0.104:5000',
-      'http://192.168.0.103:3000',
-      'http://192.168.0.103:5000',
+      'http://192.168.0.100:3000',
+      'http://192.168.0.100:5000',
       'http://10.0.2.2:5000',
       'http://10.0.2.2:3000',
       
@@ -143,7 +146,7 @@ app.use(
 );
 
 // Health check route
-app.get('/health', (_req: any, res: any) => {
+app.get(['/health', '/api/health'], (_req: any, res: any) => {
   res.json({
     success: true,
     message: 'Server is running',
@@ -193,6 +196,11 @@ app.use('/api/content/events', eventRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/content/hashtags', hashtagRoutes);
 app.use('/api/hashtags', hashtagRoutes);
+app.use('/api/countries', countryRoutes);
+app.use('/api/app-management/countries', countryRoutes);
+app.use('/api/daily-tasks', dailyTaskRoutes);
+app.use('/api/app-management/daily-tasks', dailyTaskRoutes);
+app.use('/api/rankings', rankingRoutes);
 
 // Serve uploaded images statically
 app.use('/uploads/images', express.static(path.join(__dirname, '../uploads/images'), {

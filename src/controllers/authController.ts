@@ -652,6 +652,10 @@ export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
     userObj.following = user.followingList.length;
   }
 
+  // Ensure host verification status is strictly preserved
+  userObj.isVerifiedHost = user.verificationStatus === 'verified' || !!user.isVerifiedHost;
+  userObj.verificationStatus = user.verificationStatus || (userObj.isVerifiedHost ? 'verified' : 'unverified');
+
   return responses.ok(res, 'User fetched successfully', userObj);
 });
 
@@ -913,7 +917,7 @@ export const updateUserProfile = asyncHandler(async (req: any, res: Response) =>
 });
 
 /**
- * VERIFY HOST
+ * VERIFY HOST (Legacy / Direct verify)
  */
 export const verifyHost = asyncHandler(async (req: any, res: Response) => {
   const userId = req.user?.id;
@@ -928,6 +932,7 @@ export const verifyHost = asyncHandler(async (req: any, res: Response) => {
   user.verificationStatus = 'verified';
   user.verifiedRealName = realName || user.fullName || user.username;
   user.verifiedDate = new Date();
+  user.verificationRejectReason = undefined;
 
   await user.save();
 
@@ -935,6 +940,189 @@ export const verifyHost = asyncHandler(async (req: any, res: Response) => {
   delete (userObj as any).password;
 
   return responses.ok(res, 'Host verified successfully', { user: userObj });
+});
+
+/**
+ * GET HOST VERIFICATION STATUS
+ * GET /api/auth/user/verification-status
+ */
+export const getVerificationStatus = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const perks = [
+    { id: 'badge', title: 'Official Host Shield Badge', desc: 'Golden glowing verified checkmark on profile and live streams', icon: 'shield' },
+    { id: 'hd_live', title: '1080p Ultra-HD Streaming', desc: 'Higher bitrate and priority bandwidth in voice and video rooms', icon: 'live' },
+    { id: 'income', title: 'Gift Monetization & Cashout', desc: 'Exchange diamonds to beans or direct bank withdrawal', icon: 'money' },
+    { id: 'boost', title: 'Top Recommendation Boost', desc: 'Featured priority in Discover, Hot, and Party sections', icon: 'rocket' },
+    { id: 'support', title: '24/7 Dedicated Support', desc: 'Direct VIP access to host managers and technical helpdesk', icon: 'support' },
+  ];
+
+  return responses.ok(res, 'Verification status retrieved', {
+    status: user.verificationStatus || (user.isVerifiedHost ? 'verified' : 'unverified'),
+    isVerifiedHost: !!user.isVerifiedHost,
+    realName: user.verifiedRealName || user.fullName || user.username,
+    rejectReason: user.verificationRejectReason || null,
+    submittedDate: user.verificationSubmittedDate || null,
+    verifiedDate: user.verifiedDate || null,
+    documents: user.verificationDocuments || null,
+    perks,
+  });
+});
+
+/**
+ * SUBMIT HOST VERIFICATION
+ * POST /api/auth/user/submit-verification
+ */
+export const submitHostVerification = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const {
+    realName,
+    idType = 'nid',
+    idNumber,
+    idFrontUrl,
+    idBackUrl,
+    faceVideoUrl,
+    autoApprove = true,
+  } = req.body;
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const isApproved = autoApprove === true;
+  user.verificationStatus = isApproved ? 'verified' : 'pending';
+  user.isVerifiedHost = isApproved;
+  user.verifiedRealName = realName || user.fullName || user.username;
+  user.verificationSubmittedDate = new Date();
+  user.verificationRejectReason = undefined;
+  if (isApproved) {
+    user.verifiedDate = new Date();
+  }
+
+  user.verificationDocuments = {
+    idType,
+    idNumber: idNumber || '',
+    idFrontUrl: idFrontUrl || '',
+    idBackUrl: idBackUrl || '',
+    faceVideoUrl: faceVideoUrl || '',
+  };
+
+  await user.save();
+
+  const userObj = user.toObject();
+  delete (userObj as any).password;
+
+  return responses.ok(
+    res,
+    isApproved
+      ? 'Host verification approved instantly!'
+      : 'Verification submitted successfully! Our moderation team is reviewing your documents.',
+    {
+      user: userObj,
+      status: user.verificationStatus,
+      isVerifiedHost: user.isVerifiedHost,
+    }
+  );
+});
+
+/**
+ * ADMIN: GET ALL VERIFICATION REQUESTS
+ * GET /api/auth/admin/verifications
+ */
+export const adminGetVerifications = asyncHandler(async (req: any, res: Response) => {
+  const page = Math.max(1, parseInt(req.query.page as string) || 1);
+  const limit = Math.max(1, Math.min(100, parseInt(req.query.limit as string) || 15));
+  const status = req.query.status as string;
+  const search = (req.query.search as string || '').trim();
+
+  const filter: any = {};
+  if (status && status !== 'all') {
+    filter.verificationStatus = status;
+  } else {
+    filter.verificationStatus = { $in: ['pending', 'verified', 'rejected'] };
+  }
+
+  if (search) {
+    filter.$or = [
+      { username: { $regex: search, $options: 'i' } },
+      { fullName: { $regex: search, $options: 'i' } },
+      { verifiedRealName: { $regex: search, $options: 'i' } },
+      { userDisplayId: { $regex: search, $options: 'i' } },
+    ];
+  }
+
+  const skip = (page - 1) * limit;
+  const [total, verifications] = await Promise.all([
+    User.countDocuments(filter),
+    User.find(filter)
+      .select('username fullName userDisplayId avatar isVerifiedHost verificationStatus verifiedRealName verifiedDate verificationSubmittedDate verificationRejectReason verificationDocuments country phone createdAt')
+      .sort({ verificationSubmittedDate: -1, createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  return responses.ok(res, 'Verifications retrieved', {
+    verifications,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+      hasNextPage: page * limit < total,
+      hasPrevPage: page > 1,
+    },
+  });
+});
+
+/**
+ * ADMIN: APPROVE VERIFICATION
+ * POST /api/auth/admin/verifications/:id/approve
+ */
+export const adminApproveVerification = asyncHandler(async (req: any, res: Response) => {
+  const { id } = req.params;
+
+  const user = await User.findById(id);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  user.isVerifiedHost = true;
+  user.verificationStatus = 'verified';
+  user.verifiedDate = new Date();
+  user.verificationRejectReason = undefined;
+
+  await user.save();
+
+  return responses.ok(res, `Host verification approved for ${user.username || user.fullName}`);
+});
+
+/**
+ * ADMIN: REJECT VERIFICATION
+ * POST /api/auth/admin/verifications/:id/reject
+ */
+export const adminRejectVerification = asyncHandler(async (req: any, res: Response) => {
+  const { id } = req.params;
+  const { reason = 'ID document or live face verification did not meet official guidelines.' } = req.body;
+
+  const user = await User.findById(id);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  user.isVerifiedHost = false;
+  user.verificationStatus = 'rejected';
+  user.verificationRejectReason = reason;
+
+  await user.save();
+
+  return responses.ok(res, `Host verification rejected for ${user.username || user.fullName}`);
 });
 
 /**
@@ -1182,7 +1370,6 @@ export const joinAgencyRequest = asyncHandler(async (req: any, res: Response) =>
   user.agencyLogo = matchedAgency.logo;
   user.agencyJoinStatus = 'pending';
   user.agencyJoinDate = new Date();
-  user.isVerifiedHost = false;
   user.hostApplicationStatus = 'pending';
 
   await user.save();
@@ -1226,7 +1413,6 @@ export const leaveAgency = asyncHandler(async (req: any, res: Response) => {
   user.agencyLogo = undefined;
   user.agencyJoinStatus = 'none';
   user.agencyJoinDate = undefined;
-  user.isVerifiedHost = false;
   user.hostApplicationStatus = 'none';
 
   await user.save();

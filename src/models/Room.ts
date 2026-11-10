@@ -117,6 +117,25 @@ export interface IRoom extends Document {
     reason?: string;
     addedAt: Date;
   }>;
+  redPackets?: Array<{
+    id: string;
+    senderId: string;
+    senderName: string;
+    senderAvatar?: string;
+    totalCoins: number;
+    remainingCoins: number;
+    totalPackets: number;
+    remainingPackets: number;
+    claimedUsers: Array<{
+      userId: string;
+      userName: string;
+      avatar?: string;
+      coins: number;
+      claimedAt: Date;
+    }>;
+    expiresAt: Date;
+    createdAt: Date;
+  }>;
   status: 'active' | 'ended';
   background?: string;
   country?: string;
@@ -229,7 +248,7 @@ const RoomSchema = new Schema<IRoom>(
     },
     micCount: {
       type: Number,
-      enum: [7, 9, 12, 15, 20, 25],
+      enum: [2, 7, 9, 12, 15, 20, 25],
       default: 7,
     },
     isLocked: {
@@ -357,6 +376,32 @@ const RoomSchema = new Schema<IRoom>(
     endedAt: {
       type: Date,
       default: null,
+    },
+    redPackets: {
+      type: [
+        {
+          id: { type: String, required: true },
+          senderId: { type: String, required: true },
+          senderName: { type: String, required: true },
+          senderAvatar: { type: String },
+          totalCoins: { type: Number, required: true },
+          remainingCoins: { type: Number, required: true },
+          totalPackets: { type: Number, required: true },
+          remainingPackets: { type: Number, required: true },
+          claimedUsers: [
+            {
+              userId: { type: String, required: true },
+              userName: { type: String, required: true },
+              avatar: { type: String },
+              coins: { type: Number, required: true },
+              claimedAt: { type: Date, default: Date.now },
+            },
+          ],
+          expiresAt: { type: Date },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
     },
   },
   {

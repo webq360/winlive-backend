@@ -16,6 +16,11 @@ import {
   resetAdminPassword,
   updateUserProfile,
   verifyHost,
+  getVerificationStatus,
+  submitHostVerification,
+  adminGetVerifications,
+  adminApproveVerification,
+  adminRejectVerification,
   getReferralStats,
   claimReferralReward,
   bindReferralCode,
@@ -93,9 +98,28 @@ router.put('/user/profile', authMiddleware as any, userOnly as any, updateUserPr
 
 /**
  * POST /api/auth/user/verify-host
- * Verify host identity
+ * Verify host identity (Legacy)
  */
 router.post('/user/verify-host', authMiddleware as any, userOnly as any, verifyHost);
+
+/**
+ * GET /api/auth/user/verification-status
+ * Get current verification status, docs, & perks
+ */
+router.get('/user/verification-status', authMiddleware as any, userOnly as any, getVerificationStatus);
+
+/**
+ * POST /api/auth/user/submit-verification
+ * Submit host verification with ID docs & face proof
+ */
+router.post('/user/submit-verification', authMiddleware as any, userOnly as any, submitHostVerification);
+
+/**
+ * ADMIN VERIFICATION ROUTES
+ */
+router.get('/admin/verifications', authMiddleware as any, adminOnly as any, adminGetVerifications);
+router.post('/admin/verifications/:id/approve', authMiddleware as any, adminOnly as any, adminApproveVerification);
+router.post('/admin/verifications/:id/reject', authMiddleware as any, adminOnly as any, adminRejectVerification);
 
 /**
  * GET /api/auth/user/referral-stats

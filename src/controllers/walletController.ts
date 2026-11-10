@@ -504,6 +504,7 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
     let userRole = 'User';
     if (user.isBDM) userRole = 'BDM';
     else if (user.isBD) userRole = 'BD';
+    else if (user.isAgencyOwner) userRole = 'Agency';
     else if (user.isHost || user.isVerifiedHost) userRole = 'Host';
 
     // Create withdrawal document (appears in Admin Dashboard http://localhost:3000/finance/withdrawals)

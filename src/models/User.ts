@@ -37,9 +37,18 @@ interface IUserDocument extends Document {
   isVerifiedHost?: boolean;
   isHost?: boolean;
   hostStatus?: string;
-  verificationStatus?: 'unverified' | 'pending' | 'verified';
+  verificationStatus?: 'unverified' | 'pending' | 'verified' | 'rejected';
   verifiedRealName?: string;
   verifiedDate?: Date;
+  verificationRejectReason?: string;
+  verificationSubmittedDate?: Date;
+  verificationDocuments?: {
+    idType?: string;
+    idNumber?: string;
+    idFrontUrl?: string;
+    idBackUrl?: string;
+    faceVideoUrl?: string;
+  };
   hostApplicationStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   hostApplicationData?: any;
   agencyCode?: string;
@@ -47,12 +56,14 @@ interface IUserDocument extends Document {
   agencyLogo?: string;
   agencyJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   agencyJoinDate?: Date;
+  isAgencyOwner?: boolean;
   isCoinSeller?: boolean;
   coinSellerStatus?: 'none' | 'pending' | 'under_review' | 'approved' | 'rejected';
   isBD?: boolean;
   bdStatus?: 'none' | 'pending' | 'under_review' | 'approved' | 'rejected';
   isBDM?: boolean;
   bdmStatus?: 'none' | 'pending' | 'under_review' | 'approved' | 'rejected';
+  isExcludedFromRanking?: boolean;
   hostMetrics?: any;
   hasActiveRoom?: boolean;
   activeRoomId?: string | null;
@@ -254,7 +265,7 @@ const userSchema = new Schema<IUserDocument>(
     },
     verificationStatus: {
       type: String,
-      enum: ['unverified', 'pending', 'verified'],
+      enum: ['unverified', 'pending', 'verified', 'rejected'],
       default: 'unverified',
     },
     verifiedRealName: {
@@ -264,6 +275,21 @@ const userSchema = new Schema<IUserDocument>(
     verifiedDate: {
       type: Date,
       default: null,
+    },
+    verificationRejectReason: {
+      type: String,
+      default: null,
+    },
+    verificationSubmittedDate: {
+      type: Date,
+      default: null,
+    },
+    verificationDocuments: {
+      idType: { type: String, default: 'nid' },
+      idNumber: { type: String, default: null },
+      idFrontUrl: { type: String, default: null },
+      idBackUrl: { type: String, default: null },
+      faceVideoUrl: { type: String, default: null },
     },
     hostApplicationStatus: {
       type: String,
@@ -297,6 +323,10 @@ const userSchema = new Schema<IUserDocument>(
       type: Date,
       default: null,
     },
+    isAgencyOwner: {
+      type: Boolean,
+      default: false,
+    },
     isCoinSeller: {
       type: Boolean,
       default: false,
@@ -323,6 +353,11 @@ const userSchema = new Schema<IUserDocument>(
       type: String,
       enum: ['none', 'pending', 'under_review', 'approved', 'rejected'],
       default: 'none',
+    },
+    isExcludedFromRanking: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     hostMetrics: {
       type: Schema.Types.Mixed,

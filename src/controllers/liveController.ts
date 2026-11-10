@@ -244,10 +244,16 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
 /**
  * Get Live Streams List
  */
-export const getLiveStreams = async (_req: any, res: Response): Promise<void> => {
+export const getLiveStreams = async (req: any, res: Response): Promise<void> => {
   try {
-    const streams = await Room.find({ isLive: true })
-      .select('roomId title description hostInfo viewerCount startedAt settings category host')
+    const filter: any = { isLive: true };
+    const { country } = req.query;
+    if (country && country !== 'All') {
+      filter.country = new RegExp(`^${country}$`, 'i');
+    }
+
+    const streams = await Room.find(filter)
+      .select('roomId title description hostInfo viewerCount startedAt settings category host country')
       .sort({ startedAt: -1 })
       .limit(30);
 

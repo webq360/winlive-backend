@@ -2,6 +2,7 @@ import { Server as HTTPServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { Room } from '../models/Room';
+import { CommissionService } from './commissionService';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
 
@@ -351,6 +352,27 @@ export class SocketService {
         this.io.to(roomId).emit('gift-received', giftPayload);
         this.io.to(roomId).emit('gift-sent', giftPayload);
         console.log(`🎁 [Room ${roomId}] Gift ${giftPayload.giftName} sent by ${giftPayload.senderName}`);
+
+        // Automatically distribute real-time commissions across Host -> Agency -> BD -> BDM
+        const totalCoins = (Number(giftPayload.coins) || 10) * (Number(giftPayload.count) || 1);
+        const targetHostId = data?.receiverId || data?.hostId;
+        if (targetHostId) {
+          CommissionService.distributeGiftCommission(
+            targetHostId,
+            totalCoins,
+            `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
+          );
+        } else {
+          Room.findOne({ roomId }).select('host').then((r) => {
+            if (r?.host) {
+              CommissionService.distributeGiftCommission(
+                r.host,
+                totalCoins,
+                `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
+              );
+            }
+          }).catch((err) => console.error('Failed to resolve room host for commission:', err));
+        }
       });
 
       // Broadcaster End Stream Event
@@ -399,6 +421,46 @@ export class SocketService {
           userName: data?.userName || userName,
           type: data?.type || 'heart',
           timestamp: new Date(),
+        });
+      });
+
+      // Room sound effect (Applause, Cheer, Laugh, Drumroll, Buzzer, Countdown)
+      socket.on('send-sound-effect', (data: any) => {
+        const roomId = data?.roomId;
+        if (!roomId) return;
+        this.io.to(roomId).emit('room-sound-effect', {
+          roomId,
+          soundKey: data?.soundKey || 'applause',
+          label: data?.label || 'Applause',
+          icon: data?.icon || '👏',
+          senderName: data?.senderName || userName || 'Host',
+          timestamp: new Date(),
+        });
+      });
+
+      // PK Voice Battle events (start, end)
+      socket.on('start-pk-battle', (data: any) => {
+        const roomId = data?.roomId;
+        if (!roomId) return;
+        this.io.to(roomId).emit('pk-battle-started', {
+          roomId,
+          durationSeconds: Number(data?.durationSeconds) || 300,
+          startTime: new Date(),
+          redUserId: data?.redUserId,
+          blueUserId: data?.blueUserId,
+        });
+      });
+
+      socket.on('end-pk-battle', (data: any) => {
+        const roomId = data?.roomId;
+        if (!roomId) return;
+        this.io.to(roomId).emit('pk-battle-ended', {
+          roomId,
+          winnerTeam: data?.winnerTeam || 'draw', // 'red', 'blue', 'draw'
+          redScore: Number(data?.redScore) || 0,
+          blueScore: Number(data?.blueScore) || 0,
+          mvpName: data?.mvpName,
+          mvpAvatar: data?.mvpAvatar,
         });
       });
 

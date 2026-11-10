@@ -672,7 +672,6 @@ export const rejectHostJoinRequest = asyncHandler(async (req: any, res: Response
   }
 
   user.agencyJoinStatus = 'rejected';
-  user.isVerifiedHost = false;
   user.hostApplicationStatus = 'rejected';
   await user.save();
 

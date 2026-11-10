@@ -9,10 +9,10 @@ import {
   grantVipMember,
   updateVipMember,
   deleteVipMember,
-  getRankings,
   purchaseVip,
   getMyVipStatus,
 } from '../controllers/vipController';
+import { getRankings } from '../controllers/rankingController';
 import { optionalAuth } from '../middleware/auth';
 
 const router = Router();
