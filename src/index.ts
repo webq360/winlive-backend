@@ -37,6 +37,8 @@ import hashtagRoutes from './routes/hashtagRoutes';
 import countryRoutes from './routes/countryRoutes';
 import dailyTaskRoutes from './routes/dailyTaskRoutes';
 import rankingRoutes from './routes/rankingRoutes';
+import employeeRoutes from './routes/employeeRoutes';
+import userDashboardRoutes from './routes/userDashboardRoutes';
 import { getMomentWebPreview } from './controllers/momentController';
 
 // Load environment variables
@@ -124,11 +126,11 @@ app.use(
       'http://localhost:8080',
       
       // Local network access
-      'http://192.168.0.100:5000',
-      'http://192.168.0.100:3000',
+      'http://192.168.0.109:5000',
+      'http://192.168.0.109:3000',
       'http://192.168.0.104:5000',
-      'http://192.168.0.100:3000',
-      'http://192.168.0.100:5000',
+      'http://192.168.0.109:3000',
+      'http://192.168.0.109:5000',
       'http://10.0.2.2:5000',
       'http://10.0.2.2:3000',
       
@@ -201,6 +203,10 @@ app.use('/api/app-management/countries', countryRoutes);
 app.use('/api/daily-tasks', dailyTaskRoutes);
 app.use('/api/app-management/daily-tasks', dailyTaskRoutes);
 app.use('/api/rankings', rankingRoutes);
+app.use('/api/employees', employeeRoutes);
+app.use('/employees', employeeRoutes); // Fallback alias
+app.use('/api/user/dashboard', userDashboardRoutes);
+app.use('/user/dashboard', userDashboardRoutes); // Fallback alias
 
 // Serve uploaded images statically
 app.use('/uploads/images', express.static(path.join(__dirname, '../uploads/images'), {

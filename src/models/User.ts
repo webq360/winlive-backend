@@ -48,6 +48,10 @@ interface IUserDocument extends Document {
     idFrontUrl?: string;
     idBackUrl?: string;
     faceVideoUrl?: string;
+    livenessScore?: number;
+    livenessPassedSteps?: string[];
+    verificationMethod?: string;
+    verifiedAt?: Date;
   };
   hostApplicationStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   hostApplicationData?: any;
@@ -285,11 +289,15 @@ const userSchema = new Schema<IUserDocument>(
       default: null,
     },
     verificationDocuments: {
-      idType: { type: String, default: 'nid' },
+      idType: { type: String, default: 'face_verification' },
       idNumber: { type: String, default: null },
       idFrontUrl: { type: String, default: null },
       idBackUrl: { type: String, default: null },
       faceVideoUrl: { type: String, default: null },
+      livenessScore: { type: Number, default: 0 },
+      livenessPassedSteps: [{ type: String }],
+      verificationMethod: { type: String, default: 'active_liveness' },
+      verifiedAt: { type: Date, default: null },
     },
     hostApplicationStatus: {
       type: String,
