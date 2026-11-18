@@ -29,6 +29,9 @@ export interface IRoomMessage {
   avatar?: string | null;
   badge?: string | null;
   badgeType?: string | null;
+  isVerified?: boolean;
+  userType?: string | null;
+  userRole?: string | null;
   time: string;
   text: string;
   type?: string;
@@ -117,6 +120,12 @@ export interface IRoom extends Document {
     reason?: string;
     addedAt: Date;
   }>;
+  roomAdmins?: Array<{
+    userId: string;
+    name: string;
+    avatar?: string;
+    addedAt: Date;
+  }>;
   redPackets?: Array<{
     id: string;
     senderId: string;
@@ -182,6 +191,9 @@ const RoomMessageSchema = new Schema<IRoomMessage>(
     avatar: { type: String },
     badge: { type: String, default: null },
     badgeType: { type: String, default: 'star' },
+    isVerified: { type: Boolean, default: false },
+    userType: { type: String, default: null },
+    userRole: { type: String, default: null },
     time: { type: String, required: true },
     text: { type: String, required: true },
     type: { type: String, default: 'public' },
@@ -336,6 +348,14 @@ const RoomSchema = new Schema<IRoom>(
         addedAt: { type: Date, default: Date.now },
       },
     ],
+    roomAdmins: [
+      {
+        userId: { type: String, required: true },
+        name: { type: String, default: 'Admin' },
+        avatar: { type: String, default: null },
+        addedAt: { type: Date, default: Date.now },
+      },
+    ],
     status: {
       type: String,
       enum: ['active', 'ended'],
@@ -355,7 +375,7 @@ const RoomSchema = new Schema<IRoom>(
     },
     image: {
       type: String,
-      default: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80',
+      default: '',
     },
     isFeatured: {
       type: Boolean,

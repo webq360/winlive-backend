@@ -32,6 +32,10 @@ import {
   getRoomViewers,
   sendRedPacket,
   claimRedPacket,
+  addRoomAdmin,
+  removeRoomAdmin,
+  kickUserFromRoom,
+  reportUserInRoom,
 } from '../controllers/roomController';
 import {
   startLive,
@@ -96,7 +100,11 @@ router.delete('/:roomId/music/:musicId', optionalAuth as any, deleteRoomMusic);
 // Room Cover Image Upload
 router.post('/:roomId/upload-cover-image', optionalAuth as any, uploadImage.single('image'), uploadRoomCoverImage);
 
-// Room Admin Routes
+// Room Admin & User Control Routes
+router.post('/:roomId/admins/add', optionalAuth as any, addRoomAdmin);
+router.post('/:roomId/admins/remove', optionalAuth as any, removeRoomAdmin);
+router.post('/:roomId/kick', optionalAuth as any, kickUserFromRoom);
+router.post('/:roomId/report', optionalAuth as any, reportUserInRoom);
 router.post('/:roomId/admins', createRoomAdmin);
 router.put('/:roomId/admins/:adminId', updateRoomAdmin);
 
