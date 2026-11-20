@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
 import {
   getUsers,
   getAdminHosts,
@@ -25,7 +25,7 @@ const router = Router();
 // User & Host management endpoints
 router.get('/', getUsers);
 router.get('/hosts', getAdminHosts);
-router.delete('/hosts/:id', deleteAdminHost);
+router.delete('/hosts/:id', authMiddleware as any, adminOnly as any, deleteAdminHost);
 router.get('/:id', getUserById);
 router.get('/:id/contributors', getUserContributors);
 router.get('/:id/block-status', optionalAuth, checkBlockStatus);
@@ -34,11 +34,11 @@ router.patch('/:id/preferences', optionalAuth, updateUserPreferences);
 router.post('/:id/follow', toggleFollowUser);
 router.post('/:id/block', optionalAuth, toggleBlockUser);
 router.post('/:id/report', optionalAuth, submitUserReport);
-router.post('/:id/change-password', changeUserPassword);
-router.post('/', createUser);
-router.put('/:id', updateUser);
-router.patch('/:id/status', updateUserStatus);
-router.patch('/:id/coins', updateUserCoins);
-router.delete('/:id', deleteUser);
+router.post('/:id/change-password', authMiddleware as any, adminOnly as any, changeUserPassword);
+router.post('/', authMiddleware as any, adminOnly as any, createUser);
+router.put('/:id', authMiddleware as any, adminOnly as any, updateUser);
+router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateUserStatus);
+router.patch('/:id/coins', authMiddleware as any, adminOnly as any, updateUserCoins);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteUser);
 
 export default router;

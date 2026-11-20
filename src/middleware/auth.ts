@@ -28,7 +28,7 @@ export const authMiddleware = (
 };
 
 /**
- * Admin Only Middleware
+ * Admin Only Middleware (Permits admin and superadmin)
  */
 export const adminOnly = (
   req: Request | AuthenticatedRequest,
@@ -36,7 +36,8 @@ export const adminOnly = (
   next: NextFunction
 ) => {
   try {
-    if (!(req as any).user || (req as any).user.role !== 'admin') {
+    const role = (req as any).user?.role;
+    if (!role || (role !== 'admin' && role !== 'superadmin')) {
       responses.forbidden(res, 'Admin access required');
       return;
     }

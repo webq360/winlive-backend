@@ -1479,9 +1479,9 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
 
     const totalCoinsToDeduct = singleRecipientCoins * recipients.length;
 
-    // 3. Sender user check & coin deduction
+    // 3. Sender user check & coin deduction (Strictly prioritize authenticated token identity to prevent spoofing)
     let senderUser = null;
-    const senderUserId = senderId || req.user?.id;
+    const senderUserId = req.user?.id || req.user?._id || senderId;
     if (senderUserId) {
       if (mongoose.Types.ObjectId.isValid(senderUserId)) {
         senderUser = await User.findById(senderUserId);
@@ -3274,6 +3274,28 @@ export const removeRoomAdmin = async (req: any, res: Response): Promise<void> =>
     });
   } catch (error: any) {
     console.error('Error in removeRoomAdmin:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Get room admins
+ * GET /api/rooms/:roomId/admins
+ */
+export const getRoomAdmins = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const room = await Room.findOne({ roomId }).select('roomAdmins owner host');
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+    res.json({
+      success: true,
+      data: room.roomAdmins || [],
+    });
+  } catch (error: any) {
+    console.error('Error in getRoomAdmins:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 };

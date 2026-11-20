@@ -167,21 +167,29 @@ export const changeAdminPassword = async (req: Request, res: Response): Promise<
     const { currentPassword, newPassword } = req.body;
     const user = (req as any).user;
 
+    if (!user || (!user.id && !user._id && !user.email)) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
+
+    if (!currentPassword) {
+      res.status(400).json({ success: false, message: 'Current password is required' });
+      return;
+    }
+
     if (!newPassword || newPassword.length < 6) {
       res.status(400).json({ success: false, message: 'New password must be at least 6 characters' });
       return;
     }
 
-    // Find admin with password select
+    // Find authenticated admin strictly by verified token identity
+    const adminId = user.id || user._id;
     let admin = null;
-    if (user?.id) {
-      admin = await Admin.findById(user.id).select('+password');
+    if (adminId) {
+      admin = await Admin.findById(adminId).select('+password');
     }
-    if (!admin && user?.email) {
-      admin = await Admin.findOne({ email: user.email }).select('+password');
-    }
-    if (!admin) {
-      admin = await Admin.findOne({ role: 'superadmin' }).select('+password');
+    if (!admin && user.email) {
+      admin = await Admin.findOne({ email: user.email.toLowerCase().trim() }).select('+password');
     }
 
     if (!admin) {
@@ -189,13 +197,11 @@ export const changeAdminPassword = async (req: Request, res: Response): Promise<
       return;
     }
 
-    // Verify current password if provided
-    if (currentPassword) {
-      const isMatch = await admin.comparePassword(currentPassword);
-      if (!isMatch) {
-        res.status(400).json({ success: false, message: 'Current password is incorrect' });
-        return;
-      }
+    // Mandatory current password verification
+    const isMatch = await admin.comparePassword(currentPassword);
+    if (!isMatch) {
+      res.status(400).json({ success: false, message: 'Current password is incorrect' });
+      return;
     }
 
     admin.password = newPassword;
@@ -208,6 +214,10 @@ export const changeAdminPassword = async (req: Request, res: Response): Promise<
       timestamp: new Date(),
       ip: req.ip || '127.0.0.1',
     });
+
+    if (admin.activityLogs.length > 50) {
+      admin.activityLogs = admin.activityLogs.slice(0, 50);
+    }
 
     await admin.save();
 

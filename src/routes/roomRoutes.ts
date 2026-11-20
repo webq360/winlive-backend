@@ -34,6 +34,7 @@ import {
   claimRedPacket,
   addRoomAdmin,
   removeRoomAdmin,
+  getRoomAdmins,
   kickUserFromRoom,
   reportUserInRoom,
 } from '../controllers/roomController';
@@ -89,6 +90,7 @@ router.get('/:roomId/whitelist', optionalAuth as any, getWhitelist);
 router.post('/:roomId/whitelist/add', optionalAuth as any, addToWhitelist);
 router.post('/:roomId/whitelist/remove', optionalAuth as any, removeFromWhitelist);
 router.get('/:roomId/blacklist', optionalAuth as any, getBlacklist);
+router.get('/:roomId/banned', optionalAuth as any, getBlacklist); // Flutter RoomService alias
 router.post('/:roomId/blacklist/add', optionalAuth as any, addToBlacklist);
 router.post('/:roomId/blacklist/remove', optionalAuth as any, removeFromBlacklist);
 
@@ -101,6 +103,7 @@ router.delete('/:roomId/music/:musicId', optionalAuth as any, deleteRoomMusic);
 router.post('/:roomId/upload-cover-image', optionalAuth as any, uploadImage.single('image'), uploadRoomCoverImage);
 
 // Room Admin & User Control Routes
+router.get('/:roomId/admins', optionalAuth as any, getRoomAdmins); // Flutter RoomService alias
 router.post('/:roomId/admins/add', optionalAuth as any, addRoomAdmin);
 router.post('/:roomId/admins/remove', optionalAuth as any, removeRoomAdmin);
 router.post('/:roomId/kick', optionalAuth as any, kickUserFromRoom);
@@ -126,7 +129,8 @@ router.post('/live/stop', optionalAuth as any, stopLive);
 // Get specific live stream details
 router.get('/live/:roomId/details', getLiveStreamDetails);
 
-// Update live stream title/description
+// Update live stream title/description (supports optional trailing userId from mobile clients)
+router.put('/live/:roomId/update/:userId?', optionalAuth as any, updateLiveStream);
 router.put('/live/:roomId/update', optionalAuth as any, updateLiveStream);
 
 // Join live stream

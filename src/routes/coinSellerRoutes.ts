@@ -24,7 +24,7 @@ import {
   getSellingHistory,
   getBuyingHistory,
 } from '../controllers/coinSellerController';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, adminOnly } from '../middleware/auth';
 
 const router = Router();
 
@@ -40,22 +40,22 @@ router.get('/my-application', authMiddleware, getMyCoinSellerApplication);
 router.get('/dashboard', authMiddleware, getCoinSellerDashboard);
 
 // ========== ADMIN ROUTES (Coin Seller Management) ==========
-router.get('/', getCoinSellers);
-router.get('/list', getCoinSellers);
-router.get('/eligible-agency-owners', getEligibleAgencyOwnersForCoinSeller);
-router.get('/:id', getCoinSellerById);
-router.post('/', createCoinSeller);
-router.post('/create', createCoinSeller);
-router.post('/:id/transfer-stock', transferStock);
-router.put('/:id', updateCoinSeller);
-router.patch('/:id/status', updateCoinSellerStatus);
-router.delete('/:id', deleteCoinSeller);
+router.get('/', authMiddleware as any, adminOnly as any, getCoinSellers);
+router.get('/list', authMiddleware as any, adminOnly as any, getCoinSellers);
+router.get('/eligible-agency-owners', authMiddleware as any, adminOnly as any, getEligibleAgencyOwnersForCoinSeller);
+router.get('/:id', authMiddleware as any, adminOnly as any, getCoinSellerById);
+router.post('/', authMiddleware as any, adminOnly as any, createCoinSeller);
+router.post('/create', authMiddleware as any, adminOnly as any, createCoinSeller);
+router.post('/:id/transfer-stock', authMiddleware as any, adminOnly as any, transferStock);
+router.put('/:id', authMiddleware as any, adminOnly as any, updateCoinSeller);
+router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateCoinSellerStatus);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteCoinSeller);
 
 // ========== ADMIN ROUTES (Application Management) ==========
-router.get('/applications/list', getCoinSellerApplications); // Must be before /:id to avoid conflict
-router.get('/applications/:id', getCoinSellerApplicationById);
-router.post('/applications/:id/approve', approveCoinSellerApplication);
-router.post('/applications/:id/reject', rejectCoinSellerApplication);
-router.delete('/applications/:id', deleteCoinSellerApplication);
+router.get('/applications/list', authMiddleware as any, adminOnly as any, getCoinSellerApplications); // Must be before /:id to avoid conflict
+router.get('/applications/:id', authMiddleware as any, adminOnly as any, getCoinSellerApplicationById);
+router.post('/applications/:id/approve', authMiddleware as any, adminOnly as any, approveCoinSellerApplication);
+router.post('/applications/:id/reject', authMiddleware as any, adminOnly as any, rejectCoinSellerApplication);
+router.delete('/applications/:id', authMiddleware as any, adminOnly as any, deleteCoinSellerApplication);
 
 export default router;

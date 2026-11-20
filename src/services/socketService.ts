@@ -1,7 +1,9 @@
 import { Server as HTTPServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { Room } from '../models/Room';
+import { User } from '../models/User';
 import { CommissionService } from './commissionService';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
@@ -332,50 +334,87 @@ export class SocketService {
 
       socket.on('send-chat-message', handleChatMessage);
 
-      // Real-time Virtual Gifts
-      socket.on('send-gift', (data: any) => {
+      // Real-time Virtual Gifts (Strict coin check & atomic deduction)
+      socket.on('send-gift', async (data: any) => {
         const roomId = data?.roomId;
         if (!roomId) return;
 
-        const giftIdMsg = data?.id || data?.clientMessageId || `gift-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-        const giftPayload = {
-          id: giftIdMsg,
-          clientMessageId: data?.clientMessageId,
-          roomId,
-          senderId: data?.senderId || userId,
-          senderName: data?.senderName || data?.userName || userName,
-          senderAvatar: data?.senderAvatar || data?.avatar || null,
-          giftId: data?.giftId || 'gift',
-          giftName: data?.giftName || 'Gift',
-          icon: data?.icon || '🎁',
-          coins: data?.coins || 10,
-          count: data?.count || 1,
-          quantity: data?.count || data?.quantity || 1,
-          timestamp: new Date(),
-        };
+        const effectiveSenderId = socket.data.userId || data?.senderId || userId;
+        const count = Math.max(1, parseInt(data?.count || data?.quantity || 1, 10) || 1);
+        const unitCoins = Math.max(0, parseInt(data?.coins, 10) || 10);
+        const totalCoins = unitCoins * count;
 
-        this.io.to(roomId).emit('gift-sent', giftPayload);
-        console.log(`🎁 [Room ${roomId}] Gift ${giftPayload.giftName} sent by ${giftPayload.senderName}`);
+        try {
+          // If sender is a registered user, enforce balance and atomically deduct coins
+          if (effectiveSenderId && effectiveSenderId !== 'guest' && !String(effectiveSenderId).startsWith('user_')) {
+            const sender = await User.findOneAndUpdate(
+              {
+                $or: [
+                  mongoose.Types.ObjectId.isValid(effectiveSenderId) ? { _id: effectiveSenderId } : null,
+                  { userId: !isNaN(Number(effectiveSenderId)) ? Number(effectiveSenderId) : -1 },
+                  { username: String(effectiveSenderId) },
+                ].filter(Boolean) as any[],
+                coins: { $gte: totalCoins },
+              },
+              { $inc: { coins: -totalCoins } },
+              { new: true }
+            );
 
-        // Automatically distribute real-time commissions across Host -> Agency -> BD -> BDM
-        const totalCoins = (Number(giftPayload.coins) || 10) * (Number(giftPayload.count) || 1);
-        const targetHostId = data?.receiverId || data?.hostId;
-        if (targetHostId) {
-          CommissionService.distributeGiftCommission(
-            targetHostId,
-            totalCoins,
-            `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
-          );
-        } else {
-          Room.findOne({ roomId }).select('host').then((r) => {
-            if (r?.host) {
-              CommissionService.distributeGiftCommission(
-                r.host,
-                totalCoins,
-                `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
-              );
+            if (!sender) {
+              socket.emit('gift-error', {
+                code: 'INSUFFICIENT_COINS',
+                message: 'Insufficient coins to send this gift',
+                requiredCoins: totalCoins,
+              });
+              return;
             }
-          }).catch((err) => console.error('Failed to resolve room host for commission:', err));
+
+            // Sync updated coin balance back to sender
+            socket.emit('balance-updated', { coins: sender.coins });
+          }
+
+          const giftIdMsg = data?.id || data?.clientMessageId || `gift-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+          const giftPayload = {
+            id: giftIdMsg,
+            clientMessageId: data?.clientMessageId,
+            roomId,
+            senderId: effectiveSenderId,
+            senderName: data?.senderName || data?.userName || userName,
+            senderAvatar: data?.senderAvatar || data?.avatar || null,
+            giftId: data?.giftId || 'gift',
+            giftName: data?.giftName || 'Gift',
+            icon: data?.icon || '🎁',
+            coins: unitCoins,
+            count: count,
+            quantity: count,
+            timestamp: new Date(),
+          };
+
+          this.io.to(roomId).emit('gift-sent', giftPayload);
+          console.log(`🎁 [Room ${roomId}] Gift ${giftPayload.giftName} sent by ${giftPayload.senderName} (${totalCoins} coins)`);
+
+          // Automatically distribute real-time commissions across Host -> Agency -> BD -> BDM
+          const targetHostId = data?.receiverId || data?.hostId;
+          if (targetHostId) {
+            CommissionService.distributeGiftCommission(
+              targetHostId,
+              totalCoins,
+              `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
+            );
+          } else {
+            Room.findOne({ roomId }).select('host').then((r) => {
+              if (r?.host) {
+                CommissionService.distributeGiftCommission(
+                  r.host,
+                  totalCoins,
+                  `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
+                );
+              }
+            }).catch((err) => console.error('Failed to resolve room host for commission:', err));
+          }
+        } catch (err) {
+          console.error('Error handling socket gift transaction:', err);
+          socket.emit('gift-error', { message: 'Failed to process gift transaction' });
         }
       });
 
