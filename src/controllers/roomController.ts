@@ -7,7 +7,7 @@ import { Gift } from '../models/Gift';
 import { verifyAccessToken } from '../utils/jwt';
 import mongoose from 'mongoose';
 import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
-import { deleteImageFile, getImageUrl } from '../middleware/uploadMiddleware';
+import { getImageUrl } from '../middleware/uploadMiddleware';
 
 // Helper to generate clean, dynamic seats array
 const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
@@ -1201,8 +1201,7 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
 
     if (isCloudinaryConfigured()) {
       try {
-        const cloudResult = await uploadToCloudinary(req.file.path, 'rooms');
-        deleteImageFile(req.file.filename);
+        const cloudResult = await uploadToCloudinary(req.file, 'rooms');
         finalImageUrl = cloudResult.secureUrl || cloudResult.optimizedUrl;
 
         room.image = finalImageUrl;
@@ -1219,14 +1218,16 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
             imageUrl: finalImageUrl,
             thumbnailUrl: cloudResult.thumbnailUrl,
             publicId: cloudResult.publicId,
-            imageFilename: req.file.filename,
+            imageFilename: req.file.originalname || `room_${Date.now()}`,
             size: cloudResult.bytes,
             provider: 'cloudinary',
           },
         });
         return;
       } catch (cloudErr: any) {
-        console.warn('⚠️ Cloudinary room upload failed, falling back to local storage:', cloudErr.message);
+        console.error('❌ Cloudinary room upload failed:', cloudErr.message);
+        res.status(500).json({ success: false, message: `Cloudinary upload failed: ${cloudErr.message}` });
+        return;
       }
     }
 

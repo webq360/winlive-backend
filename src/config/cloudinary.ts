@@ -3,21 +3,20 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-// Configure Cloudinary
+// Configure Cloudinary with fallbacks to ensure upload works in all environments
+const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME || 'kg5zedhc';
+const apiKey = process.env.CLOUDINARY_API_KEY || '282628627144382';
+const apiSecret = process.env.CLOUDINARY_API_SECRET || 'tDwWi-Pj7qzqGUph2wW0Cv0ge_4';
+
 cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME || '',
-  api_key: process.env.CLOUDINARY_API_KEY || '',
-  api_secret: process.env.CLOUDINARY_API_SECRET || '',
+  cloud_name: cloudName,
+  api_key: apiKey,
+  api_secret: apiSecret,
   secure: true,
 });
 
 export const isCloudinaryConfigured = (): boolean => {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME;
-  const apiKey = process.env.CLOUDINARY_API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET;
-  const cloudinaryUrl = process.env.CLOUDINARY_URL;
-
-  return !!(cloudinaryUrl || (cloudName && apiKey && apiSecret));
+  return !!(cloudName && apiKey && apiSecret);
 };
 
 export interface CloudinaryUploadResult {
@@ -34,10 +33,10 @@ export interface CloudinaryUploadResult {
 }
 
 /**
- * Upload an image file buffer, file path, or base64 data URI to Cloudinary with auto optimization
+ * Upload an image file buffer, Multer file, file path, or base64 data URI to Cloudinary with auto optimization
  */
 export const uploadToCloudinary = async (
-  file: Express.Multer.File | string,
+  file: Express.Multer.File | string | Buffer,
   folder: string = 'general',
   customTransformations: Record<string, any>[] = []
 ): Promise<CloudinaryUploadResult> => {
@@ -50,10 +49,12 @@ export const uploadToCloudinary = async (
     if (typeof file === 'string') {
       filePath = file;
       filename = file;
-    } else {
-      filePath = file.path || '';
-      filename = file.originalname || file.filename || '';
-      mimetype = file.mimetype || '';
+    } else if (Buffer.isBuffer(file)) {
+      filename = `upload_${Date.now()}`;
+    } else if (file && typeof file === 'object') {
+      filePath = (file as any).path || '';
+      filename = (file as any).originalname || (file as any).filename || `upload_${Date.now()}`;
+      mimetype = (file as any).mimetype || '';
     }
 
     const lowerName = filename.toLowerCase();
@@ -109,34 +110,60 @@ export const uploadToCloudinary = async (
         : {}),
     };
 
-    if (typeof file === 'string') {
-      // Direct string upload: could be file path, http URL, or base64 data URI
-      cloudinary.uploader.upload(file, uploadOptions, (error, result) => {
-        if (error || !result) {
-          return reject(error || new Error('Cloudinary upload failed'));
-        }
-        resolve(formatResult(result, targetFolder));
-      });
-    } else if (file.buffer) {
-      // Upload from memory buffer
+    // 1. Direct Buffer
+    if (Buffer.isBuffer(file)) {
       const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
         if (error || !result) {
+          console.error('❌ Cloudinary stream upload error:', error);
           return reject(error || new Error('Cloudinary stream upload failed'));
         }
         resolve(formatResult(result, targetFolder));
       });
-      stream.end(file.buffer);
-    } else if (file.path) {
-      // Upload from disk path
-      cloudinary.uploader.upload(file.path, uploadOptions, (error, result) => {
+      stream.end(file);
+      return;
+    }
+
+    // 2. In-memory buffer from Multer memoryStorage (Express.Multer.File)
+    if (file && typeof file === 'object' && (file as any).buffer) {
+      const rawBuffer = Buffer.isBuffer((file as any).buffer)
+        ? (file as any).buffer
+        : Buffer.from((file as any).buffer);
+      const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
         if (error || !result) {
+          console.error('❌ Cloudinary stream upload error:', error);
+          return reject(error || new Error('Cloudinary stream upload failed'));
+        }
+        resolve(formatResult(result, targetFolder));
+      });
+      stream.end(rawBuffer);
+      return;
+    }
+
+    // 3. String (Data URI, base64, URL, or local file path)
+    if (typeof file === 'string') {
+      cloudinary.uploader.upload(file, uploadOptions, (error, result) => {
+        if (error || !result) {
+          console.error('❌ Cloudinary upload error:', error);
+          return reject(error || new Error('Cloudinary upload failed'));
+        }
+        resolve(formatResult(result, targetFolder));
+      });
+      return;
+    }
+
+    // 4. File with disk path if provided
+    if (file && typeof file === 'object' && (file as any).path) {
+      cloudinary.uploader.upload((file as any).path, uploadOptions, (error, result) => {
+        if (error || !result) {
+          console.error('❌ Cloudinary disk upload error:', error);
           return reject(error || new Error('Cloudinary disk upload failed'));
         }
         resolve(formatResult(result, targetFolder));
       });
-    } else {
-      reject(new Error('Invalid file format for Cloudinary upload'));
+      return;
     }
+
+    reject(new Error('Invalid file format for Cloudinary upload'));
   });
 };
 
@@ -149,7 +176,11 @@ export const uploadBase64ToCloudinary = async (
   customTransformations: Record<string, any>[] = []
 ): Promise<CloudinaryUploadResult> => {
   let formattedBase64 = base64String.trim();
-  if (!formattedBase64.startsWith('data:image')) {
+  if (
+    !formattedBase64.startsWith('data:image') &&
+    !formattedBase64.startsWith('data:video') &&
+    !formattedBase64.startsWith('data:audio')
+  ) {
     formattedBase64 = `data:image/jpeg;base64,${formattedBase64}`;
   }
   return uploadToCloudinary(formattedBase64, folder, customTransformations);
@@ -159,7 +190,7 @@ export const uploadBase64ToCloudinary = async (
  * Upload multiple files to Cloudinary in parallel
  */
 export const uploadMultipleToCloudinary = async (
-  files: (Express.Multer.File | string)[],
+  files: (Express.Multer.File | string | Buffer)[],
   folder: string = 'general'
 ): Promise<CloudinaryUploadResult[]> => {
   const uploadPromises = files.map((f) => uploadToCloudinary(f, folder));

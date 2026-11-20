@@ -1,27 +1,12 @@
-import multer, { StorageEngine } from 'multer';
+import multer from 'multer';
 import path from 'path';
-import fs from 'fs';
 
-// Create uploads directory if doesn't exist
-const uploadsDir = path.join(__dirname, '../../uploads/images');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-  console.log(`✅ Created uploads directory: ${uploadsDir}`);
-}
-
-// Configure storage
-const storage: StorageEngine = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    // Generate unique filename: timestamp_random.extension
-    const uniqueSuffix = Date.now() + '_' + Math.round(Math.random() * 1e9);
-    const ext = path.extname(file.originalname);
-    const name = path.basename(file.originalname, ext);
-    cb(null, `${name}_${uniqueSuffix}${ext}`);
-  },
-});
+/**
+ * Memory storage for uploaded media:
+ * Keeps file buffer in RAM without writing to local server disk.
+ * Directly streamed to Cloudinary CDN (fully compatible with serverless/Vercel/containers).
+ */
+const storage = multer.memoryStorage();
 
 // File filter - allow images, audio, video (mp4), and svga animations
 const fileFilter = (_req: any, file: any, cb: any) => {
@@ -48,18 +33,26 @@ const fileFilter = (_req: any, file: any, cb: any) => {
     'application/zip',
     'application/x-zip-compressed',
   ];
-  const allowedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.svga', '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.flac'];
+  const allowedExts = [
+    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.svga',
+    '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.flac'
+  ];
   
-  const ext = path.extname(file.originalname).toLowerCase();
+  const ext = path.extname(file.originalname || '').toLowerCase();
   
-  if (allowedExts.includes(ext) || allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('audio/') || file.mimetype.startsWith('video/')) {
+  if (
+    allowedExts.includes(ext) ||
+    allowedMimes.includes(file.mimetype) ||
+    file.mimetype?.startsWith('audio/') ||
+    file.mimetype?.startsWith('video/')
+  ) {
     cb(null, true);
   } else {
     cb(new Error(`Invalid file type. Supported formats: .svga, .gif, .mp4, .jpg, .jpeg, .png, .webp, .mp3, .wav. Got: ${file.mimetype}`), false);
   }
 };
 
-// Create upload middleware
+// Create upload middleware using in-memory storage
 export const uploadImage = multer({
   storage,
   fileFilter,
@@ -68,25 +61,15 @@ export const uploadImage = multer({
   },
 });
 
-// Helper: Get image URL from filename
-export const getImageUrl = (filename: string, baseUrl: string = process.env.APP_URL || 'http://localhost:3000'): string => {
+// Helper: Get image URL (backward compatibility)
+export const getImageUrl = (filename: string, baseUrl: string = process.env.APP_URL || 'http://localhost:5000'): string => {
+  if (filename.startsWith('http://') || filename.startsWith('https://')) {
+    return filename;
+  }
   return `${baseUrl}/uploads/images/${filename}`;
 };
 
-// Helper: Delete image file
-export const deleteImageFile = (filename: string): boolean => {
-  try {
-    const filePath = path.join(uploadsDir, filename);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-      console.log(`✅ Deleted image: ${filename}`);
-      return true;
-    }
-    return false;
-  } catch (error) {
-    console.error(`❌ Error deleting image ${filename}:`, error);
-    return false;
-  }
+// Helper: Delete image file (safe no-op when using in-memory storage)
+export const deleteImageFile = (_filename: string): boolean => {
+  return true;
 };
-
-console.log(`📂 Upload directory configured: ${uploadsDir}`);
