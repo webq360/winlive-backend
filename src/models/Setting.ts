@@ -1,0 +1,163 @@
+import mongoose, { Schema, Document } from 'mongoose';
+
+export interface ISetting extends Document {
+  // Coin pricing & limits
+  coinBaseAmount: number; // e.g. 10 USD
+  coinBaseCoins: number; // e.g. 1000 Coins
+  coinDefaultPrice: number; // Price per coin: coinBaseAmount / coinBaseCoins (e.g. 0.01)
+  minCoinBuyAmount: number; // Minimum purchase amount in USD (e.g. 1.00)
+  minCoinBuyCoins: number; // Minimum coins to buy (e.g. 100)
+
+  // Bean pricing & limits
+  beanBaseAmount: number; // e.g. 10 USD
+  beanBaseBeans: number; // e.g. 10000 Beans
+  beanDefaultPrice: number; // Value per bean: beanBaseAmount / beanBaseBeans (e.g. 0.001)
+  minBeanWithdrawAmount: number; // Minimum cashout amount in USD (e.g. 5.00)
+  minBeanWithdrawBeans: number; // Minimum beans to withdraw (e.g. 5000)
+
+  // Conversion
+  beanToCoinRate: number; // 1 Bean = X Coins (e.g. 1.0, 0.8, 1.5)
+  minBeanToCoinConvert: number; // Minimum beans required to convert (default 100)
+
+  // General settings
+  appName: string;
+  supportEmail: string;
+  contactPhone: string;
+  aboutText: string;
+
+  // App & Maintenance
+  appVersion: string;
+  minAppVersion: string;
+  maintenanceMode: boolean;
+
+  // Security
+  twoFactorAuth: boolean;
+  sessionTimeoutHours: number;
+
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const SettingSchema: Schema = new Schema(
+  {
+    // Coin Pricing & Limits
+    coinBaseAmount: {
+      type: Number,
+      default: 10,
+      min: 0.01,
+    },
+    coinBaseCoins: {
+      type: Number,
+      default: 1000,
+      min: 1,
+    },
+    coinDefaultPrice: {
+      type: Number,
+      default: 0.01,
+      min: 0.000001,
+    },
+    minCoinBuyAmount: {
+      type: Number,
+      default: 1.0,
+      min: 0.01,
+    },
+    minCoinBuyCoins: {
+      type: Number,
+      default: 100,
+      min: 1,
+    },
+
+    // Bean Pricing & Limits
+    beanBaseAmount: {
+      type: Number,
+      default: 10,
+      min: 0.01,
+    },
+    beanBaseBeans: {
+      type: Number,
+      default: 10000,
+      min: 1,
+    },
+    beanDefaultPrice: {
+      type: Number,
+      default: 0.001,
+      min: 0.000001,
+    },
+    minBeanWithdrawAmount: {
+      type: Number,
+      default: 5.0,
+      min: 0.01,
+    },
+    minBeanWithdrawBeans: {
+      type: Number,
+      default: 5000,
+      min: 1,
+    },
+
+    // Conversion
+    beanToCoinRate: {
+      type: Number,
+      default: 1.0,
+      min: 0.001,
+    },
+    minBeanToCoinConvert: {
+      type: Number,
+      default: 100,
+      min: 1,
+    },
+
+    // General
+    appName: {
+      type: String,
+      default: 'WinLive',
+      trim: true,
+    },
+    supportEmail: {
+      type: String,
+      default: 'support@winlive.com',
+      trim: true,
+    },
+    contactPhone: {
+      type: String,
+      default: '+880 1800-WINLIVE',
+      trim: true,
+    },
+    aboutText: {
+      type: String,
+      default:
+        'WinLive is the leading interactive voice social, live entertainment, and multiplayer gaming platform for connected communities worldwide.',
+      trim: true,
+    },
+
+    // App & Maintenance
+    appVersion: {
+      type: String,
+      default: '1.0.4',
+      trim: true,
+    },
+    minAppVersion: {
+      type: String,
+      default: '1.0.0',
+      trim: true,
+    },
+    maintenanceMode: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Security
+    twoFactorAuth: {
+      type: Boolean,
+      default: true,
+    },
+    sessionTimeoutHours: {
+      type: Number,
+      default: 24,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+export const Setting = mongoose.model<ISetting>('Setting', SettingSchema);

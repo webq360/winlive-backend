@@ -3449,7 +3449,7 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
         { _id: { $in: objectIds } },
         { userId: { $in: numericUserIds } },
       ],
-    }).select('_id userId username fullName avatar level gender country vipStatus verificationStatus isVerifiedHost');
+    }).select('_id userId username fullName avatar level gender country vipStatus verificationStatus isVerifiedHost equippedFrame equippedSpecialBadge');
 
     const userMap = new Map<string, any>();
     users.forEach((u) => {
@@ -3472,7 +3472,7 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
     // First add owner/host if available
     let hostUser: any = null;
     if (room.owner) {
-      hostUser = userMap.get(room.owner.toString()) || (await User.findById(room.owner).select('_id userId username fullName avatar level gender country vipStatus verificationStatus'));
+      hostUser = userMap.get(room.owner.toString()) || (await User.findById(room.owner).select('_id userId username fullName avatar level gender country vipStatus verificationStatus equippedFrame equippedSpecialBadge'));
     }
 
     rawViewerIds.forEach((rawId, index) => {
@@ -3494,6 +3494,10 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
           fullName: dbUser.fullName || dbUser.username,
           name: dbUser.fullName || dbUser.username,
           avatar: dbUser.avatar || room.hostInfo?.avatar,
+          frameUrl: dbUser.equippedFrame?.image || null,
+          equippedFrame: dbUser.equippedFrame || null,
+          specialBadgeUrl: dbUser.equippedSpecialBadge?.image || null,
+          equippedSpecialBadge: dbUser.equippedSpecialBadge || null,
           level: dbUser.level || 1,
           gender: dbUser.gender || 'Female',
           country: dbUser.country || 'Global',
@@ -3548,6 +3552,10 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
             username: dbUser ? dbUser.username : (seat.name || 'Speaker'),
             fullName: dbUser ? (dbUser.fullName || dbUser.username) : (seat.name || 'Speaker'),
             avatar: seat.avatar || (dbUser ? (dbUser.avatar || dbUser.image) : null) || null,
+            frameUrl: dbUser?.equippedFrame?.image || null,
+            equippedFrame: dbUser?.equippedFrame || null,
+            specialBadgeUrl: dbUser?.equippedSpecialBadge?.image || null,
+            equippedSpecialBadge: dbUser?.equippedSpecialBadge || null,
             level: dbUser ? (dbUser.level || 1) : 12,
             gender: dbUser ? (dbUser.gender || 'Female') : 'Female',
             country: dbUser ? (dbUser.country || 'Global') : 'Global',

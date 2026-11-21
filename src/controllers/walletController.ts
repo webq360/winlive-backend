@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
 import { User } from '../models/User';
+import { Setting } from '../models/Setting';
 import { Recharge } from '../models/Recharge';
 import { Withdrawal } from '../models/Withdrawal';
 import { WalletTransaction } from '../models/WalletTransaction';
@@ -321,62 +322,9 @@ export const convertBalance = async (req: any, res: Response): Promise<void> => 
     }
 
     if (type === 'coin_to_bean') {
-      if ((user.coins || 0) < numericAmount) {
-        res.status(400).json({
-          success: false,
-          message: `Insufficient coin balance. You have ${(user.coins || 0).toLocaleString()} coins.`,
-        });
-        return;
-      }
-
-      // Conversion rate: 1 Coin = 0.8 Bean
-      const beansGained = Math.floor(numericAmount * 0.8);
-      if (beansGained <= 0) {
-        res.status(400).json({ success: false, message: 'Minimum 100 coins required to convert to beans' });
-        return;
-      }
-
-      user.coins = (user.coins || 0) - numericAmount;
-      user.beans = (user.beans || 0) + beansGained;
-      await user.save();
-
-      // Record coin debit
-      await WalletTransaction.create({
-        userId: user._id,
-        userNumericId: user.userId ? String(user.userId) : '',
-        userName: user.username,
-        walletType: 'coin',
-        transactionType: 'conversion_out',
-        title: 'Coin → Bean Conversion',
-        amount: numericAmount,
-        isPositive: false,
-        balanceAfter: user.coins,
-        status: 'completed',
-        metadata: { beansGained },
-      });
-
-      // Record bean credit
-      await WalletTransaction.create({
-        userId: user._id,
-        userNumericId: user.userId ? String(user.userId) : '',
-        userName: user.username,
-        walletType: 'bean',
-        transactionType: 'conversion_in',
-        title: 'Converted from Coin',
-        amount: beansGained,
-        isPositive: true,
-        balanceAfter: user.beans,
-        status: 'completed',
-        metadata: { coinsDeducted: numericAmount },
-      });
-
-      res.json({
-        success: true,
-        message: `Successfully converted ${numericAmount.toLocaleString()} Coins to ${beansGained.toLocaleString()} Beans!`,
-        coins: user.coins,
-        beans: user.beans,
-        convertedAmount: numericAmount,
-        gainedAmount: beansGained,
+      res.status(400).json({
+        success: false,
+        message: 'Coin to Bean conversion is disabled. Only Bean to Coin conversion is permitted.',
       });
       return;
     }
@@ -390,10 +338,29 @@ export const convertBalance = async (req: any, res: Response): Promise<void> => 
         return;
       }
 
-      // Conversion rate: 1 Bean = 0.7 Coin
-      const coinsGained = Math.floor(numericAmount * 0.7);
+      // Fetch dynamic conversion rate from Setting model
+      const setting = await Setting.findOne();
+      const rate = (setting && typeof setting.beanToCoinRate === 'number' && setting.beanToCoinRate > 0)
+        ? setting.beanToCoinRate
+        : 1.0;
+      const minConvert = (setting && typeof setting.minBeanToCoinConvert === 'number')
+        ? setting.minBeanToCoinConvert
+        : 100;
+
+      if (numericAmount < minConvert) {
+        res.status(400).json({
+          success: false,
+          message: `Minimum ${minConvert.toLocaleString()} beans required to convert to coins`,
+        });
+        return;
+      }
+
+      const coinsGained = Math.floor(numericAmount * rate);
       if (coinsGained <= 0) {
-        res.status(400).json({ success: false, message: 'Minimum 100 beans required to convert to coins' });
+        res.status(400).json({
+          success: false,
+          message: `Conversion result is 0 coins. Minimum ${minConvert.toLocaleString()} beans required.`,
+        });
         return;
       }
 
@@ -413,7 +380,7 @@ export const convertBalance = async (req: any, res: Response): Promise<void> => 
         isPositive: false,
         balanceAfter: user.beans,
         status: 'completed',
-        metadata: { coinsGained },
+        metadata: { coinsGained, rate },
       });
 
       // Record coin credit
@@ -428,21 +395,22 @@ export const convertBalance = async (req: any, res: Response): Promise<void> => 
         isPositive: true,
         balanceAfter: user.coins,
         status: 'completed',
-        metadata: { beansDeducted: numericAmount },
+        metadata: { beansDeducted: numericAmount, rate },
       });
 
       res.json({
         success: true,
-        message: `Successfully converted ${numericAmount.toLocaleString()} Beans to ${coinsGained.toLocaleString()} Coins!`,
+        message: `Successfully converted ${numericAmount.toLocaleString()} Beans to ${coinsGained.toLocaleString()} Coins! (Rate: 1 Bean = ${rate} Coins)`,
         coins: user.coins,
         beans: user.beans,
         convertedAmount: numericAmount,
         gainedAmount: coinsGained,
+        rate,
       });
       return;
     }
 
-    res.status(400).json({ success: false, message: 'Invalid conversion type. Must be coin_to_bean or bean_to_coin' });
+    res.status(400).json({ success: false, message: 'Invalid conversion type. Must be bean_to_coin' });
   } catch (error: any) {
     console.error('Error in convertBalance:', error);
     res.status(500).json({ success: false, message: 'Failed to convert balance', error: error.message });
@@ -464,8 +432,8 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
     const { amount, paymentMethod, accountNumber, accountName, bankName } = req.body;
     const beansAmount = Math.floor(Number(amount));
 
-    if (!beansAmount || beansAmount < 5000) {
-      res.status(400).json({ success: false, message: 'Minimum withdrawal is 5,000 Beans' });
+    if (!beansAmount || beansAmount <= 0) {
+      res.status(400).json({ success: false, message: 'Invalid withdrawal amount' });
       return;
     }
 
@@ -485,6 +453,26 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       return;
     }
 
+    // Fetch dynamic bean price and withdrawal limit from Setting
+    const setting = await Setting.findOne();
+    const beanPrice = (setting && typeof setting.beanDefaultPrice === 'number' && setting.beanDefaultPrice > 0)
+      ? setting.beanDefaultPrice
+      : 0.001;
+    const minWithdrawBeans = (setting && typeof setting.minBeanWithdrawBeans === 'number' && setting.minBeanWithdrawBeans > 0)
+      ? setting.minBeanWithdrawBeans
+      : 1000;
+    const minWithdrawAmount = (setting && typeof setting.minBeanWithdrawAmount === 'number' && setting.minBeanWithdrawAmount > 0)
+      ? setting.minBeanWithdrawAmount
+      : Number((minWithdrawBeans * beanPrice).toFixed(2));
+
+    if (beansAmount < minWithdrawBeans) {
+      res.status(400).json({
+        success: false,
+        message: `Minimum ${minWithdrawBeans.toLocaleString()} beans required to withdraw ($${minWithdrawAmount.toFixed(2)})`,
+      });
+      return;
+    }
+
     if ((user.beans || 0) < beansAmount) {
       res.status(400).json({
         success: false,
@@ -493,8 +481,8 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       return;
     }
 
-    // Rate: 1,000 Beans = $1 USD (5,000 Beans = $5.00)
-    const fiatAmount = Number((beansAmount / 1000).toFixed(2));
+    // Dynamic fiat calculation based on admin configured bean default price
+    const fiatAmount = Number((beansAmount * beanPrice).toFixed(2));
 
     // Deduct user's beans immediately to prevent double spending
     user.beans = (user.beans || 0) - beansAmount;

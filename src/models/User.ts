@@ -83,6 +83,41 @@ interface IUserDocument extends Document {
   suspensionReason?: string | null;
   blockedUsers?: string[];
   fcmToken?: string; // Firebase Cloud Messaging token for push notifications
+  equippedFrame?: {
+    id?: string;
+    name?: string;
+    image?: string;
+  } | null;
+  equippedEntryEffect?: {
+    id?: string;
+    name?: string;
+    image?: string;
+    previewUrl?: string;
+  } | null;
+  equippedTheme?: {
+    id?: string;
+    name?: string;
+    image?: string;
+  } | null;
+  equippedChatBubble?: {
+    id?: string;
+    name?: string;
+    image?: string;
+  } | null;
+  equippedSpecialBadge?: {
+    id?: string;
+    name?: string;
+    image?: string;
+  } | null;
+  inventory?: Array<{
+    itemId: string;
+    name: string;
+    category: string;
+    image: string;
+    previewUrl?: string;
+    purchasedAt: Date;
+    expiresAt: Date;
+  }>;
   preferences?: {
     voiceOn?: boolean;
     gameEntry?: boolean;
@@ -425,6 +460,43 @@ const userSchema = new Schema<IUserDocument>(
       sparse: true,
       default: undefined,
     },
+    equippedFrame: {
+      id: { type: String, default: null },
+      name: { type: String, default: null },
+      image: { type: String, default: null },
+    },
+    equippedEntryEffect: {
+      id: { type: String, default: null },
+      name: { type: String, default: null },
+      image: { type: String, default: null },
+      previewUrl: { type: String, default: null },
+    },
+    equippedTheme: {
+      id: { type: String, default: null },
+      name: { type: String, default: null },
+      image: { type: String, default: null },
+    },
+    equippedChatBubble: {
+      id: { type: String, default: null },
+      name: { type: String, default: null },
+      image: { type: String, default: null },
+    },
+    equippedSpecialBadge: {
+      id: { type: String, default: null },
+      name: { type: String, default: null },
+      image: { type: String, default: null },
+    },
+    inventory: [
+      {
+        itemId: { type: String, required: true },
+        name: { type: String, required: true },
+        category: { type: String, required: true },
+        image: { type: String, required: true },
+        previewUrl: { type: String, default: '' },
+        purchasedAt: { type: Date, default: Date.now },
+        expiresAt: { type: Date, required: true },
+      },
+    ],
     preferences: {
       voiceOn: { type: Boolean, default: true },
       gameEntry: { type: Boolean, default: true },

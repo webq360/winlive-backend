@@ -102,8 +102,9 @@ export const uploadToCloudinary = async (
       resource_type: resourceType,
       ...(resourceType === 'image'
         ? {
+            format: 'png',
             transformation: [
-              { quality: 'auto', fetch_format: 'auto' },
+              { quality: 'auto' },
               ...customTransformations,
             ],
           }
@@ -205,11 +206,11 @@ const formatResult = (result: any, folder: string): CloudinaryUploadResult => {
   const isVideo = result.resource_type === 'video';
   const secureUrl = result.secure_url || result.url;
 
-  // Generate optimized URL with f_auto,q_auto for images
+  // Generate optimized URL with standard PNG format for mobile compatibility
   const optimizedUrl = isRaw || isVideo
     ? secureUrl
     : cloudinary.url(result.public_id, {
-        fetch_format: 'auto',
+        format: 'png',
         quality: 'auto',
         secure: true,
       });
@@ -221,7 +222,7 @@ const formatResult = (result: any, folder: string): CloudinaryUploadResult => {
         width: 200,
         height: 200,
         crop: 'fill',
-        fetch_format: 'auto',
+        format: 'png',
         quality: 'auto',
         secure: true,
       });

@@ -319,6 +319,8 @@ export const getUserById = async (req: Request, res: Response) => {
       visitors: user.visitors || 0,
       vipStatus: user.vipStatus || 'none',
       isVerifiedHost: user.isVerifiedHost || user.verificationStatus === 'verified' || false,
+      equippedFrame: user.equippedFrame || null,
+      equippedSpecialBadge: user.equippedSpecialBadge || null,
       agencyName: user.agencyName || null,
       agencyCode: user.agencyCode || null,
       status: user.status || 'active',

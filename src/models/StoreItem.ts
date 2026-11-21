@@ -11,6 +11,8 @@ export interface IStoreItem extends Document {
   validityDays: number;
   badge?: string;
   status: 'active' | 'inactive';
+  visibility: 'public' | 'private';
+  allowedUsers: mongoose.Types.ObjectId[];
   order: number;
   description?: string;
   salesCount: number;
@@ -63,6 +65,18 @@ const storeItemSchema = new Schema<IStoreItem>(
       default: 'active',
       index: true,
     },
+    visibility: {
+      type: String,
+      enum: ['public', 'private'],
+      default: 'public',
+      index: true,
+    },
+    allowedUsers: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: 'User',
+      },
+    ],
     order: {
       type: Number,
       default: 0,
@@ -84,6 +98,7 @@ const storeItemSchema = new Schema<IStoreItem>(
 );
 
 storeItemSchema.index({ category: 1, status: 1, order: 1 });
+storeItemSchema.index({ visibility: 1, allowedUsers: 1 });
 storeItemSchema.index({ name: 'text', description: 'text' });
 
 export const StoreItem = mongoose.model<IStoreItem>('StoreItem', storeItemSchema);

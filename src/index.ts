@@ -39,6 +39,7 @@ import dailyTaskRoutes from './routes/dailyTaskRoutes';
 import rankingRoutes from './routes/rankingRoutes';
 import employeeRoutes from './routes/employeeRoutes';
 import userDashboardRoutes from './routes/userDashboardRoutes';
+import settingRoutes from './routes/settingRoutes';
 import { getMomentWebPreview } from './controllers/momentController';
 
 // Load environment variables
@@ -186,6 +187,7 @@ app.use('/api/coin-plans', coinPlanRoutes);
 app.use('/api/finance/coin-packages', coinPlanRoutes);
 app.use('/api/currencies', currencyRoutes);
 app.use('/api/settings/currency', currencyRoutes);
+app.use('/api/settings', settingRoutes);
 app.use('/api/withdrawals', withdrawalRoutes);
 app.use('/api/finance/withdrawals', withdrawalRoutes);
 app.use('/api/recharges', rechargeRoutes);
