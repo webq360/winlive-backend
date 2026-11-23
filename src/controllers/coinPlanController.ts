@@ -1,93 +1,6 @@
 import { Request, Response } from 'express';
 import { CoinPlan } from '../models/CoinPlan';
 
-const DEFAULT_PLANS = [
-  {
-    name: 'Starter Bronze Pack',
-    baseCoins: 1000,
-    coinSellerBuyingPrice: 7.50,
-    coinSellerSellingPrice: 10.00,
-    userBuyingPrice: 10.00,
-    coinSellerBonusPercentage: 10,
-    userBonusPercentage: 0,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Popular',
-    description: 'Affordable starter coin package for new live stream supporters.',
-    order: 1,
-  },
-  {
-    name: 'Silver Value Bundle',
-    baseCoins: 5000,
-    coinSellerBuyingPrice: 35.00,
-    coinSellerSellingPrice: 50.00,
-    userBuyingPrice: 50.00,
-    coinSellerBonusPercentage: 12,
-    userBonusPercentage: 5,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Best Value',
-    description: 'Great value with 5% bonus coins for room interactions.',
-    order: 2,
-  },
-  {
-    name: 'Gold Booster Pro',
-    baseCoins: 10000,
-    coinSellerBuyingPrice: 68.00,
-    coinSellerSellingPrice: 100.00,
-    userBuyingPrice: 100.00,
-    coinSellerBonusPercentage: 15,
-    userBonusPercentage: 8,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Top Seller',
-    description: 'High volume coin pack with extra coins for frequent gifters.',
-    order: 3,
-  },
-  {
-    name: 'Platinum Grand Reseller',
-    baseCoins: 25000,
-    coinSellerBuyingPrice: 165.00,
-    coinSellerSellingPrice: 250.00,
-    userBuyingPrice: 250.00,
-    coinSellerBonusPercentage: 18,
-    userBonusPercentage: 10,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Reseller Choice',
-    description: 'Popular wholesale package with guaranteed reseller margin.',
-    order: 4,
-  },
-  {
-    name: 'Diamond Master Pool',
-    baseCoins: 50000,
-    coinSellerBuyingPrice: 320.00,
-    coinSellerSellingPrice: 500.00,
-    userBuyingPrice: 500.00,
-    coinSellerBonusPercentage: 20,
-    userBonusPercentage: 12,
-    currency: 'USD',
-    status: 'active',
-    badge: 'VIP Merchant',
-    description: 'Bulk wholesale package designed for high-turnover coin sellers.',
-    order: 5,
-  },
-  {
-    name: 'Crown Imperial Treasury',
-    baseCoins: 100000,
-    coinSellerBuyingPrice: 600.00,
-    coinSellerSellingPrice: 1000.00,
-    userBuyingPrice: 1000.00,
-    coinSellerBonusPercentage: 25,
-    userBonusPercentage: 15,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Maximum Margin',
-    description: 'Ultimate bulk package offering the highest reseller profit margin.',
-    order: 6,
-  },
-];
-
 // Helper to compute metrics for a plan
 const enrichPlan = (plan: any) => {
   const p = plan.toObject ? plan.toObject() : { ...plan };
@@ -122,6 +35,7 @@ const enrichPlan = (plan: any) => {
     userTotalCoins: userTotalCoins,
     profit,
     marginPercentage: marginPct,
+    userType: p.userType || 'all',
     // Legacy compatibility fields
     price: userBuy,
     coins: userTotalCoins,
@@ -131,7 +45,7 @@ const enrichPlan = (plan: any) => {
 
 export const getAllPlans = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { status, currency, search, sort = 'price_asc' } = req.query;
+    const { status, currency, search, sort = 'price_asc', userType } = req.query;
 
     const filter: any = {};
 
@@ -141,6 +55,10 @@ export const getAllPlans = async (req: Request, res: Response): Promise<void> =>
 
     if (currency && currency !== 'all') {
       filter.currency = (currency as string).toUpperCase();
+    }
+
+    if (userType && userType !== 'all') {
+      filter.userType = userType;
     }
 
     if (search) {
@@ -155,15 +73,6 @@ export const getAllPlans = async (req: Request, res: Response): Promise<void> =>
     if (sort === 'newest') sortOption = { createdAt: -1 };
 
     let plans = await CoinPlan.find(filter).sort(sortOption);
-
-    // Auto-seed if database has 0 records and no query filters applied
-    if (plans.length === 0 && Object.keys(filter).length === 0) {
-      const count = await CoinPlan.countDocuments();
-      if (count === 0) {
-        await CoinPlan.insertMany(DEFAULT_PLANS);
-        plans = await CoinPlan.find().sort(sortOption);
-      }
-    }
 
     const enrichedPlans = plans.map(enrichPlan);
 
@@ -228,6 +137,7 @@ export const createPlan = async (req: Request, res: Response): Promise<void> => 
       order = 0,
       icon = '',
       features = [],
+      userType = 'all',
     } = req.body;
 
     if (!name || name.trim() === '') {
@@ -276,7 +186,7 @@ export const createPlan = async (req: Request, res: Response): Promise<void> => 
       price: parsedUserBuy,
       coins: finalBaseCoins,
       bonus: Math.round(finalBaseCoins * (Number(userBonusPercentage || 0) / 100)),
-      userType: 'all',
+      userType: userType || 'all',
     });
 
     await newPlan.save();
@@ -316,6 +226,7 @@ export const updatePlan = async (req: Request, res: Response): Promise<void> => 
       order,
       icon,
       features,
+      userType,
     } = req.body;
 
     const plan = await CoinPlan.findById(id);
@@ -367,6 +278,7 @@ export const updatePlan = async (req: Request, res: Response): Promise<void> => 
     if (order !== undefined) plan.order = Number(order) || 0;
     if (icon !== undefined) plan.icon = icon.trim();
     if (features !== undefined && Array.isArray(features)) plan.features = features;
+    if (userType !== undefined) plan.userType = userType || 'all';
 
     await plan.save();
 

@@ -142,7 +142,9 @@ CoinPlanSchema.pre('save', function (next) {
   this.price = this.userBuyingPrice ?? 1.0;
   this.coins = this.baseCoins ?? 100;
   this.bonus = Math.round((this.baseCoins ?? 100) * ((this.userBonusPercentage ?? 0) / 100));
-  this.userType = 'all';
+  if (!this.userType) {
+    this.userType = 'all';
+  }
 
   next();
 });

@@ -192,21 +192,27 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
       });
     }
 
-    if (seller) {
+    const isSellerStockPurchase =
+      recharge.userRole === 'Coin Seller' ||
+      recharge.packageName?.toLowerCase().includes('seller') ||
+      recharge.packageName?.toLowerCase().includes('reseller') ||
+      recharge.packageName?.toLowerCase().includes('wholesale');
+
+    if (seller && isSellerStockPurchase) {
       seller.coinBalance = (seller.coinBalance || 0) + coinsToCredit;
       await seller.save();
-    }
-
-    // 2. Also credit user's coin wallet
-    if (recharge.userId) {
-      await User.findByIdAndUpdate(recharge.userId, {
-        $inc: { coins: coinsToCredit },
-      });
-    } else if (recharge.userNumericId) {
-      await User.findOneAndUpdate(
-        { userId: Number(recharge.userNumericId) },
-        { $inc: { coins: coinsToCredit } }
-      );
+    } else {
+      // Credit user's coin wallet
+      if (recharge.userId) {
+        await User.findByIdAndUpdate(recharge.userId, {
+          $inc: { coins: coinsToCredit },
+        });
+      } else if (recharge.userNumericId) {
+        await User.findOneAndUpdate(
+          { userId: Number(recharge.userNumericId) },
+          { $inc: { coins: coinsToCredit } }
+        );
+      }
     }
 
     recharge.status = 'completed';
