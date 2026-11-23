@@ -5,6 +5,7 @@ import {
   getWalletHistory,
   convertBalance,
   requestWithdrawal,
+  cancelWithdrawalByUser,
 } from '../controllers/walletController';
 
 const router = Router();
@@ -17,5 +18,6 @@ router.get('/summary', getWalletSummary);
 router.get('/history', getWalletHistory);
 router.post('/convert', convertBalance);
 router.post('/withdraw', requestWithdrawal);
+router.post('/withdraw/:id/cancel', cancelWithdrawalByUser);
 
 export default router;

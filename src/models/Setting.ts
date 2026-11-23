@@ -16,7 +16,9 @@ export interface ISetting extends Document {
   minBeanWithdrawBeans: number; // Minimum beans to withdraw (e.g. 5000)
 
   // Conversion
-  beanToCoinRate: number; // 1 Bean = X Coins (e.g. 1.0, 0.8, 1.5)
+  beanConvertBaseBeans: number; // e.g. 100 Beans
+  beanConvertBaseCoins: number; // e.g. 100 Coins
+  beanToCoinRate: number; // 1 Bean = X Coins: beanConvertBaseCoins / beanConvertBaseBeans (e.g. 1.0, 0.8)
   minBeanToCoinConvert: number; // Minimum beans required to convert (default 100)
 
   // General settings
@@ -95,10 +97,20 @@ const SettingSchema: Schema = new Schema(
     },
 
     // Conversion
+    beanConvertBaseBeans: {
+      type: Number,
+      default: 100,
+      min: 1,
+    },
+    beanConvertBaseCoins: {
+      type: Number,
+      default: 100,
+      min: 1,
+    },
     beanToCoinRate: {
       type: Number,
       default: 1.0,
-      min: 0.001,
+      min: 0.000001,
     },
     minBeanToCoinConvert: {
       type: Number,

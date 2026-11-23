@@ -221,6 +221,7 @@ export const getWalletHistory = async (req: any, res: Response): Promise<void> =
     txRecords.forEach((tx) => {
       combinedList.push({
         id: tx._id.toString(),
+        referenceId: tx.referenceId || '',
         title: tx.title,
         amount: `${tx.isPositive ? '+' : '-'}${Number(tx.amount).toLocaleString()}`,
         rawAmount: tx.amount,
@@ -266,6 +267,7 @@ export const getWalletHistory = async (req: any, res: Response): Promise<void> =
           const diamonds = w.diamonds || Math.round(w.amount * 1000);
           combinedList.push({
             id: refId,
+            referenceId: refId,
             title: `Withdrawal (${w.paymentMethod})`,
             amount: `-${diamonds.toLocaleString()}`,
             rawAmount: diamonds,
@@ -429,7 +431,7 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       return;
     }
 
-    const { amount, paymentMethod, accountNumber, accountName, bankName } = req.body;
+    const { amount, paymentMethod, accountNumber, accountName, bankName, branchName, routingNumber, swiftCode } = req.body;
     const beansAmount = Math.floor(Number(amount));
 
     if (!beansAmount || beansAmount <= 0) {
@@ -484,9 +486,8 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
     // Dynamic fiat calculation based on admin configured bean default price
     const fiatAmount = Number((beansAmount * beanPrice).toFixed(2));
 
-    // Deduct user's beans immediately to prevent double spending
-    user.beans = (user.beans || 0) - beansAmount;
-    await user.save();
+    // Note: As per policy, beans are NOT deducted while withdrawal is pending.
+    // They are only deducted once an admin accepts/approves the payout in the dashboard.
 
     // Determine user role display
     let userRole = 'User';
@@ -510,13 +511,16 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       accountName: (accountName || user.fullName || user.username).trim(),
       accountNumber: accountNumber.trim(),
       bankName: bankName?.trim() || '',
+      branchName: branchName?.trim() || '',
+      routingNumber: routingNumber?.trim() || '',
+      swiftCode: swiftCode?.trim() || '',
       status: 'pending',
-      adminNote: 'Submitted from mobile app wallet',
+      adminNote: 'Submitted from mobile app wallet (Pending Admin Approval)',
     });
 
     await newWithdrawal.save();
 
-    // Record in WalletTransaction
+    // Record in WalletTransaction with pending status
     await WalletTransaction.create({
       userId: user._id,
       userNumericId: user.userId ? String(user.userId) : '',
@@ -547,5 +551,61 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
   } catch (error: any) {
     console.error('Error in requestWithdrawal:', error);
     res.status(500).json({ success: false, message: 'Failed to process withdrawal', error: error.message });
+  }
+};
+
+/**
+ * POST /api/wallet/withdraw/:id/cancel
+ * Cancel a pending withdrawal request by user before admin approval
+ */
+export const cancelWithdrawalByUser = async (req: any, res: Response): Promise<void> => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Unauthorized' });
+      return;
+    }
+
+    const { id } = req.params;
+    const withdrawal = await Withdrawal.findById(id);
+
+    if (!withdrawal) {
+      res.status(404).json({ success: false, message: 'Withdrawal request not found' });
+      return;
+    }
+
+    // Verify ownership
+    if (withdrawal.userId && withdrawal.userId.toString() !== userId.toString()) {
+      res.status(403).json({ success: false, message: 'You are not authorized to cancel this withdrawal request' });
+      return;
+    }
+
+    if (withdrawal.status !== 'pending') {
+      res.status(400).json({
+        success: false,
+        message: `Cannot cancel a withdrawal request with status "${withdrawal.status}". Only pending requests can be cancelled.`,
+      });
+      return;
+    }
+
+    withdrawal.status = 'cancelled';
+    withdrawal.adminNote = 'Cancelled by user from mobile app';
+    withdrawal.processedAt = new Date();
+    await withdrawal.save();
+
+    // Update corresponding WalletTransaction
+    await WalletTransaction.findOneAndUpdate(
+      { referenceId: withdrawal._id.toString() },
+      { status: 'cancelled' }
+    );
+
+    res.json({
+      success: true,
+      message: 'Withdrawal request cancelled successfully.',
+      data: withdrawal,
+    });
+  } catch (error: any) {
+    console.error('Error in cancelWithdrawalByUser:', error);
+    res.status(500).json({ success: false, message: 'Failed to cancel withdrawal request', error: error.message });
   }
 };

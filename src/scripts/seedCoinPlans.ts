@@ -1,166 +1,95 @@
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
-import { CoinPlan, UserTypeTarget } from '../models/CoinPlan';
+import { CoinPlan } from '../models/CoinPlan';
 
 dotenv.config();
 
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/winlive';
 
 const INITIAL_REAL_PLANS = [
-  // --- Regular Users ---
   {
-    name: 'Starter Coin Pack',
-    userType: 'user' as UserTypeTarget,
-    price: 0.99,
-    coins: 100,
-    bonus: 10,
+    name: 'Bronze Starter Pack',
+    baseCoins: 100,
+    coinSellerBuyingPrice: 0.85,
+    coinSellerSellingPrice: 0.99,
+    userBuyingPrice: 0.99,
+    coinSellerBonusPercentage: 10,
+    userBonusPercentage: 0,
     currency: 'USD',
     status: 'active',
     badge: 'Popular',
-    description: 'Beginner package for stream viewers and quick gifting in live rooms.',
+    description: 'Entry-level package for quick gifting and room interactions.',
     order: 1,
   },
   {
-    name: 'Standard Viewer Bundle',
-    userType: 'user' as UserTypeTarget,
-    price: 4.99,
-    coins: 500,
-    bonus: 75,
+    name: 'Silver Streamer Bundle',
+    baseCoins: 550,
+    coinSellerBuyingPrice: 4.15,
+    coinSellerSellingPrice: 4.99,
+    userBuyingPrice: 4.99,
+    coinSellerBonusPercentage: 12,
+    userBonusPercentage: 5,
     currency: 'USD',
     status: 'active',
     badge: 'Best Value',
-    description: 'Great value with 15% extra bonus coins for room interactions.',
+    description: 'Value pack with 5% user bonus coins and 12% seller margin.',
     order: 2,
   },
   {
-    name: 'Premium Fan Pack',
-    userType: 'user' as UserTypeTarget,
-    price: 9.99,
-    coins: 1000,
-    bonus: 200,
+    name: 'Gold Supporter Pack',
+    baseCoins: 1150,
+    coinSellerBuyingPrice: 8.20,
+    coinSellerSellingPrice: 9.99,
+    userBuyingPrice: 9.99,
+    coinSellerBonusPercentage: 15,
+    userBonusPercentage: 8,
     currency: 'USD',
     status: 'active',
-    badge: '20% Extra',
-    description: 'Ideal package for active chat members and dedicated fans.',
+    badge: 'Hot Deal',
+    description: 'High engagement pack for active PK battle gifting and chat cheers.',
     order: 3,
   },
   {
-    name: 'Diamond VIP User Bundle',
-    userType: 'user' as UserTypeTarget,
-    price: 29.99,
-    coins: 3200,
-    bonus: 800,
+    name: 'Platinum Fan Choice',
+    baseCoins: 3600,
+    coinSellerBuyingPrice: 24.50,
+    coinSellerSellingPrice: 29.99,
+    userBuyingPrice: 29.99,
+    coinSellerBonusPercentage: 18,
+    userBonusPercentage: 12,
     currency: 'USD',
     status: 'active',
-    badge: 'VIP Deal',
-    description: 'High volume coin pack with 25% bonus coins included.',
+    badge: '20% Extra',
+    description: 'Ideal tier for regular supporters and agency members.',
     order: 4,
   },
-
-  // --- Hosts ---
   {
-    name: 'Host Daily Booster',
-    userType: 'host' as UserTypeTarget,
-    price: 14.99,
-    coins: 1600,
-    bonus: 300,
+    name: 'Diamond VIP Treasury',
+    baseCoins: 12500,
+    coinSellerBuyingPrice: 79.99,
+    coinSellerSellingPrice: 99.99,
+    userBuyingPrice: 99.99,
+    coinSellerBonusPercentage: 20,
+    userBonusPercentage: 15,
     currency: 'USD',
     status: 'active',
-    badge: 'Host Deal',
-    description: 'Special discounted coin pack for verified streamers and hosts.',
+    badge: 'VIP Elite',
+    description: 'Top-tier coin vault with maximum bonuses and bulk seller discount.',
     order: 5,
   },
   {
-    name: 'Broadcaster Super Pack',
-    userType: 'host' as UserTypeTarget,
-    price: 49.99,
-    coins: 5800,
-    bonus: 1200,
+    name: 'Crown Royal Vault',
+    baseCoins: 30000,
+    coinSellerBuyingPrice: 199.99,
+    coinSellerSellingPrice: 249.99,
+    userBuyingPrice: 249.99,
+    coinSellerBonusPercentage: 25,
+    userBonusPercentage: 20,
     currency: 'USD',
     status: 'active',
-    badge: 'Host Exclusive',
-    description: 'Maximize room giveaways, PK battles, and follower rewards.',
+    badge: 'Mega Saver',
+    description: 'Ultimate coin reserve for high rollers, agencies, and large coin sellers.',
     order: 6,
-  },
-
-  // --- Agency ---
-  {
-    name: 'Agency Starter Allocation',
-    userType: 'agency' as UserTypeTarget,
-    price: 99.99,
-    coins: 12500,
-    bonus: 3000,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Agency Pro',
-    description: 'Bulk coin distribution package for registered agency leaders.',
-    order: 7,
-  },
-  {
-    name: 'Agency Grand Master Bundle',
-    userType: 'agency' as UserTypeTarget,
-    price: 299.99,
-    coins: 40000,
-    bonus: 12000,
-    currency: 'USD',
-    status: 'active',
-    badge: '30% Bonus',
-    description: 'High-volume tier for large agencies managing multiple hosts.',
-    order: 8,
-  },
-
-  // --- Coin Sellers / Merchants ---
-  {
-    name: 'Merchant Silver Pack',
-    userType: 'coin_seller' as UserTypeTarget,
-    price: 199.99,
-    coins: 26000,
-    bonus: 7500,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Reseller Standard',
-    description: 'Official verified coin seller wholesale package.',
-    order: 9,
-  },
-  {
-    name: 'Merchant Gold Mega Reseller',
-    userType: 'coin_seller' as UserTypeTarget,
-    price: 499.99,
-    coins: 70000,
-    bonus: 25000,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Merchant VIP',
-    description: 'Maximum profit margin wholesale package for top coin merchants.',
-    order: 10,
-  },
-
-  // --- BD (Business Development) ---
-  {
-    name: 'BD Operations Growth Pack',
-    userType: 'bd' as UserTypeTarget,
-    price: 79.99,
-    coins: 9500,
-    bonus: 2200,
-    currency: 'USD',
-    status: 'active',
-    badge: 'BD Special',
-    description: 'Empowers BD teams to onboard talent and host promotional events.',
-    order: 11,
-  },
-
-  // --- BDM (Business Development Manager) ---
-  {
-    name: 'BDM Executive Master Plan',
-    userType: 'bdm' as UserTypeTarget,
-    price: 199.99,
-    coins: 25000,
-    bonus: 6500,
-    currency: 'USD',
-    status: 'active',
-    badge: 'Executive',
-    description: 'Designed for BDM leadership team coin pool and management.',
-    order: 12,
   },
 ];
 
@@ -170,16 +99,16 @@ async function seedPlans() {
     await mongoose.connect(MONGODB_URI);
     console.log('MongoDB connected.');
 
-    // Remove old/mock packages
+    // Remove old packages
     const deleted = await CoinPlan.deleteMany({});
     console.log(`Cleared ${deleted.deletedCount} existing coin plans.`);
 
-    // Insert rich real plans
+    // Insert new dual-pricing plans
     const inserted = await CoinPlan.insertMany(INITIAL_REAL_PLANS);
-    console.log(`Successfully seeded ${inserted.length} real coin plans into database!`);
+    console.log(`Successfully seeded ${inserted.length} dual-pricing coin plans into database!`);
 
     for (const plan of inserted) {
-      console.log(`- [${plan.userType.toUpperCase()}] ${plan.name} | ${plan.currency} ${plan.price} -> ${plan.coins} coins (+${plan.bonus} bonus)`);
+      console.log(`- ${plan.name} | User: $${plan.userBuyingPrice} (coins: ${plan.baseCoins}) | Seller: $${plan.coinSellerBuyingPrice} -> sell $${plan.coinSellerSellingPrice}`);
     }
 
     await mongoose.disconnect();
@@ -192,4 +121,3 @@ async function seedPlans() {
 }
 
 seedPlans();
-

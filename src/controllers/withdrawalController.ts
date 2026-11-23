@@ -164,6 +164,34 @@ export const acceptWithdrawal = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    if (withdrawal.status === 'cancelled') {
+      res.status(400).json({ success: false, message: 'Withdrawal request was cancelled by user' });
+      return;
+    }
+
+    if (withdrawal.status === 'rejected') {
+      res.status(400).json({ success: false, message: 'Withdrawal request was already rejected' });
+      return;
+    }
+
+    // Deduct beans from user account upon admin accept
+    const beansToDeduct = withdrawal.diamonds || Math.round(withdrawal.amount * 1000);
+    if (withdrawal.userId) {
+      const user = await User.findById(withdrawal.userId);
+      if (user) {
+        if ((user.beans || 0) < beansToDeduct) {
+          res.status(400).json({
+            success: false,
+            message: `Cannot accept: User only has ${(user.beans || 0).toLocaleString()} beans, but withdrawal requires ${beansToDeduct.toLocaleString()} beans.`,
+          });
+          return;
+        }
+
+        user.beans = (user.beans || 0) - beansToDeduct;
+        await user.save();
+      }
+    }
+
     withdrawal.status = 'accepted';
     withdrawal.transactionId = transactionId?.trim() || `TXN-WDL-${Date.now()}`;
     withdrawal.adminNote = adminNote?.trim() || withdrawal.adminNote || 'Payout approved and transferred.';
@@ -180,7 +208,7 @@ export const acceptWithdrawal = async (req: Request, res: Response): Promise<voi
 
     res.json({
       success: true,
-      message: 'Withdrawal request accepted successfully',
+      message: 'Withdrawal request accepted successfully and beans deducted from user account.',
       data: withdrawal,
     });
   } catch (error: any) {
@@ -204,7 +232,16 @@ export const rejectWithdrawal = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const previousStatus = withdrawal.status;
+    if (withdrawal.status === 'accepted') {
+      res.status(400).json({ success: false, message: 'Cannot reject an already accepted withdrawal' });
+      return;
+    }
+
+    if (withdrawal.status === 'rejected' || withdrawal.status === 'cancelled') {
+      res.status(400).json({ success: false, message: `Withdrawal request is already ${withdrawal.status}` });
+      return;
+    }
+
     withdrawal.status = 'rejected';
     withdrawal.rejectionReason = rejectionReason?.trim() || 'Invalid payment credentials or suspicious activity';
     if (adminNote) withdrawal.adminNote = adminNote.trim();
@@ -213,40 +250,16 @@ export const rejectWithdrawal = async (req: Request, res: Response): Promise<voi
 
     await withdrawal.save();
 
-    // Refund beans to user if it was pending and hasn't been refunded yet
-    if (previousStatus === 'pending') {
-      const beansToRefund = withdrawal.diamonds || Math.round(withdrawal.amount * 1000);
-      if (withdrawal.userId) {
-        await User.findByIdAndUpdate(withdrawal.userId, {
-          $inc: { beans: beansToRefund },
-        });
-
-        // Create a refund WalletTransaction
-        await WalletTransaction.create({
-          userId: withdrawal.userId,
-          userNumericId: String(withdrawal.userId),
-          userName: withdrawal.userName,
-          walletType: 'bean',
-          transactionType: 'bonus',
-          amount: beansToRefund,
-          isCredit: true,
-          status: 'completed',
-          description: `Withdrawal Rejected Refund: ${withdrawal.rejectionReason}`,
-          referenceModel: 'Withdrawal',
-          referenceId: withdrawal._id,
-        });
-      }
-
-      // Update status in original WalletTransaction
-      await WalletTransaction.findOneAndUpdate(
-        { referenceId: withdrawal._id.toString() },
-        { status: 'rejected' }
-      );
-    }
+    // Beans were NOT deducted while pending, so no refund is necessary.
+    // Update status in WalletTransaction to rejected
+    await WalletTransaction.findOneAndUpdate(
+      { referenceId: withdrawal._id.toString() },
+      { status: 'rejected' }
+    );
 
     res.json({
       success: true,
-      message: 'Withdrawal request rejected and beans refunded to user',
+      message: 'Withdrawal request rejected. No beans deducted from user.',
       data: withdrawal,
     });
   } catch (error: any) {
@@ -362,9 +375,8 @@ export const createWithdrawal = async (req: any, res: Response): Promise<void> =
         return;
       }
 
-      // Deduct beans immediately to prevent double spending
-      userDoc.beans = (userDoc.beans || 0) - beansNeeded;
-      await userDoc.save();
+      // Note: Beans are NOT deducted while withdrawal is pending.
+      // They are only deducted once an admin accepts the payout.
     }
 
     const newWithdrawal = new Withdrawal({
@@ -400,7 +412,7 @@ export const createWithdrawal = async (req: any, res: Response): Promise<void> =
         transactionType: 'withdrawal',
         amount: beansNeeded,
         isCredit: false,
-        balanceBefore: userDoc.beans + beansNeeded,
+        balanceBefore: userDoc.beans,
         balanceAfter: userDoc.beans,
         status: 'pending',
         description: `Withdrawal request of $${amount} (${beansNeeded} beans) via ${paymentMethod}`,

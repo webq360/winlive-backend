@@ -20,6 +20,8 @@ const getOrCreateSettings = async () => {
       minBeanWithdrawAmount: 5.0,
       minBeanWithdrawBeans: 5000,
 
+      beanConvertBaseBeans: 100,
+      beanConvertBaseCoins: 100,
       beanToCoinRate: 1.0,
       minBeanToCoinConvert: 100,
       appName: 'WinLive',
@@ -75,6 +77,8 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
         minBeanWithdrawBeans: settings.minBeanWithdrawBeans ?? 5000,
 
         // Conversion
+        beanConvertBaseBeans: settings.beanConvertBaseBeans ?? 100,
+        beanConvertBaseCoins: settings.beanConvertBaseCoins ?? 100,
         beanToCoinRate: settings.beanToCoinRate ?? 1.0,
         minBeanToCoinConvert: settings.minBeanToCoinConvert ?? 100,
 
@@ -146,7 +150,14 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
     }
 
     // 3. Process Bean to Coin conversion settings
-    if (updates.beanToCoinRate !== undefined) {
+    if (updates.beanConvertBaseBeans !== undefined || updates.beanConvertBaseCoins !== undefined) {
+      const baseBeans = Number(updates.beanConvertBaseBeans ?? setting.beanConvertBaseBeans) || 100;
+      const baseCoins = Number(updates.beanConvertBaseCoins ?? setting.beanConvertBaseCoins) || 100;
+      setting.beanConvertBaseBeans = baseBeans;
+      setting.beanConvertBaseCoins = baseCoins;
+      // Auto-calculated ratio: 1 Bean = (baseCoins / baseBeans) Coins
+      setting.beanToCoinRate = Number((baseCoins / baseBeans).toFixed(6));
+    } else if (updates.beanToCoinRate !== undefined) {
       setting.beanToCoinRate = Number(updates.beanToCoinRate) || 1.0;
     }
     if (updates.minBeanToCoinConvert !== undefined) {

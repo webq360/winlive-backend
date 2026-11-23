@@ -16,6 +16,7 @@ export interface IWithdrawal extends Document {
   accountName: string;
   accountNumber: string;
   bankName?: string;
+  branchName?: string;
   routingNumber?: string;
   swiftCode?: string;
   walletAddress?: string;
@@ -90,6 +91,11 @@ const WithdrawalSchema: Schema = new Schema(
       trim: true,
     },
     bankName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    branchName: {
       type: String,
       trim: true,
       default: '',

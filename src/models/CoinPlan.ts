@@ -1,20 +1,25 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type UserTypeTarget = 'all' | 'user' | 'bdm' | 'bd' | 'host' | 'agency' | 'coin_seller';
-
 export interface ICoinPlan extends Document {
   name: string;
-  userType: UserTypeTarget;
-  price: number;
-  coins: number;
-  bonus: number;
-  currency: string;
+  baseCoins: number;
+  coinSellerBuyingPrice: number;
+  coinSellerSellingPrice: number;
+  userBuyingPrice: number;
+  coinSellerBonusPercentage: number;
+  userBonusPercentage: number;
   status: 'active' | 'inactive';
-  badge?: string;
   description?: string;
+  badge?: string;
+  currency: string;
   order: number;
   icon?: string;
   features?: string[];
+  // Backwards compatibility legacy fields
+  price?: number;
+  coins?: number;
+  bonus?: number;
+  userType?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -26,32 +31,39 @@ const CoinPlanSchema: Schema = new Schema(
       required: [true, 'Package name is required'],
       trim: true,
     },
-    userType: {
-      type: String,
-      enum: ['all', 'user', 'bdm', 'bd', 'host', 'agency', 'coin_seller'],
-      default: 'all',
-      index: true,
-    },
-    price: {
+    baseCoins: {
       type: Number,
-      required: [true, 'Price is required'],
-      min: [0, 'Price cannot be negative'],
+      required: [true, 'Base coins count is required'],
+      min: [1, 'Base coins must be at least 1'],
+      default: 100,
     },
-    coins: {
+    coinSellerBuyingPrice: {
       type: Number,
-      required: [true, 'Coins count is required'],
-      min: [1, 'Coins must be at least 1'],
+      required: [true, 'Coin seller buying price is required'],
+      min: [0, 'Buying price cannot be negative'],
+      default: 0.8,
     },
-    bonus: {
+    coinSellerSellingPrice: {
+      type: Number,
+      required: [true, 'Coin seller selling price is required'],
+      min: [0, 'Selling price cannot be negative'],
+      default: 1.0,
+    },
+    userBuyingPrice: {
+      type: Number,
+      required: [true, 'User buying price is required'],
+      min: [0, 'User buying price cannot be negative'],
+      default: 1.0,
+    },
+    coinSellerBonusPercentage: {
       type: Number,
       default: 0,
-      min: [0, 'Bonus cannot be negative'],
+      min: [0, 'Bonus percentage cannot be negative'],
     },
-    currency: {
-      type: String,
-      default: 'USD',
-      trim: true,
-      uppercase: true,
+    userBonusPercentage: {
+      type: Number,
+      default: 0,
+      min: [0, 'Bonus percentage cannot be negative'],
     },
     status: {
       type: String,
@@ -59,15 +71,21 @@ const CoinPlanSchema: Schema = new Schema(
       default: 'active',
       index: true,
     },
+    description: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     badge: {
       type: String,
       trim: true,
       default: '',
     },
-    description: {
+    currency: {
       type: String,
+      default: 'USD',
       trim: true,
-      default: '',
+      uppercase: true,
     },
     order: {
       type: Number,
@@ -81,14 +99,55 @@ const CoinPlanSchema: Schema = new Schema(
       type: [String],
       default: [],
     },
+    // Legacy support fields
+    price: {
+      type: Number,
+      default: 1.0,
+    },
+    coins: {
+      type: Number,
+      default: 100,
+    },
+    bonus: {
+      type: Number,
+      default: 0,
+    },
+    userType: {
+      type: String,
+      default: 'all',
+      index: true,
+    },
   },
   {
     timestamps: true,
   }
 );
 
-// Helpful index for sorting & filtering
-CoinPlanSchema.index({ userType: 1, status: 1, price: 1 });
+// Pre-save hook to ensure userBuyingPrice == coinSellerSellingPrice & sync legacy fields
+CoinPlanSchema.pre('save', function (next) {
+  // Enforce equality: userBuyingPrice = coinSellerSellingPrice
+  if (this.coinSellerSellingPrice !== undefined && this.userBuyingPrice === undefined) {
+    this.userBuyingPrice = this.coinSellerSellingPrice;
+  }
+  if (this.userBuyingPrice !== undefined && this.coinSellerSellingPrice === undefined) {
+    this.coinSellerSellingPrice = this.userBuyingPrice;
+  }
+
+  // Ensure user buying price and seller selling price are identical
+  if (this.userBuyingPrice !== undefined) {
+    this.coinSellerSellingPrice = this.userBuyingPrice;
+  }
+
+  // Sync legacy compatibility fields
+  this.price = this.userBuyingPrice ?? 1.0;
+  this.coins = this.baseCoins ?? 100;
+  this.bonus = Math.round((this.baseCoins ?? 100) * ((this.userBonusPercentage ?? 0) / 100));
+  this.userType = 'all';
+
+  next();
+});
+
+// Index for performant querying and sorting
+CoinPlanSchema.index({ status: 1, order: 1, userBuyingPrice: 1 });
 
 export const CoinPlan = mongoose.model<ICoinPlan>('CoinPlan', CoinPlanSchema);
-
