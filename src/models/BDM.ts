@@ -13,7 +13,9 @@ export interface IBDM extends Document {
   country: string;
   totalBDs: number;
   totalAgencies: number;
+  totalHosts?: number;
   totalRevenue: number;
+  monthlyBeans?: number;
   targetAchievement: number;
   commissionRate: number;
   status: 'active' | 'pending' | 'suspended';
@@ -82,7 +84,15 @@ const bdmSchema = new Schema<IBDM>(
       type: Number,
       default: 0,
     },
+    totalHosts: {
+      type: Number,
+      default: 0,
+    },
     totalRevenue: {
+      type: Number,
+      default: 0,
+    },
+    monthlyBeans: {
       type: Number,
       default: 0,
     },

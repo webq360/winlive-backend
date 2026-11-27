@@ -599,9 +599,9 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
           });
           return;
         }
-        await User.findByIdAndUpdate(senderUser._id, { $inc: { coins: -giftCoins } });
+        await User.findByIdAndUpdate(senderUser._id, { $inc: { coins: -giftCoins, wealthExp: giftCoins } });
         if (recipientUser) {
-          await User.findByIdAndUpdate(recipientUser._id, { $inc: { beans: giftCoins } });
+          await User.findByIdAndUpdate(recipientUser._id, { $inc: { beans: giftCoins, charmExp: giftCoins } });
         }
       }
     }

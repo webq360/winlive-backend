@@ -681,6 +681,45 @@ export const rejectHostJoinRequest = asyncHandler(async (req: any, res: Response
 });
 
 /**
+ * AGENCY / ADMIN: Remove Host From Agency
+ * POST /api/agencies/hosts/:hostUserId/remove
+ */
+export const removeHostFromAgency = asyncHandler(async (req: any, res: Response) => {
+  const { hostUserId } = req.params;
+
+  const user = await User.findOne({
+    $or: [
+      { _id: mongoose.Types.ObjectId.isValid(hostUserId) ? hostUserId : undefined },
+      { userId: isNaN(Number(hostUserId)) ? undefined : Number(hostUserId) },
+      { username: hostUserId },
+    ].filter(Boolean) as any,
+  });
+
+  if (!user) {
+    return responses.notFound(res, 'Host user not found');
+  }
+
+  const previousAgencyCode = user.agencyCode;
+  user.agencyCode = undefined;
+  user.agencyName = undefined;
+  user.agencyLogo = undefined;
+  user.agencyJoinStatus = 'none';
+  user.agencyJoinDate = undefined;
+  user.hostApplicationStatus = 'none';
+  await user.save();
+
+  if (previousAgencyCode) {
+    const liveHosts = await User.countDocuments({
+      agencyCode: previousAgencyCode,
+      agencyJoinStatus: 'approved',
+    });
+    await Agency.updateOne({ agencyCode: previousAgencyCode }, { $set: { totalHosts: liveHosts } });
+  }
+
+  return responses.ok(res, `Host ${user.fullName || user.username} has been removed from agency.`);
+});
+
+/**
  * AGENCY: Send Join Request to BD
  * POST /api/agencies/join-bd
  */

@@ -7,19 +7,33 @@ import { Level } from '../models/Level';
 
 export const getLevels = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { status, search, sort = 'asc' } = req.query;
-    const query: Record<string, any> = {};
+    const { status, search, sort = 'asc', type } = req.query;
+    const andConditions: any[] = [];
 
     if (status && status !== 'all') {
-      query.status = status;
+      andConditions.push({ status });
+    }
+    if (type && ['wealth', 'charm'].includes(String(type).toLowerCase())) {
+      const targetType = String(type).toLowerCase();
+      if (targetType === 'wealth') {
+        andConditions.push({
+          $or: [{ type: 'wealth' }, { type: { $exists: false } }, { type: null }],
+        });
+      } else {
+        andConditions.push({ type: 'charm' });
+      }
     }
     if (search) {
       const searchRegex = new RegExp(String(search).trim(), 'i');
-      query.$or = [
-        { name: searchRegex },
-        { accessibleFunction: searchRegex },
-      ];
+      andConditions.push({
+        $or: [
+          { name: searchRegex },
+          { accessibleFunction: searchRegex },
+        ],
+      });
     }
+
+    const query = andConditions.length > 0 ? { $and: andConditions } : {};
 
     const sortOrder = sort === 'desc' ? -1 : 1;
     const levels = await Level.find(query).sort({ coin: sortOrder, order: 1, createdAt: 1 });
@@ -64,6 +78,7 @@ export const createLevel = async (req: Request, res: Response): Promise<void> =>
       accessibleFunction,
       order,
       status,
+      type = 'wealth',
     } = req.body;
 
     if (!name || name.trim() === '') {
@@ -76,6 +91,8 @@ export const createLevel = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    const levelType = (type && String(type).toLowerCase() === 'charm') ? 'charm' : 'wealth';
+
     const newLevel = new Level({
       name: name.trim(),
       coin: Number(coin),
@@ -83,6 +100,7 @@ export const createLevel = async (req: Request, res: Response): Promise<void> =>
       accessibleFunction: accessibleFunction ? accessibleFunction.trim() : '',
       order: order ? Number(order) : 0,
       status: status || 'active',
+      type: levelType,
     });
 
     await newLevel.save();
@@ -111,6 +129,7 @@ export const updateLevel = async (req: Request, res: Response): Promise<void> =>
       accessibleFunction,
       order,
       status,
+      type,
     } = req.body;
 
     const level = await Level.findById(id);
@@ -125,6 +144,9 @@ export const updateLevel = async (req: Request, res: Response): Promise<void> =>
     if (accessibleFunction !== undefined) level.accessibleFunction = accessibleFunction.trim();
     if (order !== undefined) level.order = Number(order);
     if (status !== undefined) level.status = status;
+    if (type !== undefined && ['wealth', 'charm'].includes(String(type).toLowerCase())) {
+      level.type = String(type).toLowerCase() as 'wealth' | 'charm';
+    }
 
     await level.save();
 

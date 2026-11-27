@@ -28,6 +28,11 @@ import {
   joinAgencyRequest,
   leaveAgency,
   getHostCenterData,
+  getHostWorkDetails,
+  getHostDailyDetails,
+  getHostTopSupporters,
+  addHostRoomPartner,
+  removeHostRoomPartner,
 } from '../controllers/authController';
 import {
   validateUserRegistration,
@@ -166,6 +171,36 @@ router.post('/agency/leave', authMiddleware as any, userOnly as any, leaveAgency
  * Host center dynamic statistics
  */
 router.get('/host/center', authMiddleware as any, userOnly as any, getHostCenterData);
+
+/**
+ * GET /api/auth/host/work-details
+ * Host full working details with filter ranges (7d, 30d, 1y, lifetime, custom)
+ */
+router.get('/host/work-details', authMiddleware as any, userOnly as any, getHostWorkDetails);
+
+/**
+ * GET /api/auth/host/daily-details
+ * Host detailed daily rewards, gift transactions & violations for a specific date
+ */
+router.get('/host/daily-details', authMiddleware as any, userOnly as any, getHostDailyDetails);
+
+/**
+ * GET /api/auth/host/top-supporters
+ * Host full top supporters / gifters leaderboard (range=all|30d|7d|today)
+ */
+router.get('/host/top-supporters', authMiddleware as any, userOnly as any, getHostTopSupporters);
+
+/**
+ * POST /api/auth/host/room-partners/add
+ * Add a Room Partner (Room Admin) to the host's room from Host Center
+ */
+router.post('/host/room-partners/add', authMiddleware as any, userOnly as any, addHostRoomPartner);
+
+/**
+ * POST /api/auth/host/room-partners/remove
+ * Remove a Room Partner (Room Admin) from the host's room from Host Center
+ */
+router.post('/host/room-partners/remove', authMiddleware as any, userOnly as any, removeHostRoomPartner);
 
 /**
  * POST /api/auth/user/logout

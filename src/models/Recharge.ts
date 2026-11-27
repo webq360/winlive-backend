@@ -24,6 +24,7 @@ export interface IRecharge extends Document {
   bankName?: string;
   branchName?: string;
   accountNumber?: string;
+  proofImage?: string;
   status: RechargeStatus;
   adminNote?: string;
   failureReason?: string;
@@ -134,6 +135,11 @@ const RechargeSchema: Schema = new Schema(
       default: '',
     },
     accountNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    proofImage: {
       type: String,
       trim: true,
       default: '',

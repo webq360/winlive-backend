@@ -331,6 +331,7 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       bankName,
       branchName,
       accountNumber,
+      proofImage,
       status = 'pending',
       adminNote,
     } = req.body;
@@ -387,6 +388,7 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       bankName: bankName?.trim() || '',
       branchName: branchName?.trim() || '',
       accountNumber: accountNumber?.trim() || '',
+      proofImage: proofImage?.trim() || '',
       status: status || 'pending',
       adminNote: adminNote?.trim() || '',
     });

@@ -23,6 +23,8 @@ export interface IAgency extends Document {
   suspensionReason?: string;
   totalHosts: number;
   totalEarnings: number;
+  totalBeans?: number;
+  monthlyBeans?: number;
   bdCode?: string;
   bdJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   bdId?: mongoose.Types.ObjectId;
@@ -133,6 +135,14 @@ const agencySchema = new Schema<IAgency>(
       default: 0,
     },
     totalEarnings: {
+      type: Number,
+      default: 0,
+    },
+    totalBeans: {
+      type: Number,
+      default: 0,
+    },
+    monthlyBeans: {
       type: Number,
       default: 0,
     },

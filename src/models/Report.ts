@@ -1,7 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IReport extends Document {
-  reportType: 'user' | 'room' | 'message';
+  reportType: 'user' | 'room' | 'message' | 'agency';
   reportedId: string;
   reportedName: string;
   reportedAvatar?: string;
@@ -21,7 +21,7 @@ const reportSchema = new Schema<IReport>(
   {
     reportType: {
       type: String,
-      enum: ['user', 'room', 'message'],
+      enum: ['user', 'room', 'message', 'agency'],
       required: true,
       default: 'user',
       index: true,

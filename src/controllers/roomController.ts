@@ -4,10 +4,20 @@ import { User } from '../models/User';
 import { Admin } from '../models/Admin';
 import { WalletTransaction } from '../models/WalletTransaction';
 import { Gift } from '../models/Gift';
+import { SalaryTier } from '../models/SalaryTier';
+import { Agency } from '../models/Agency';
 import { verifyAccessToken } from '../utils/jwt';
+import { calculateLevelFromExp } from '../utils/levelHelper';
 import mongoose from 'mongoose';
 import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
 import { getImageUrl } from '../middleware/uploadMiddleware';
+import { recordHostWorkMinutes } from '../utils/hostWorkTracker';
+import {
+  ensureHostPolicyTiersSeeded,
+  computeHostRegistrationDays,
+  resolveHostSalaryTier,
+  getHostLast7DaysGiftIncome,
+} from '../utils/hostSalaryHelper';
 
 // Helper to generate clean, dynamic seats array
 const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
@@ -728,6 +738,24 @@ export const leaveRoom = async (req: any, res: Response): Promise<void> => {
     }
     userName = userName || 'Guest';
 
+    // Record real on-mic minutes if this user was seated on a mic when leaving the room
+    if (userId) {
+      try {
+        const activeRoom = await Room.findOne({ roomId }).select('seats');
+        if (activeRoom && activeRoom.seats) {
+          const userSeat = activeRoom.seats.find(
+            (s) => !s.isEmpty && s.userId && s.userId.toString() === userId.toString() && s.joinedAt
+          );
+          if (userSeat?.joinedAt) {
+            const mins = Math.round((Date.now() - new Date(userSeat.joinedAt).getTime()) / 60000);
+            if (mins >= 1) {
+              recordHostWorkMinutes(userId.toString(), 'mic', mins).catch(() => {});
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     const socketService = (global as any).socketService;
     if (socketService) {
       socketService.handleUserLeave(roomId, userId?.toString(), userName, userAvatar);
@@ -889,12 +917,22 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       room.seats[seatIdx].joinedAt = new Date();
     } else if (action === 'leave') {
       const removedUserId = room.seats[seatIdx].userId?.toString();
+      const seatJoinedAt = room.seats[seatIdx].joinedAt;
       room.seats[seatIdx].isEmpty = true;
       room.seats[seatIdx].userId = null;
       room.seats[seatIdx].name = room.seats[seatIdx].isHost ? 'Host' : `Seat ${room.seats[seatIdx].seatNumber}`;
       room.seats[seatIdx].avatar = null;
       room.seats[seatIdx].score = '0';
       room.seats[seatIdx].isMicOn = false;
+      room.seats[seatIdx].joinedAt = undefined;
+
+      // Record real on-mic work minutes for host/speaker
+      if (removedUserId && seatJoinedAt) {
+        const minsOnMic = Math.round((Date.now() - new Date(seatJoinedAt).getTime()) / 60000);
+        if (minsOnMic >= 1) {
+          recordHostWorkMinutes(removedUserId, 'mic', minsOnMic).catch(() => {});
+        }
+      }
 
       // Track kicked user for socket broadcast
       (req as any)._removedUserId = removedUserId;
@@ -1501,6 +1539,11 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
 
         const senderCoinsBefore = senderUser.coins || 0;
         senderUser.coins = senderCoinsBefore - totalCoinsToDeduct;
+        senderUser.wealthExp = (senderUser.wealthExp || 0) + totalCoinsToDeduct;
+        try {
+          const wCalc = await calculateLevelFromExp(senderUser.wealthExp, 'wealth');
+          senderUser.richLevel = wCalc.levelNumber;
+        } catch (_) {}
         await senderUser.save();
 
         // Record Sender Wallet Transaction (Coins Deducted)
@@ -1530,7 +1573,21 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
       }
     }
 
-    // 4. Credit 100% BEANS to each recipient's wallet
+    // 4. Credit BEANS to each recipient's wallet according to Dynamic SalaryTier Commission %
+    let activeHostTiers: any[] = [];
+    let activeAgencyTiers: any[] = [];
+    try {
+      await ensureHostPolicyTiersSeeded();
+      activeHostTiers = await SalaryTier.find({ targetType: 'host', isActive: true })
+        .sort({ order: 1, minIncome7Days: -1, minBeansReceived: -1 })
+        .lean();
+      activeAgencyTiers = await SalaryTier.find({ targetType: 'agency', isActive: true })
+        .sort({ minAgencyMonthlyBeans: -1 })
+        .lean();
+    } catch (tierFetchErr) {
+      console.error('Error loading salary tiers in sendRoomGift:', tierFetchErr);
+    }
+
     for (const recipient of recipients) {
       let recipientUser = recipient.userDoc;
       if (!recipientUser && recipient.id && mongoose.Types.ObjectId.isValid(recipient.id)) {
@@ -1538,9 +1595,26 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
       }
 
       if (recipientUser) {
-        const beansToAdd = singleRecipientCoins; // 100% 1-to-1 conversion
+        // Resolve matching host tier dynamically using last 7 days gift income + registration age
+        const recipient7dIncome = await getHostLast7DaysGiftIncome(recipientUser._id).catch(() => 0);
+        const hostAgeDays = computeHostRegistrationDays(recipientUser as any);
+        const { currentTier: matchedHostTier } = resolveHostSalaryTier({
+          tiers: activeHostTiers,
+          giftIncome7Days: recipient7dIncome,
+          hostAgeDays,
+        });
+
+        // Host receives gift commission % from Admin-configured tier (default 60%)
+        const hostCommissionPercent = matchedHostTier?.giftCommissionPercent ?? 60;
+        const beansToAdd = Math.max(1, Math.round((singleRecipientCoins * hostCommissionPercent) / 100));
+
         const beansBefore = recipientUser.beans || 0;
         recipientUser.beans = beansBefore + beansToAdd;
+        recipientUser.charmExp = (recipientUser.charmExp || 0) + beansToAdd;
+        try {
+          const cCalc = await calculateLevelFromExp(recipientUser.charmExp, 'charm');
+          recipientUser.charmLevel = cCalc.levelNumber;
+        } catch (_) {}
         await recipientUser.save();
 
         // Record Recipient Wallet Transaction (Beans Credited)
@@ -1550,7 +1624,7 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
           userNumericId: String(recipientUser.userId || ''),
           walletType: 'bean',
           transactionType: 'gift_receive',
-          title: `Received ${giftQuantity}x ${giftName} from ${senderName || senderUser?.username || 'A Friend'}`,
+          title: `Received ${giftQuantity}x ${giftName} from ${senderName || senderUser?.username || 'A Friend'} (${hostCommissionPercent}% host share)`,
           amount: beansToAdd,
           isPositive: true,
           balanceBefore: beansBefore,
@@ -1565,8 +1639,75 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
             quantity: giftQuantity,
             senderId: senderUserId,
             senderName: senderName || senderUser?.username || 'A Friend',
+            commissionPercent: hostCommissionPercent,
+            tierCode: matchedHostTier?.code || 'ROOKIE',
           },
         }).catch((err) => console.error('Error logging recipient wallet tx:', err));
+
+        // Credit Agency Owner Commission if host belongs to an approved agency
+        if (recipientUser.agencyCode && recipientUser.agencyJoinStatus === 'approved') {
+          try {
+            const agencyDoc = await Agency.findOne({ agencyCode: recipientUser.agencyCode });
+            if (agencyDoc && (agencyDoc.ownerUserId || agencyDoc.ownerId)) {
+              const agencyTotalBeans = agencyDoc.totalBeans || 0;
+              let matchedAgencyTier = activeAgencyTiers.find((t) => agencyTotalBeans >= (t.minAgencyMonthlyBeans || 0));
+              if (!matchedAgencyTier && activeAgencyTiers.length > 0) {
+                matchedAgencyTier = activeAgencyTiers[activeAgencyTiers.length - 1];
+              }
+
+              const agencyCommissionPercent = matchedAgencyTier?.agencyCommissionPercent ?? 10;
+              const agencyBeansToAdd = Math.round((singleRecipientCoins * agencyCommissionPercent) / 100);
+
+              if (agencyBeansToAdd > 0) {
+                // Find agency owner
+                const ownerUser = await User.findOne({
+                  $or: [
+                    { _id: agencyDoc.ownerId },
+                    { userId: agencyDoc.ownerUserId },
+                    { username: agencyDoc.ownerName },
+                  ],
+                });
+
+                if (ownerUser) {
+                  const ownerBeansBefore = ownerUser.beans || 0;
+                  ownerUser.beans = ownerBeansBefore + agencyBeansToAdd;
+                  await ownerUser.save();
+
+                  await WalletTransaction.create({
+                    userId: ownerUser._id,
+                    userName: ownerUser.username,
+                    userNumericId: String(ownerUser.userId || ''),
+                    walletType: 'bean',
+                    transactionType: 'earning',
+                    title: `Agency Commission from host ${recipientUser.username || recipientUser.fullName} (${agencyCommissionPercent}%)`,
+                    amount: agencyBeansToAdd,
+                    isPositive: true,
+                    balanceBefore: ownerBeansBefore,
+                    balanceAfter: ownerUser.beans,
+                    status: 'completed',
+                    referenceId: roomId,
+                    metadata: {
+                      roomId,
+                      giftId,
+                      giftName,
+                      hostId: recipientUser._id,
+                      hostUsername: recipientUser.username,
+                      agencyCode: recipientUser.agencyCode,
+                      commissionPercent: agencyCommissionPercent,
+                    },
+                  }).catch((err) => console.error('Error logging agency commission tx:', err));
+                }
+
+                // Update Agency doc totals
+                agencyDoc.totalBeans = (agencyDoc.totalBeans || 0) + singleRecipientCoins;
+                agencyDoc.monthlyBeans = (agencyDoc.monthlyBeans || 0) + singleRecipientCoins;
+                await agencyDoc.save().catch(() => {});
+              }
+            }
+          } catch (agencyErr) {
+            console.error('Error processing agency gift commission:', agencyErr);
+          }
+        }
       }
     }
 

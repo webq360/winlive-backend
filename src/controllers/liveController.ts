@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
 import { Room } from '../models/Room';
 import { User } from '../models/User';
+import { recordHostWorkMinutes } from '../utils/hostWorkTracker';
 
 /**
  * Safely convert a user identifier (numeric string, MongoDB ObjectId, or username)
@@ -199,9 +200,14 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
       return;
     }
 
+    const endedAt = new Date();
+    const elapsedLiveMins = room.startedAt
+      ? Math.max(1, Math.round((endedAt.getTime() - new Date(room.startedAt).getTime()) / 60000))
+      : 0;
+
     room.isLive = false;
     room.status = 'ended';
-    room.endedAt = new Date();
+    room.endedAt = endedAt;
     room.viewers = [];
     room.viewerCount = 0;
 
@@ -214,6 +220,10 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
     }));
 
     await room.save();
+
+    if (elapsedLiveMins > 0 && (room.host || room.owner)) {
+      await recordHostWorkMinutes(room.host || room.owner, 'live', elapsedLiveMins, endedAt);
+    }
 
     // Broadcast stream-ended event to room and globally to all home screens
     const socketService = (global as any).socketService;

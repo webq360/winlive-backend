@@ -5,6 +5,7 @@ import { Room } from '../models/Room';
 import { Report } from '../models/Report';
 import { Agency } from '../models/Agency';
 import { responses } from '../utils/response';
+import { calculateLevelFromExp } from '../utils/levelHelper';
 
 /**
  * Get all users with pagination, search, and filtering
@@ -250,19 +251,54 @@ export const getUserById = async (req: Request, res: Response) => {
       { id: '100k', name: '100k Club', label: '100', subText: '100k', color: '#64FFDA', subColor: '#00BFA5' },
     ];
 
-    const richLv = user.richLevel ?? Math.floor((user.level || 1) / 2);
-    const charmLv = user.charmLevel ?? (user.level || 1);
+    let richLv = user.richLevel ?? Math.floor((user.level || 1) / 2);
+    let charmLv = user.charmLevel ?? (user.level || 1);
+    let wealthProg = 0;
+    let charmProg = 0;
 
-    // Dynamic mutual friends count
-    const mutualFriendsCount = (user.followingList && user.followersList && Array.isArray(user.followingList) && Array.isArray(user.followersList))
-      ? user.followersList.filter((id: string) => user.followingList.includes(id)).length
-      : (user.friends || 0);
+    try {
+      const wealthCalc = await calculateLevelFromExp(user.wealthExp || 0, 'wealth');
+      const charmCalc = await calculateLevelFromExp(user.charmExp || 0, 'charm');
+      richLv = wealthCalc.levelNumber;
+      charmLv = charmCalc.levelNumber;
+      wealthProg = wealthCalc.progress;
+      charmProg = charmCalc.progress;
+
+      if (user.richLevel !== richLv || user.charmLevel !== charmLv) {
+        user.richLevel = richLv;
+        user.charmLevel = charmLv;
+        await user.save();
+      }
+    } catch (_) {}
+
+    // Dynamic mutual friends count & unique follower/following count
+    const uniqueFollowers = (user.followersList && Array.isArray(user.followersList))
+      ? Array.from(new Set<string>(user.followersList.map(String)))
+      : [];
+    const uniqueFollowing = (user.followingList && Array.isArray(user.followingList))
+      ? Array.from(new Set<string>(user.followingList.map(String)))
+      : [];
+    const followingSet = new Set(uniqueFollowing);
+    const mutualFriendsCount = uniqueFollowers.filter((id: string) => followingSet.has(id)).length;
 
     // Track profile visitors if visitorId is provided and different from profile user
     const visitorId = (req.query.visitorId as string) || (req as any).user?.id || (req as any).user?._id;
     if (visitorId && user._id && visitorId.toString() !== user._id.toString() && visitorId.toString() !== String(user.userId)) {
       try {
-        await User.findByIdAndUpdate(user._id, { $inc: { visitors: 1 } });
+        const vIdStr = visitorId.toString();
+        await User.findByIdAndUpdate(user._id, {
+          $inc: { visitors: 1 },
+          $pull: { visitorsList: { userId: vIdStr } },
+        });
+        await User.findByIdAndUpdate(user._id, {
+          $push: {
+            visitorsList: {
+              $each: [{ userId: vIdStr, visitedAt: new Date() }],
+              $position: 0,
+              $slice: 100,
+            },
+          },
+        });
         user.visitors = (user.visitors || 0) + 1;
       } catch (_) {}
     }
@@ -306,12 +342,17 @@ export const getUserById = async (req: Request, res: Response) => {
       level: user.level || 1,
       richLevel: richLv,
       charmLevel: charmLv,
+      wealthLevel: richLv,
+      wealthProgress: wealthProg,
+      charmProgress: charmProg,
+      wealthExp: user.wealthExp || 0,
+      charmExp: user.charmExp || 0,
       monthlySend: user.monthlySend || (user.coins ? `${(user.coins / 1000).toFixed(0)}K` : '0'),
       monthlyReceived: user.monthlyReceived || (user.beans ? `${(user.beans / 1000).toFixed(1)}K` : '0'),
       coins: user.coins || 0,
       beans: user.beans || 0,
-      followers: user.followers !== undefined && user.followers !== null ? user.followers : 0,
-      following: user.following !== undefined && user.following !== null ? user.following : 0,
+      followers: uniqueFollowers.length,
+      following: uniqueFollowing.length,
       isFollowing: isRequesterFollowing,
       followingList: user.followingList || [],
       friends: mutualFriendsCount,
@@ -917,21 +958,15 @@ export const toggleFollowUser = async (req: Request, res: Response) => {
     const newFollowingState = !alreadyFollowing;
 
     if (newFollowingState) {
-      // Follow action: add target to follower's followingList
+      // Follow action: add canonical targetId to follower's followingList
       if (followerUser) {
         if (!followerUser.followingList.includes(targetId)) {
           followerUser.followingList.push(targetId);
         }
-        if (targetUserIdStr && !followerUser.followingList.includes(targetUserIdStr)) {
-          followerUser.followingList.push(targetUserIdStr);
-        }
       }
-      // Add follower to target's followersList
+      // Add canonical followerId to target's followersList
       if (followerId && !targetUser.followersList.includes(followerId)) {
         targetUser.followersList.push(followerId);
-      }
-      if (followerUserIdStr && !targetUser.followersList.includes(followerUserIdStr)) {
-        targetUser.followersList.push(followerUserIdStr);
       }
     } else {
       // Unfollow action: remove target from follower's followingList
@@ -948,7 +983,9 @@ export const toggleFollowUser = async (req: Request, res: Response) => {
       }
     }
 
-    // Update counts
+    // Deduplicate lists before saving counts
+    targetUser.followersList = Array.from(new Set(targetUser.followersList));
+    targetUser.followingList = Array.from(new Set(targetUser.followingList));
     targetUser.followers = targetUser.followersList.length;
     targetUser.following = targetUser.followingList.length;
 
@@ -966,6 +1003,8 @@ export const toggleFollowUser = async (req: Request, res: Response) => {
     let myFriendsCount = 0;
     let myFollowingCount = 0;
     if (followerUser) {
+      followerUser.followersList = Array.from(new Set(followerUser.followersList));
+      followerUser.followingList = Array.from(new Set(followerUser.followingList));
       followerUser.followers = followerUser.followersList.length;
       followerUser.following = followerUser.followingList.length;
       followerUser.friends = calcMutualFriends(followerUser);
@@ -986,6 +1025,203 @@ export const toggleFollowUser = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to toggle follow status');
+  }
+};
+
+/**
+ * Get user social relations (followers, following, friends, visitors)
+ */
+export const getUserRelations = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const type = ((req.query.type as string) || 'followers').toLowerCase(); // 'followers' | 'following' | 'friends' | 'visitors'
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 30));
+    const skip = (page - 1) * limit;
+
+    // 1. Identify target profile user
+    let targetUser: any = null;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      targetUser = await User.findById(id).lean();
+    }
+    if (!targetUser && !isNaN(Number(id))) {
+      targetUser = await User.findOne({ userId: Number(id) }).lean();
+    }
+    if (!targetUser) {
+      targetUser = await User.findOne({ username: id }).lean();
+    }
+    if (!targetUser) {
+      return responses.notFound(res, 'Target user not found');
+    }
+
+    // 2. Identify requester user (to compute isFollowing / isFriend relative to viewer)
+    const currentRequesterId = (req.query.currentUserId as string) || (req as any).user?.id || (req as any).user?._id;
+    let requesterUser: any = null;
+    if (currentRequesterId) {
+      if (mongoose.Types.ObjectId.isValid(currentRequesterId)) {
+        requesterUser = await User.findById(currentRequesterId).lean();
+      }
+      if (!requesterUser && !isNaN(Number(currentRequesterId))) {
+        requesterUser = await User.findOne({ userId: Number(currentRequesterId) }).lean();
+      }
+      if (!requesterUser) {
+        requesterUser = await User.findOne({ username: currentRequesterId }).lean();
+      }
+    }
+
+    const requesterFollowingSet = new Set<string>(
+      (requesterUser?.followingList || []).map((x: any) => x.toString())
+    );
+    const requesterIdStr = requesterUser ? requesterUser._id.toString() : '';
+    const requesterUserIdNumStr = requesterUser && requesterUser.userId !== undefined ? requesterUser.userId.toString() : '';
+
+    const targetFollowingList: string[] = (targetUser.followingList || []).map((x: any) => x.toString());
+    const targetFollowersList: string[] = (targetUser.followersList || []).map((x: any) => x.toString());
+    const targetVisitorsList: Array<{ userId: string; visitedAt: Date }> = targetUser.visitorsList || [];
+
+    let targetIdsToFetch: string[] = [];
+    const visitorTimestampMap: Record<string, Date> = {};
+
+    if (type === 'following') {
+      targetIdsToFetch = targetFollowingList;
+    } else if (type === 'followers') {
+      targetIdsToFetch = targetFollowersList;
+    } else if (type === 'friends') {
+      // Mutual follow: targetUser follows them AND they follow targetUser
+      const followerSet = new Set(targetFollowersList);
+      targetIdsToFetch = targetFollowingList.filter((fId) => followerSet.has(fId));
+      if (targetIdsToFetch.length === 0 && targetFollowingList.length > 0) {
+        // Fallback: check database directly for mutual follows
+        const mutualUsers = await User.find({
+          $or: [
+            { _id: { $in: targetFollowingList.filter((fId: string) => mongoose.Types.ObjectId.isValid(fId)) } },
+            { userId: { $in: targetFollowingList.map(Number).filter((n: number) => !isNaN(n)) } },
+          ],
+          followingList: { $in: [targetUser._id.toString(), String(targetUser.userId)] },
+        }).select('_id').lean();
+        targetIdsToFetch = mutualUsers.map((m: any) => m._id.toString());
+      }
+    } else if (type === 'visitors') {
+      for (const item of targetVisitorsList) {
+        if (item.userId) {
+          const idStr = item.userId.toString();
+          targetIdsToFetch.push(idStr);
+          if (!visitorTimestampMap[idStr]) {
+            visitorTimestampMap[idStr] = item.visitedAt || new Date();
+          }
+        }
+      }
+    }
+
+    // Deduplicate IDs
+    const uniqueIds = Array.from(new Set(targetIdsToFetch));
+
+    if (uniqueIds.length === 0) {
+      return responses.ok(res, 'Relations fetched successfully', {
+        type,
+        total: 0,
+        page,
+        limit,
+        hasMore: false,
+        users: [],
+      });
+    }
+
+    // Query matched users from DB to verify existence and deduplicate by real _id
+    const idQueries: any[] = [];
+    for (const rawId of uniqueIds) {
+      if (mongoose.Types.ObjectId.isValid(rawId)) {
+        idQueries.push({ _id: rawId });
+      }
+      if (!isNaN(Number(rawId))) {
+        idQueries.push({ userId: Number(rawId) });
+      }
+      idQueries.push({ username: rawId });
+    }
+
+    const fetchedUsers = await User.find({ $or: idQueries })
+      .select('_id userId username fullName avatar bio gender age country richLevel charmLevel wealthExp charmExp equippedFrame followers following followingList')
+      .lean();
+
+    // Map fetched users by their identifier for fast lookup
+    const userMap: Record<string, any> = {};
+    for (const u of fetchedUsers) {
+      userMap[u._id.toString()] = u;
+      if (u.userId !== undefined) {
+        userMap[u.userId.toString()] = u;
+      }
+      userMap[u.username] = u;
+    }
+
+    // Preserve the original ordering of uniqueIds and deduplicate by real user _id
+    const allOrderedUsers: any[] = [];
+    const addedDbIds = new Set<string>();
+
+    for (const idStr of uniqueIds) {
+      const u = userMap[idStr];
+      if (u && !addedDbIds.has(u._id.toString())) {
+        addedDbIds.add(u._id.toString());
+        allOrderedUsers.push(u);
+      }
+    }
+
+    const total = allOrderedUsers.length;
+    const paginatedRawUsers = allOrderedUsers.slice(skip, skip + limit);
+
+    const orderedUsers: any[] = [];
+    for (const u of paginatedRawUsers) {
+      const uIdStr = u._id.toString();
+      const uUserIdStr = u.userId !== undefined ? u.userId.toString() : '';
+
+      // Check relationship to requester
+      const isFollowing = requesterFollowingSet.has(uIdStr) || (uUserIdStr !== '' && requesterFollowingSet.has(uUserIdStr));
+      const isFollowedBy = (u.followingList || []).some((fid: string) => fid === requesterIdStr || (requesterUserIdNumStr !== '' && fid === requesterUserIdNumStr));
+      const isFriend = isFollowing && isFollowedBy;
+
+      // Frame URL normalization
+      let frameUrl: string | null = null;
+      if (u.equippedFrame) {
+        if (typeof u.equippedFrame === 'string') {
+          frameUrl = u.equippedFrame;
+        } else if (typeof u.equippedFrame === 'object') {
+          frameUrl = u.equippedFrame.image || u.equippedFrame.previewUrl || null;
+        }
+      }
+
+      orderedUsers.push({
+        id: u._id.toString(),
+        _id: u._id.toString(),
+        userId: u.userId,
+        username: u.username,
+        fullName: u.fullName || u.username,
+        avatar: u.avatar || null,
+        gender: u.gender || 'Male',
+        age: u.age || 20,
+        country: u.country || 'Bangladesh',
+        bio: u.bio || '',
+        richLevel: u.richLevel || 1,
+        charmLevel: u.charmLevel || 1,
+        wealthExp: u.wealthExp || 0,
+        charmExp: u.charmExp || 0,
+        equippedFrameUrl: frameUrl,
+        followersCount: u.followers || 0,
+        followingCount: u.following || 0,
+        isFollowing,
+        isFriend,
+        visitedAt: visitorTimestampMap[uIdStr] || visitorTimestampMap[uUserIdStr] || null,
+      });
+    }
+
+    return responses.ok(res, 'Relations fetched successfully', {
+      type,
+      total,
+      page,
+      limit,
+      hasMore: skip + paginatedRawUsers.length < total,
+      users: orderedUsers,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to fetch user relations');
   }
 };
 

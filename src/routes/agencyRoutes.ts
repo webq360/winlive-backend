@@ -13,6 +13,7 @@ import {
   getAgencyPendingHosts,
   approveHostJoinRequest,
   rejectHostJoinRequest,
+  removeHostFromAgency,
   requestJoinBD,
   cancelBDJoinRequest,
 } from '../controllers/agencyController';
@@ -36,6 +37,7 @@ router.post('/cancel-bd-join', authMiddleware as any, cancelBDJoinRequest);
 router.get('/hosts/pending', authMiddleware as any, getAgencyPendingHosts);
 router.post('/hosts/:hostUserId/approve', authMiddleware as any, approveHostJoinRequest);
 router.post('/hosts/:hostUserId/reject', authMiddleware as any, rejectHostJoinRequest);
+router.post('/hosts/:hostUserId/remove', authMiddleware as any, removeHostFromAgency);
 
 // ==========================================
 // Admin Dashboard Endpoints

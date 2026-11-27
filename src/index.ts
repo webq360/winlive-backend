@@ -41,6 +41,7 @@ import rankingRoutes from './routes/rankingRoutes';
 import employeeRoutes from './routes/employeeRoutes';
 import userDashboardRoutes from './routes/userDashboardRoutes';
 import settingRoutes from './routes/settingRoutes';
+import salaryRoutes from './routes/salaryRoutes';
 import { getMomentWebPreview } from './controllers/momentController';
 
 // Load environment variables
@@ -211,6 +212,7 @@ app.use('/api/app-management/daily-tasks', dailyTaskRoutes);
 app.use('/api/rankings', rankingRoutes);
 app.use('/api/employees', employeeRoutes);
 app.use('/employees', employeeRoutes); // Fallback alias
+app.use('/api/salary', salaryRoutes);
 app.use('/api/user/dashboard', userDashboardRoutes);
 app.use('/user/dashboard', userDashboardRoutes); // Fallback alias
 

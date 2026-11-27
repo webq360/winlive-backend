@@ -89,14 +89,14 @@ export const getAllPaymentMethods = async (req: Request, res: Response): Promise
       ];
     }
 
-    let methods = await PaymentMethod.find(filter).sort({ sortOrder: 1, createdAt: -1 });
+    let methods = await PaymentMethod.find(filter).sort({ sortOrder: 1, createdAt: 1 });
 
     // Fallback if specific country has no custom methods configured yet
     if (methods.length === 0 && country && country !== 'all') {
       const fallbackFilter: any = {};
       if (status && status !== 'all') fallbackFilter.isActive = status === 'active';
       if (walletType && walletType !== 'all') fallbackFilter.walletType = walletType;
-      methods = await PaymentMethod.find(fallbackFilter).sort({ sortOrder: 1, createdAt: -1 });
+      methods = await PaymentMethod.find(fallbackFilter).sort({ sortOrder: 1, createdAt: 1 });
     }
 
     let dateFilter: { start?: Date; end?: Date } | undefined;
@@ -275,7 +275,7 @@ export const createPaymentMethod = async (req: Request, res: Response): Promise<
       instructions: instructions?.trim() || '',
       isActive: Boolean(isActive),
       isDefault: Boolean(isDefault),
-      sortOrder: Number(sortOrder) || 0,
+      sortOrder: isNaN(Number(sortOrder)) ? 0 : Number(sortOrder),
       totalReceived: 0,
       totalWithdrawn: 0,
       currentBalance: 0,
@@ -343,7 +343,7 @@ export const updatePaymentMethod = async (req: Request, res: Response): Promise<
     if (instructions !== undefined) method.instructions = instructions.trim();
     if (isActive !== undefined) method.isActive = Boolean(isActive);
     if (isDefault !== undefined) method.isDefault = Boolean(isDefault);
-    if (sortOrder !== undefined) method.sortOrder = Number(sortOrder) || 0;
+    if (sortOrder !== undefined) method.sortOrder = isNaN(Number(sortOrder)) ? 0 : Number(sortOrder);
 
     await method.save();
 

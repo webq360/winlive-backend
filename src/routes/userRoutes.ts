@@ -12,6 +12,7 @@ import {
   deleteAdminHost,
   toggleFollowUser,
   getUserContributors,
+  getUserRelations,
   toggleBlockUser,
   checkBlockStatus,
   submitUserReport,
@@ -27,6 +28,7 @@ router.get('/', getUsers);
 router.get('/hosts', getAdminHosts);
 router.delete('/hosts/:id', authMiddleware as any, adminOnly as any, deleteAdminHost);
 router.get('/:id', getUserById);
+router.get('/:id/relations', getUserRelations);
 router.get('/:id/contributors', getUserContributors);
 router.get('/:id/block-status', optionalAuth, checkBlockStatus);
 router.get('/:id/preferences', optionalAuth, getUserPreferences);

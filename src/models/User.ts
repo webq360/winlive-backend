@@ -19,6 +19,8 @@ interface IUserDocument extends Document {
   level: number;
   richLevel?: number;
   charmLevel?: number;
+  wealthExp?: number;
+  charmExp?: number;
   monthlySend?: string;
   monthlyReceived?: string;
   coins: number;
@@ -28,6 +30,10 @@ interface IUserDocument extends Document {
   friends?: number;
   visited?: number;
   visitors?: number;
+  visitorsList?: Array<{
+    userId: string;
+    visitedAt: Date;
+  }>;
   followingList?: string[];
   followersList?: string[];
   vipStatus: 'none' | 'silver' | 'gold' | 'platinum' | 'diamond';
@@ -220,6 +226,16 @@ const userSchema = new Schema<IUserDocument>(
       type: Number,
       default: 1,
     },
+    wealthExp: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    charmExp: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     monthlySend: {
       type: String,
       default: '114K',
@@ -262,6 +278,15 @@ const userSchema = new Schema<IUserDocument>(
       type: Number,
       default: 0,
       min: 0,
+    },
+    visitorsList: {
+      type: [
+        {
+          userId: { type: String, required: true },
+          visitedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
     },
     followingList: {
       type: [String],

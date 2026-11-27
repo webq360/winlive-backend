@@ -683,6 +683,7 @@ export const giftMoment = async (req: Request, res: Response): Promise<void> => 
 
     // 3. Deduct coins from sender
     senderUser.coins = senderCoinsBefore - coinAmount;
+    senderUser.wealthExp = (senderUser.wealthExp || 0) + coinAmount;
     await senderUser.save();
 
     // Record wallet transaction for sender (gift_send)
@@ -727,6 +728,7 @@ export const giftMoment = async (req: Request, res: Response): Promise<void> => 
       if (creatorUser) {
         const creatorBeansBefore = creatorUser.beans || 0;
         creatorUser.beans = creatorBeansBefore + coinAmount;
+        creatorUser.charmExp = (creatorUser.charmExp || 0) + coinAmount;
         await creatorUser.save();
         creatorBeansAfter = creatorUser.beans;
 

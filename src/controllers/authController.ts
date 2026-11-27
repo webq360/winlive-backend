@@ -1,11 +1,25 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { User } from '../models/User';
 import { Admin } from '../models/Admin';
 import { Staff } from '../models/Staff';
 import { Agency } from '../models/Agency';
+import { Room } from '../models/Room';
+import { GameHistory } from '../models/GameHistory';
+import { SalaryTier } from '../models/SalaryTier';
+import { WalletTransaction } from '../models/WalletTransaction';
+import { Report } from '../models/Report';
+import { Message } from '../models/Message';
 import { CoinSellerApplication } from '../models/CoinSellerApplication';
 import { generateTokens } from '../utils/jwt';
 import { responses } from '../utils/response';
+import { calculateLevelFromExp } from '../utils/levelHelper';
+import {
+  ensureHostPolicyTiersSeeded,
+  normalizeHostTier,
+  computeHostRegistrationDays,
+  resolveHostSalaryTier,
+} from '../utils/hostSalaryHelper';
 import { asyncHandler } from '../middleware/errorHandler';
 import { IJWTPayload } from '../types';
 import {
@@ -647,14 +661,35 @@ export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
   // Dynamic mutual friends calculation
   if (user.followingList && user.followersList && Array.isArray(user.followingList) && Array.isArray(user.followersList)) {
     const followingSet = new Set(user.followingList);
-    userObj.friends = user.followersList.filter((id: string) => followingSet.has(id)).length;
-    userObj.followers = user.followersList.length;
-    userObj.following = user.followingList.length;
+    const followerSet = new Set(user.followersList);
+    userObj.friends = Array.from(followerSet).filter((id: string) => followingSet.has(id)).length;
+    userObj.followers = followerSet.size;
+    userObj.following = followingSet.size;
   }
 
   // Ensure host verification status is strictly preserved
   userObj.isVerifiedHost = user.verificationStatus === 'verified' || !!user.isVerifiedHost;
   userObj.verificationStatus = user.verificationStatus || (userObj.isVerifiedHost ? 'verified' : 'unverified');
+
+  // Dynamically calculate wealth level & charm level from DB level configs
+  try {
+    const wealthCalc = await calculateLevelFromExp(user.wealthExp || 0, 'wealth');
+    const charmCalc = await calculateLevelFromExp(user.charmExp || 0, 'charm');
+    userObj.richLevel = wealthCalc.levelNumber;
+    userObj.charmLevel = charmCalc.levelNumber;
+    userObj.wealthLevel = wealthCalc.levelNumber;
+    userObj.wealthProgress = wealthCalc.progress;
+    userObj.charmProgress = charmCalc.progress;
+
+    if (user.richLevel !== wealthCalc.levelNumber || user.charmLevel !== charmCalc.levelNumber) {
+      user.richLevel = wealthCalc.levelNumber;
+      user.charmLevel = charmCalc.levelNumber;
+      await user.save();
+    }
+  } catch (err) {
+    userObj.richLevel = user.richLevel ?? 0;
+    userObj.charmLevel = user.charmLevel ?? 0;
+  }
 
   return responses.ok(res, 'User fetched successfully', userObj);
 });
@@ -1312,9 +1347,16 @@ export const getAgencyList = asyncHandler(async (req: Request, res: Response) =>
 
       return {
         code: a.agencyCode,
+        agencyCode: a.agencyCode,
         name: a.agencyName,
+        agencyName: a.agencyName,
         logo: a.logo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
         leader: a.ownerName || 'Agency Owner',
+        ownerName: a.ownerName || 'Agency Owner',
+        ownerId: a.ownerId?.toString() || '',
+        ownerUserId: a.ownerUserId || '',
+        whatsapp: a.whatsapp || a.ownerPhone || '',
+        ownerPhone: a.ownerPhone || '',
         membersCount: Math.max(activeHosts, a.totalHosts || 0),
         commissionRate: `${a.commissionRate || 20}%`,
         tag: a.status === 'approved' ? 'Verified Agency ⭐' : 'Partner Agency',
@@ -1410,17 +1452,13 @@ export const leaveAgency = asyncHandler(async (req: any, res: Response) => {
     return responses.notFound(res, 'User not found');
   }
 
-  const previousAgency = user.agencyName || 'Agency';
-  const wasApproved = user.agencyJoinStatus === 'approved';
-
-  if (wasApproved && user.agencyCode) {
-    const remainingHosts = await User.countDocuments({
-      agencyCode: user.agencyCode,
-      agencyJoinStatus: 'approved',
-      _id: { $ne: user._id },
-    });
-    await Agency.updateOne({ agencyCode: user.agencyCode }, { $set: { totalHosts: remainingHosts } });
+  // Hosts who are already approved members of an agency cannot leave unilaterally.
+  // Only the agency owner/admin can release or remove a host.
+  if (user.agencyJoinStatus === 'approved') {
+    return responses.badRequest(res, 'Approved hosts cannot leave an agency. You must be removed by the agency owner.');
   }
+
+  const previousAgency = user.agencyName || 'Agency';
 
   user.agencyCode = undefined;
   user.agencyName = undefined;
@@ -1434,7 +1472,7 @@ export const leaveAgency = asyncHandler(async (req: any, res: Response) => {
   const userObj = user.toObject();
   delete (userObj as any).password;
 
-  return responses.ok(res, `Successfully unbound from ${previousAgency}.`, {
+  return responses.ok(res, `Successfully canceled application to ${previousAgency}.`, {
     user: userObj,
   });
 });
@@ -1459,17 +1497,625 @@ export const getHostCenterData = asyncHandler(async (req: any, res: Response) =>
     daysJoined = Math.floor(diffTime / (1000 * 60 * 60 * 24));
   }
 
-  // Count real invited hosts/users under this creator
-  const invitedHostsCount = await User.countDocuments({
+  // Ensure user's referral code exists
+  if (!user.referralCode) {
+    user.referralCode = `WIN${user.userId || 110000}`;
+    await user.save();
+  }
+  const referralCode = user.referralCode;
+
+  // 1. Query real invited users under this host (supports WIN-code, numeric userId, or ObjectId)
+  const invitedFilters: any[] = [
+    { referredBy: referralCode },
+    { referredBy: user._id.toString() },
+  ];
+  if (user.userId) {
+    invitedFilters.push({ referredBy: String(user.userId) });
+  }
+
+  const [invitedDocs, invitedHostsCount] = await Promise.all([
+    User.find({ $or: invitedFilters })
+      .select('_id userId username fullName avatar gender level joinedDate createdAt coins beans')
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean(),
+    User.countDocuments({ $or: invitedFilters }),
+  ]);
+
+  // 2. Query host's active/latest voice room & enrich Room Partners (roomAdmins)
+  const hostRoom = await Room.findOne({
     $or: [
-      { referredBy: user._id },
-      { referralCode: user.userId?.toString() },
+      { host: user._id },
+      { owner: user._id },
+      ...(user.userId ? [{ 'hostInfo.displayId': String(user.userId) }] : []),
     ],
+  })
+    .sort({ updatedAt: -1 })
+    .select('roomId title roomAdmins topFans viewers seats messages isLive startedAt')
+    .lean();
+
+  const roomPartners = await enrichRoomPartnersList(hostRoom?.roomAdmins || []);
+
+  // 3. Query real Effective Gamers from GameHistory across invited users & host's room network
+  let effectiveGamersList: any[] = [];
+  const gamerUserIdSet = new Set<string>();
+  try {
+    const invitedIdSet = new Set<string>();
+    const partnerIdSet = new Set<string>();
+    const networkObjectIds: mongoose.Types.ObjectId[] = [];
+    const networkNumericIds: string[] = [];
+
+    const addNetworkId = (rawId: any, numericId?: any) => {
+      if (rawId && mongoose.Types.ObjectId.isValid(String(rawId))) {
+        const oidStr = String(rawId);
+        if (!networkObjectIds.some((o) => o.toString() === oidStr)) {
+          networkObjectIds.push(new mongoose.Types.ObjectId(oidStr));
+        }
+      }
+      if (numericId && String(numericId).trim().length > 0) {
+        const nStr = String(numericId).trim();
+        if (!networkNumericIds.includes(nStr)) {
+          networkNumericIds.push(nStr);
+        }
+      }
+    };
+
+    for (const inv of invitedDocs) {
+      invitedIdSet.add(inv._id.toString());
+      if (inv.userId) invitedIdSet.add(String(inv.userId));
+      addNetworkId(inv._id, inv.userId);
+    }
+    for (const rp of roomPartners) {
+      if (rp.id) partnerIdSet.add(String(rp.id));
+      if (rp.userId) partnerIdSet.add(String(rp.userId));
+      addNetworkId(rp.id, rp.userId);
+    }
+    for (const tf of (hostRoom?.topFans || [])) {
+      addNetworkId((tf as any).userId, (tf as any).userId);
+    }
+    for (const v of (hostRoom?.viewers || [])) {
+      addNetworkId(v, v);
+    }
+
+    if (networkObjectIds.length > 0 || networkNumericIds.length > 0) {
+      const matchOr: any[] = [];
+      if (networkObjectIds.length > 0) matchOr.push({ userId: { $in: networkObjectIds } });
+      if (networkNumericIds.length > 0) matchOr.push({ userNumericId: { $in: networkNumericIds } });
+
+      const gamerAgg = await GameHistory.aggregate([
+        { $match: { $or: matchOr } },
+        { $sort: { createdAt: -1 } },
+        {
+          $group: {
+            _id: { $ifNull: ['$userId', '$userNumericId'] },
+            userNumericId: { $first: '$userNumericId' },
+            userName: { $first: '$userName' },
+            userAvatar: { $first: '$userAvatar' },
+            gamesPlayed: { $sum: 1 },
+            totalBetCoins: { $sum: '$totalAddCoin' },
+            totalWinCoins: { $sum: '$winnerCoinMinus' },
+            favoriteGame: { $first: '$gameName' },
+            lastPlayedAt: { $max: '$createdAt' },
+          },
+        },
+        { $sort: { totalBetCoins: -1, gamesPlayed: -1 } },
+        { $limit: 50 },
+      ]);
+
+      effectiveGamersList = await Promise.all(
+        gamerAgg.map(async (g: any) => {
+          const idKey = g._id ? String(g._id) : '';
+          const numKey = g.userNumericId ? String(g.userNumericId) : '';
+          let gamerUser: any = null;
+          if (idKey && mongoose.Types.ObjectId.isValid(idKey)) {
+            gamerUser = await User.findById(idKey)
+              .select('_id userId fullName username avatar gender level')
+              .lean();
+          } else if (numKey) {
+            const numVal = Number(numKey);
+            gamerUser = await User.findOne(
+              !isNaN(numVal) && numVal > 0 ? { userId: numVal } : { username: numKey }
+            )
+              .select('_id userId fullName username avatar gender level')
+              .lean();
+          }
+
+          const resolvedId = gamerUser?._id?.toString() || idKey;
+          const resolvedNumeric = gamerUser?.userId ? String(gamerUser.userId) : numKey;
+          if (resolvedId) gamerUserIdSet.add(resolvedId);
+          if (resolvedNumeric) gamerUserIdSet.add(resolvedNumeric);
+
+          const source =
+            invitedIdSet.has(resolvedId) || invitedIdSet.has(resolvedNumeric)
+              ? 'Invited'
+              : partnerIdSet.has(resolvedId) || partnerIdSet.has(resolvedNumeric)
+              ? 'Room Partner'
+              : 'Room Player';
+
+          return {
+            id: resolvedId,
+            userId: resolvedNumeric || resolvedId,
+            name: gamerUser?.fullName || gamerUser?.username || g.userName || 'Gamer',
+            avatar: gamerUser?.avatar || g.userAvatar || '',
+            gender: gamerUser?.gender || 'Male',
+            level: gamerUser?.level || 1,
+            gamesPlayed: g.gamesPlayed || 0,
+            totalBetCoins: g.totalBetCoins || 0,
+            totalWinCoins: g.totalWinCoins || 0,
+            favoriteGame: g.favoriteGame || 'Game',
+            lastPlayedAt: g.lastPlayedAt ? new Date(g.lastPlayedAt).toISOString().split('T')[0] : null,
+            source,
+          };
+        })
+      );
+    }
+  } catch (gamerErr) {
+    console.error('Error aggregating effective gamers in getHostCenterData:', gamerErr);
+  }
+
+  const invitedUsers = invitedDocs.map((inv: any) => {
+    const invId = inv._id.toString();
+    const invNumId = inv.userId ? String(inv.userId) : '';
+    const joined = inv.joinedDate || inv.createdAt;
+    return {
+      id: invId,
+      userId: invNumId || invId,
+      name: inv.fullName || inv.username || 'User',
+      username: inv.username || '',
+      avatar: inv.avatar || '',
+      gender: inv.gender || 'Male',
+      level: inv.level || 1,
+      joinedDate: joined ? new Date(joined).toISOString().split('T')[0] : null,
+      isGamer: gamerUserIdSet.has(invId) || (invNumId ? gamerUserIdSet.has(invNumId) : false),
+    };
   });
 
   const totalBeans = user.beans || 0;
-  const targetBeans = 50000;
-  const neededBeans = Math.max(0, targetBeans - totalBeans);
+
+  // Fetch active host salary tiers dynamically from DB (auto-seeds official 13-level policy if empty)
+  await ensureHostPolicyTiersSeeded();
+  const rawHostTiers = await SalaryTier.find({ targetType: 'host', isActive: true })
+    .sort({ order: 1, minIncome7Days: -1, minBeansReceived: -1 })
+    .lean();
+  const hostTiers = rawHostTiers.map(normalizeHostTier);
+
+  const formatShortNum = (value: number): string => {
+    const v = Number(value) || 0;
+    if (v <= 0) return '0';
+    if (v < 100) return `${Math.round(v)}`;
+    if (v < 100000) {
+      const f = (v / 1000).toFixed(1);
+      return `${f.endsWith('.0') ? f.slice(0, -2) : f}k`;
+    }
+    if (v < 1000000000) {
+      const f = (v / 1000000).toFixed(1);
+      return `${f.endsWith('.0') ? f.slice(0, -2) : f}M`;
+    }
+    if (v < 1000000000000) {
+      const f = (v / 1000000000).toFixed(1);
+      return `${f.endsWith('.0') ? f.slice(0, -2) : f}B`;
+    }
+    const f = (v / 1000000000000).toFixed(1);
+    return `${f.endsWith('.0') ? f.slice(0, -2) : f}T`;
+  };
+
+  // Calculate monthly cycle days remaining
+  const now = new Date();
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const cycleDaysLeft = Math.max(1, daysInMonth - now.getDate());
+
+  // Aggregate Top 5 Gifters / Supporters from real WalletTransactions
+  let topGifters: any[] = [];
+  try {
+    const gifterAgg = await WalletTransaction.aggregate([
+      {
+        $match: {
+          userId: user._id,
+          transactionType: 'gift_receive',
+        },
+      },
+      {
+        $group: {
+          _id: '$metadata.senderId',
+          senderName: { $first: '$metadata.senderName' },
+          totalAmount: { $sum: '$amount' },
+        },
+      },
+      { $sort: { totalAmount: -1 } },
+      { $limit: 5 },
+    ]);
+
+    topGifters = await Promise.all(
+      gifterAgg.map(async (g) => {
+        let senderUser: any = null;
+        const rawSenderId = g._id ? String(g._id).trim() : '';
+
+        if (rawSenderId) {
+          const orConds: any[] = [];
+          if (mongoose.Types.ObjectId.isValid(rawSenderId)) {
+            orConds.push({ _id: rawSenderId });
+          }
+          const numId = Number(rawSenderId);
+          if (!isNaN(numId) && numId > 0) {
+            orConds.push({ userId: numId });
+          }
+          orConds.push({ username: rawSenderId });
+          senderUser = await User.findOne({ $or: orConds })
+            .select('_id userId avatar username fullName gender equippedFrame level')
+            .lean();
+        } else if (g.senderName) {
+          senderUser = await User.findOne({
+            $or: [{ username: g.senderName }, { fullName: g.senderName }],
+          })
+            .select('_id userId avatar username fullName gender equippedFrame level')
+            .lean();
+        }
+
+        return {
+          id: senderUser?._id?.toString() || rawSenderId || '',
+          userId: senderUser?.userId ? String(senderUser.userId) : rawSenderId || '',
+          username: senderUser?.username || '',
+          name: senderUser?.fullName || senderUser?.username || g.senderName || 'Top Fan',
+          avatar: senderUser?.avatar || '',
+          equippedFrame: senderUser?.equippedFrame || null,
+          gender: senderUser?.gender || 'Male',
+          level: senderUser?.level || 1,
+          totalBeans: g.totalAmount,
+        };
+      })
+    );
+  } catch (aggErr) {
+    console.error('Error aggregating top gifters in getHostCenterData:', aggErr);
+  }
+
+  // Aggregate real Gift Income (Last 7 days & full current year day-by-day) + Bonus/Earning logs
+  const todayDate = new Date();
+  const todayStr = todayDate.toISOString().split('T')[0];
+  const currentMonthPrefix = todayStr.slice(0, 7); // YYYY-MM
+  const startOfYear = new Date(todayDate.getFullYear(), 0, 1);
+  const sevenDaysAgoDate = new Date(todayDate);
+  sevenDaysAgoDate.setHours(0, 0, 0, 0);
+  sevenDaysAgoDate.setDate(sevenDaysAgoDate.getDate() - 6);
+  const sevenDaysAgoStr = sevenDaysAgoDate.toISOString().split('T')[0];
+
+  const dailyIncomeMap: Record<string, { giftIncome: number; dailyTaskReward: number; idolTaskReward: number }> = {};
+  let giftIncome7Days = 0;
+  let earnedBonusBeans = 0;
+
+  try {
+    const txAgg = await WalletTransaction.aggregate([
+      {
+        $match: {
+          userId: user._id,
+          transactionType: { $in: ['gift_receive', 'bonus', 'earning'] },
+          createdAt: { $gte: startOfYear },
+        },
+      },
+      {
+        $group: {
+          _id: {
+            date: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+            type: '$transactionType',
+          },
+          totalAmount: { $sum: '$amount' },
+        },
+      },
+    ]);
+
+    for (const row of txAgg) {
+      const d = row._id?.date;
+      const t = row._id?.type;
+      const amt = Number(row.totalAmount) || 0;
+      if (!d) continue;
+      if (!dailyIncomeMap[d]) {
+        dailyIncomeMap[d] = { giftIncome: 0, dailyTaskReward: 0, idolTaskReward: 0 };
+      }
+      if (t === 'gift_receive') {
+        dailyIncomeMap[d].giftIncome += amt;
+        if (d >= sevenDaysAgoStr) {
+          giftIncome7Days += amt;
+        }
+      } else if (t === 'bonus') {
+        dailyIncomeMap[d].dailyTaskReward += amt;
+        if (d.startsWith(currentMonthPrefix)) earnedBonusBeans += amt;
+      } else if (t === 'earning') {
+        dailyIncomeMap[d].idolTaskReward += amt;
+        if (d.startsWith(currentMonthPrefix)) earnedBonusBeans += amt;
+      }
+    }
+  } catch (txErr) {
+    console.error('Error aggregating host 7-day gift & daily income:', txErr);
+  }
+
+  // Real Work Duration Logs (Voice Mic + Video Live) from User.hostMetrics.dailyWorkLogs + ongoing session
+  const rawWorkLogs: Record<string, any> =
+    (user as any).hostMetrics?.dailyWorkLogs && typeof (user as any).hostMetrics.dailyWorkLogs === 'object'
+      ? { ...(user as any).hostMetrics.dailyWorkLogs }
+      : {};
+
+  // Include ongoing active mic / live duration for today if host is broadcasting right now
+  let activeOngoingMicMins = 0;
+  let activeOngoingLiveMins = 0;
+  if (hostRoom) {
+    if (hostRoom.isLive && hostRoom.startedAt) {
+      const diff = Math.round((Date.now() - new Date(hostRoom.startedAt).getTime()) / 60000);
+      if (diff > 0 && diff <= 960) activeOngoingLiveMins = diff;
+    }
+    const mySeat = (hostRoom.seats || []).find(
+      (s: any) =>
+        !s.isEmpty &&
+        s.userId &&
+        (s.userId.toString() === user._id.toString() || (user.userId && s.userId.toString() === String(user.userId))) &&
+        s.joinedAt
+    );
+    if (mySeat?.joinedAt) {
+      const diff = Math.round((Date.now() - new Date(mySeat.joinedAt).getTime()) / 60000);
+      if (diff > 0 && diff <= 960) activeOngoingMicMins = diff;
+    }
+  }
+
+  // Recompute real current month validDays, validHours & todayLiveMinutes
+  let totalMonthMinutes = 0;
+  let validDays = 0;
+  const allMonthDates = new Set<string>([
+    ...Object.keys(rawWorkLogs).filter((k) => k.startsWith(currentMonthPrefix)),
+    ...(activeOngoingMicMins > 0 || activeOngoingLiveMins > 0 ? [todayStr] : []),
+  ]);
+
+  for (const dKey of allMonthDates) {
+    const log = rawWorkLogs[dKey] || { micMinutes: 0, liveMinutes: 0 };
+    const micM = (Number(log.micMinutes) || 0) + (dKey === todayStr ? activeOngoingMicMins : 0);
+    const liveM = (Number(log.liveMinutes) || 0) + (dKey === todayStr ? activeOngoingLiveMins : 0);
+    const daySum = micM + liveM;
+    if (daySum > 0) {
+      totalMonthMinutes += daySum;
+      validDays += 1;
+    }
+  }
+  const validHours = Math.round((totalMonthMinutes / 60) * 10) / 10;
+
+  const todayWorkLog = rawWorkLogs[todayStr] || { micMinutes: 0, liveMinutes: 0 };
+  const todayMicMinutes = (Number(todayWorkLog.micMinutes) || 0) + activeOngoingMicMins;
+  const todayVideoLiveMinutes = (Number(todayWorkLog.liveMinutes) || 0) + activeOngoingLiveMins;
+  const todayLiveMinutes = todayMicMinutes + todayVideoLiveMinutes;
+  const todayGiftIncome = dailyIncomeMap[todayStr]?.giftIncome || 0;
+
+  // Build real 7-day Work Details array (Today back 6 days)
+  const workDetails7Days = Array.from({ length: 7 }, (_, idx) => {
+    const d = new Date(todayDate);
+    d.setDate(todayDate.getDate() - idx);
+    const dStr = d.toISOString().split('T')[0];
+    const log = rawWorkLogs[dStr] || { micMinutes: 0, liveMinutes: 0 };
+    const micMinutes = (Number(log.micMinutes) || 0) + (dStr === todayStr ? activeOngoingMicMins : 0);
+    const liveMinutes = (Number(log.liveMinutes) || 0) + (dStr === todayStr ? activeOngoingLiveMins : 0);
+    const giftIncome = dailyIncomeMap[dStr]?.giftIncome || 0;
+    return {
+      date: dStr,
+      micMinutes,
+      liveMinutes,
+      giftIncome,
+    };
+  });
+
+  // Query real violations / active reports against this host or their room
+  const violationTargetIds: string[] = [user._id.toString()];
+  if (user.userId) violationTargetIds.push(String(user.userId));
+  if (hostRoom?.roomId) violationTargetIds.push(String(hostRoom.roomId));
+
+  let activeViolations: any[] = [];
+  const dailyViolationMap: Record<string, number> = {};
+  try {
+    activeViolations = await Report.find({
+      reportedId: { $in: violationTargetIds },
+      status: { $ne: 'dismissed' },
+    })
+      .sort({ createdAt: -1 })
+      .limit(30)
+      .lean();
+    for (const v of activeViolations) {
+      if (v.createdAt) {
+        const dKey = new Date(v.createdAt).toISOString().split('T')[0];
+        dailyViolationMap[dKey] = (dailyViolationMap[dKey] || 0) + 1;
+      }
+    }
+  } catch (vErr) {
+    console.error('Error fetching host violations:', vErr);
+  }
+  const violationCount = activeViolations.length;
+
+  // Build unified dailyStatsMap for calendar date selection (full year + work logs + violations)
+  const dailyStatsMap: Record<string, any> = {};
+  const allDates = new Set<string>([
+    ...Object.keys(dailyIncomeMap),
+    ...Object.keys(rawWorkLogs),
+    ...Object.keys(dailyViolationMap),
+    todayStr,
+  ]);
+  for (const dKey of allDates) {
+    const inc = dailyIncomeMap[dKey] || { giftIncome: 0, dailyTaskReward: 0, idolTaskReward: 0 };
+    const wl = rawWorkLogs[dKey] || { micMinutes: 0, liveMinutes: 0 };
+    const micM = (Number(wl.micMinutes) || 0) + (dKey === todayStr ? activeOngoingMicMins : 0);
+    const liveM = (Number(wl.liveMinutes) || 0) + (dKey === todayStr ? activeOngoingLiveMins : 0);
+    dailyStatsMap[dKey] = {
+      giftIncome: inc.giftIncome,
+      dailyTaskReward: inc.dailyTaskReward,
+      idolTaskReward: inc.idolTaskReward,
+      totalBeans: inc.giftIncome + inc.dailyTaskReward + inc.idolTaskReward,
+      micMinutes: micM,
+      liveMinutes: liveM,
+      violationCount: dailyViolationMap[dKey] || 0,
+    };
+  }
+
+  // Resolve dynamic host tier from Admin-configured 7-day policy + 1-7Days registration boost
+  const hostAgeDays = computeHostRegistrationDays(user as any);
+  const resolvedSalary = resolveHostSalaryTier({
+    tiers: hostTiers,
+    giftIncome7Days,
+    hostAgeDays,
+  });
+  const currentTier = resolvedSalary.currentTier;
+  const nextTier = resolvedSalary.nextTier;
+  const targetBeans = resolvedSalary.targetIncome7Days;
+  const neededBeans = resolvedSalary.neededIncome7Days;
+  const hourlySalaryBeans = Number(currentTier?.hourlySalaryBeans) || 6000;
+  const salaryPerHour = `${formatShortNum(hourlySalaryBeans)}/h`;
+  const giftCommissionPercent = Number(currentTier?.giftCommissionPercent) || 60;
+  const dailyValidHours = Number(currentTier?.dailyValidHours) || 1;
+  const dailyValidMinutesTarget = Math.max(1, Math.round(dailyValidHours * 60));
+  const dailyRewardBeans = Number(currentTier?.dailyRewardBeans) || hourlySalaryBeans * dailyValidHours;
+  const dailyRewardUsd = Number(currentTier?.dailyRewardUsd) || Math.round((dailyRewardBeans / 100000) * 100) / 100;
+  const subsidyBonus = Number(currentTier?.targetBonusBeans) || dailyRewardBeans;
+
+  // Compute REAL daily interactions for Mission 3 ('Interact with 5 Viewers')
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const interactedUserIds = new Set<string>();
+  const selfIds = new Set<string>([user._id.toString(), ...(user.userId ? [String(user.userId)] : [])]);
+
+  if (hostRoom) {
+    for (const msg of (hostRoom.messages || [])) {
+      const msgTime = msg.createdAt ? new Date(msg.createdAt) : null;
+      const uid = msg.userId ? String(msg.userId) : '';
+      if (uid && !selfIds.has(uid) && (!msgTime || msgTime >= startOfToday)) {
+        interactedUserIds.add(uid);
+      }
+    }
+    for (const seat of (hostRoom.seats || [])) {
+      const uid = !seat.isEmpty && seat.userId ? String(seat.userId) : '';
+      if (uid && !selfIds.has(uid)) {
+        interactedUserIds.add(uid);
+      }
+    }
+    for (const viewerId of (hostRoom.viewers || [])) {
+      const uid = viewerId ? String(viewerId) : '';
+      if (uid && !selfIds.has(uid)) {
+        interactedUserIds.add(uid);
+      }
+    }
+  }
+  try {
+    const dmRecipients = await Message.distinct('recipientId', {
+      senderId: { $in: Array.from(selfIds) },
+      createdAt: { $gte: startOfToday },
+    });
+    for (const rid of dmRecipients) {
+      if (rid && !selfIds.has(String(rid))) {
+        interactedUserIds.add(String(rid));
+      }
+    }
+  } catch (dmErr) {
+    console.error('Error counting daily DM interactions:', dmErr);
+  }
+  const todayInteractionsCount = interactedUserIds.size;
+
+  // Daily Tasks with Claim Status for today (100% REAL progress & Admin policy rewards)
+  const claimedTasks: string[] = (user as any).hostMetrics?.claimedDailyTasks?.[todayStr] || [];
+  const giftTaskReward = Math.max(1500, Math.round(dailyRewardBeans * 0.25));
+  const todayViolationsCount = dailyViolationMap[todayStr] || 0;
+  const qualityTargetMins = 15;
+
+  const dailyTasks = [
+    {
+      key: 'live_1h',
+      title: `Stream ${dailyValidHours} Hour${dailyValidHours > 1 ? 's' : ''} Today (${currentTier?.name || 'Host'})`,
+      desc: `Streamed ${todayLiveMinutes}/${dailyValidMinutesTarget} mins today ($${dailyRewardUsd.toFixed(2)})`,
+      rewardBeans: dailyRewardBeans,
+      icon: '🎙️',
+      progress: Math.min(1.0, todayLiveMinutes / dailyValidMinutesTarget),
+      isCompleted: todayLiveMinutes >= dailyValidMinutesTarget,
+      isClaimed: claimedTasks.includes('live_1h'),
+    },
+    {
+      key: 'gift_target',
+      title: 'Receive 5k Diamonds from Gifts Today',
+      desc: `Received ${formatShortNum(todayGiftIncome)} / 5k Diamonds today`,
+      rewardBeans: giftTaskReward,
+      icon: '🎁',
+      progress: Math.min(1.0, todayGiftIncome / 5000),
+      isCompleted: todayGiftIncome >= 5000,
+      isClaimed: claimedTasks.includes('gift_target'),
+    },
+    {
+      key: 'chat_interact',
+      title: 'Interact with 5 Viewers Today',
+      desc: `Interacted with ${Math.min(todayInteractionsCount, 5)}/5 viewers in room or chat`,
+      rewardBeans: 500,
+      icon: '💬',
+      progress: Math.min(1.0, todayInteractionsCount / 5),
+      isCompleted: todayInteractionsCount >= 5,
+      isClaimed: claimedTasks.includes('chat_interact'),
+    },
+    {
+      key: 'stream_quality',
+      title: 'Clean & Stable 15m Broadcast',
+      desc:
+        todayViolationsCount > 0
+          ? `${todayViolationsCount} violation reported today`
+          : `Streamed ${Math.min(todayLiveMinutes, qualityTargetMins)}/${qualityTargetMins} mins with 0 violations`,
+      rewardBeans: 500,
+      icon: '⭐',
+      progress: todayViolationsCount > 0 ? 0 : Math.min(1.0, todayLiveMinutes / qualityTargetMins),
+      isCompleted: todayLiveMinutes >= qualityTargetMins && todayViolationsCount === 0,
+      isClaimed: claimedTasks.includes('stream_quality'),
+    },
+  ];
+
+  let agencyDetails: any = null;
+  if (hasAgency && user.agencyCode) {
+    const escapedCode = user.agencyCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const agencyDoc = await Agency.findOne({
+      agencyCode: { $regex: new RegExp(`^${escapedCode}$`, 'i') },
+    }).lean();
+
+    let ownerDoc: any = null;
+    if (agencyDoc?.ownerId) {
+      ownerDoc = await User.findById(agencyDoc.ownerId)
+        .select('_id userId fullName username avatar phone gender equippedFrame')
+        .lean();
+    } else if (agencyDoc?.ownerUserId) {
+      ownerDoc = await User.findOne({ userId: Number(agencyDoc.ownerUserId) || agencyDoc.ownerUserId })
+        .select('_id userId fullName username avatar phone gender equippedFrame')
+        .lean();
+    }
+
+    const whatsappNumber = agencyDoc?.whatsapp || agencyDoc?.ownerPhone || ownerDoc?.phone || '';
+    const rawAgencyLogo = (agencyDoc?.logo || user.agencyLogo || '').trim();
+    const hasCustomAgencyLogo =
+      rawAgencyLogo.length > 0 &&
+      rawAgencyLogo !== 'assets/icons/agency_application.png';
+
+    agencyDetails = {
+      code: agencyDoc?.agencyCode || user.agencyCode,
+      agencyCode: agencyDoc?.agencyCode || user.agencyCode,
+      name: agencyDoc?.agencyName || user.agencyName || 'My Agency',
+      agencyName: agencyDoc?.agencyName || user.agencyName || 'My Agency',
+      logo: hasCustomAgencyLogo ? rawAgencyLogo : null,
+      daysJoined: daysJoined,
+      ownerId: ownerDoc?._id?.toString() || agencyDoc?.ownerId?.toString() || '',
+      ownerName: agencyDoc?.ownerName || ownerDoc?.fullName || ownerDoc?.username || 'Agency Owner',
+      ownerUserId: agencyDoc?.ownerUserId || (ownerDoc?.userId ? String(ownerDoc.userId) : ''),
+      ownerAvatar: ownerDoc?.avatar || null,
+      ownerEquippedFrame: ownerDoc?.equippedFrame || null,
+      ownerGender: ownerDoc?.gender || 'Male',
+      ownerPhone: agencyDoc?.ownerPhone || ownerDoc?.phone || '',
+      whatsapp: whatsappNumber,
+      country: agencyDoc?.country || user.country || 'Bangladesh',
+      status: agencyDoc?.status || 'approved',
+      totalHosts: agencyDoc?.totalHosts || 1,
+      totalBeansReceived: totalBeans,
+      monthlyReceived: user.monthlyReceived || (totalBeans ? `${(totalBeans / 1000).toFixed(1)}K` : '0'),
+      joinDate: user.agencyJoinDate ? new Date(user.agencyJoinDate).toISOString().split('T')[0] : null,
+      hourlySalary: salaryPerHour,
+    };
+  }
+
+  const todayStats = dailyStatsMap[todayStr] || {
+    giftIncome: 0,
+    dailyTaskReward: 0,
+    idolTaskReward: 0,
+    totalBeans: 0,
+  };
 
   const hostCenterData = {
     isVerified,
@@ -1479,33 +2125,752 @@ export const getHostCenterData = asyncHandler(async (req: any, res: Response) =>
       username: user.username,
       fullName: user.fullName || user.username,
       avatar: user.avatar,
+      equippedFrame: user.equippedFrame,
+      beans: totalBeans,
+      coins: user.coins || 0,
     },
-    agency: hasAgency
+    agency: agencyDetails,
+    currentTier: currentTier || {
+      name: 'After 7 Days (forever)',
+      code: 'AFTER_7_DAYS',
+      tierGroup: 'newbie_boost',
+      badgeIcon: '🌱',
+      color: '#64748B',
+      giftCommissionPercent: 60,
+      hourlySalaryBeans: 6000,
+      dailyValidHours: 1,
+      dailyRewardBeans: 6000,
+      dailyRewardUsd: 0.06,
+      targetBonusBeans: 6000,
+      minActiveDays: 1,
+      minLiveHours: 1,
+    },
+    nextTier,
+    salaryTiers: hostTiers,
+    metrics: {
+      giftIncome7Days,
+      todayGiftIncome,
+      salaryPerHour,
+      hourlySalaryBeans,
+      dailyValidHours,
+      dailyRewardBeans,
+      dailyRewardUsd,
+      hostAgeDays,
+      isNewbieBoosted: resolvedSalary.isNewbieBoosted,
+      giftCommissionPercent,
+      subsidyBonus,
+      earnedBonusBeans,
+      invitedCount: invitedHostsCount,
+      roomPartnerCount: roomPartners.length,
+      effectiveGamers: effectiveGamersList.length,
+      beansTarget: targetBeans,
+      beansAchieved: giftIncome7Days,
+      neededBeans,
+      neededBeansText: nextTier
+        ? `${formatShortNum(neededBeans)} more Diamonds needed for Level ${nextTier.name} (${formatShortNum(nextTier.hourlySalaryBeans || 8000)}/h).`
+        : 'Maximum Level Reached! Highest hourly rate unlocked! 👑',
+      dailyTaskReward: todayStats.dailyTaskReward || dailyTasks.filter((t) => t.isClaimed).reduce((acc, t) => acc + t.rewardBeans, 0),
+      idolTaskReward: todayStats.idolTaskReward || 0,
+      totalDailyBeans: todayStats.totalBeans || 0,
+      violationCount,
+      todayViolationsCount,
+      todayInteractionsCount,
+      validDays,
+      targetValidDays:
+        currentTier?.minActiveDays && currentTier.minActiveDays > 0
+          ? currentTier.minActiveDays
+          : (nextTier?.minActiveDays || 7),
+      validHours,
+      targetValidHours:
+        currentTier?.minLiveHours && currentTier.minLiveHours > 0
+          ? currentTier.minLiveHours
+          : (nextTier?.minLiveHours || dailyValidHours * 7),
+      todayLiveMinutes,
+      cycleDaysLeft,
+    },
+    referralCode,
+    hostRoom: hostRoom
       ? {
-          code: user.agencyCode,
-          name: user.agencyName || 'My Agency',
-          logo: user.agencyLogo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-          daysJoined: daysJoined,
+          roomId: hostRoom.roomId,
+          title: hostRoom.title,
         }
       : null,
-    metrics: {
-      giftIncome7Days: totalBeans,
-      salaryPerHour: '2,500/h',
-      subsidyBonus: user.coins || 0,
-      invitedCount: invitedHostsCount,
-      roomPartnerCount: 0,
-      effectiveGamers: Math.floor(invitedHostsCount * 0.7),
-      beansTarget: targetBeans,
-      beansAchieved: totalBeans,
-      neededBeansText: neededBeans > 0 ? `${neededBeans.toLocaleString()} more Gold Beans needed for next tier.` : 'Target achieved! Highest hourly base pay unlocked!',
-      dailyTaskReward: 0,
-      idolTaskReward: 0,
-      violationCount: 0,
-    },
+    invitedUsers,
+    roomPartners,
+    effectiveGamersList,
+    workDetails7Days,
+    dailyStatsMap,
+    topGifters,
+    dailyTasks,
   };
 
   return responses.ok(res, 'Host center data retrieved successfully', hostCenterData);
 });
 
+/**
+ * Helper: Enrich roomAdmins list with live User profiles
+ */
+async function enrichRoomPartnersList(rawAdmins: any[]) {
+  return Promise.all(
+    (rawAdmins || []).map(async (admin: any) => {
+      const rawId = (admin.userId || '').toString().trim();
+      let partnerUser: any = null;
+      if (rawId) {
+        const orConds: any[] = [];
+        if (mongoose.Types.ObjectId.isValid(rawId)) {
+          orConds.push({ _id: rawId });
+        }
+        const numId = Number(rawId);
+        if (!isNaN(numId) && numId > 0) {
+          orConds.push({ userId: numId });
+        }
+        if (orConds.length > 0) {
+          partnerUser = await User.findOne({ $or: orConds })
+            .select('_id userId fullName username avatar gender level')
+            .lean();
+        }
+      }
+      return {
+        id: partnerUser?._id?.toString() || rawId,
+        targetUserId: rawId,
+        userId: partnerUser?.userId ? String(partnerUser.userId) : rawId,
+        name: partnerUser?.fullName || partnerUser?.username || admin.name || 'Room Partner',
+        avatar: partnerUser?.avatar || admin.avatar || '',
+        gender: partnerUser?.gender || 'Male',
+        level: partnerUser?.level || 1,
+        addedAt: admin.addedAt ? new Date(admin.addedAt).toISOString().split('T')[0] : null,
+      };
+    })
+  );
+}
 
+/**
+ * HOST CENTER: Add Room Partner (Room Admin) by User ID or username
+ * POST /api/auth/host/room-partners/add
+ */
+export const addHostRoomPartner = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const rawTarget = (req.body?.targetUserId || '').toString().trim();
 
+  if (!rawTarget) {
+    return responses.badRequest(res, 'Please enter a valid User ID or username');
+  }
+
+  const hostUser = await User.findById(userId);
+  if (!hostUser) {
+    return responses.notFound(res, 'Host user not found');
+  }
+
+  const room = await Room.findOne({
+    $or: [
+      { host: hostUser._id },
+      { owner: hostUser._id },
+      ...(hostUser.userId ? [{ 'hostInfo.displayId': String(hostUser.userId) }] : []),
+    ],
+  }).sort({ updatedAt: -1 });
+
+  if (!room) {
+    return responses.notFound(res, 'No room found yet. Please create your room first using "Enter My Room".');
+  }
+
+  // Look up target user in MongoDB
+  const orConds: any[] = [{ username: new RegExp(`^${rawTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }];
+  if (mongoose.Types.ObjectId.isValid(rawTarget)) {
+    orConds.push({ _id: rawTarget });
+  }
+  const numId = Number(rawTarget);
+  if (!isNaN(numId) && numId > 0) {
+    orConds.push({ userId: numId });
+  }
+
+  const targetUser = await User.findOne({ $or: orConds })
+    .select('_id userId fullName username avatar gender level')
+    .lean();
+
+  if (!targetUser) {
+    return responses.notFound(res, 'No user found with this ID or username');
+  }
+
+  if (targetUser._id.toString() === hostUser._id.toString()) {
+    return responses.badRequest(res, 'You are already the owner of this room');
+  }
+
+  if (!room.roomAdmins) {
+    room.roomAdmins = [];
+  }
+
+  const targetMongoId = targetUser._id.toString();
+  const targetNumStr = targetUser.userId ? String(targetUser.userId) : '';
+
+  const alreadyPartner = room.roomAdmins.some(
+    (a) => a.userId === targetMongoId || (targetNumStr && a.userId === targetNumStr)
+  );
+  if (alreadyPartner) {
+    return responses.badRequest(res, 'This user is already a Room Partner');
+  }
+
+  room.roomAdmins.push({
+    userId: targetMongoId,
+    name: targetUser.fullName || targetUser.username || 'Room Partner',
+    avatar: targetUser.avatar || undefined,
+    addedAt: new Date(),
+  });
+  await room.save();
+
+  const socketService = (global as any).socketService;
+  if (socketService) {
+    socketService.broadcastToRoom(room.roomId, 'room-admins-updated', {
+      roomId: room.roomId,
+      admins: room.roomAdmins,
+    });
+  }
+
+  const roomPartners = await enrichRoomPartnersList(room.roomAdmins);
+
+  return responses.ok(res, `${targetUser.fullName || targetUser.username} added as Room Partner!`, {
+    roomPartners,
+    roomPartnerCount: roomPartners.length,
+  });
+});
+
+/**
+ * HOST CENTER: Remove Room Partner (Room Admin)
+ * POST /api/auth/host/room-partners/remove
+ */
+export const removeHostRoomPartner = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const rawTarget = (req.body?.targetUserId || '').toString().trim();
+
+  if (!rawTarget) {
+    return responses.badRequest(res, 'Target user ID is required');
+  }
+
+  const hostUser = await User.findById(userId);
+  if (!hostUser) {
+    return responses.notFound(res, 'Host user not found');
+  }
+
+  const room = await Room.findOne({
+    $or: [
+      { host: hostUser._id },
+      { owner: hostUser._id },
+      ...(hostUser.userId ? [{ 'hostInfo.displayId': String(hostUser.userId) }] : []),
+    ],
+  }).sort({ updatedAt: -1 });
+
+  if (!room) {
+    return responses.notFound(res, 'Room not found');
+  }
+
+  // Also resolve alternate ID (Mongo _id vs numeric userId) so removal always works
+  const removeIds = new Set<string>([rawTarget]);
+  const orConds: any[] = [];
+  if (mongoose.Types.ObjectId.isValid(rawTarget)) orConds.push({ _id: rawTarget });
+  const numId = Number(rawTarget);
+  if (!isNaN(numId) && numId > 0) orConds.push({ userId: numId });
+  if (orConds.length > 0) {
+    const matchedUser = await User.findOne({ $or: orConds }).select('_id userId').lean();
+    if (matchedUser) {
+      removeIds.add(matchedUser._id.toString());
+      if (matchedUser.userId) removeIds.add(String(matchedUser.userId));
+    }
+  }
+
+  room.roomAdmins = (room.roomAdmins || []).filter((a) => !removeIds.has(String(a.userId)));
+  await room.save();
+
+  const socketService = (global as any).socketService;
+  if (socketService) {
+    socketService.broadcastToRoom(room.roomId, 'room-admins-updated', {
+      roomId: room.roomId,
+      admins: room.roomAdmins,
+    });
+  }
+
+  const roomPartners = await enrichRoomPartnersList(room.roomAdmins);
+
+  return responses.ok(res, 'Room partner removed successfully', {
+    roomPartners,
+    roomPartnerCount: roomPartners.length,
+  });
+});
+
+/**
+ * HOST CENTER: Full Work Details with Filter Ranges (7d | 30d | 1y | lifetime | custom)
+ * GET /api/auth/host/work-details?range=7d|30d|1y|lifetime|custom&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+ */
+export const getHostWorkDetails = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const rangeParam = String(req.query.range || '7d').toLowerCase();
+  const customStartParam = String(req.query.startDate || '').trim();
+  const customEndParam = String(req.query.endDate || '').trim();
+
+  const user = await User.findById(userId)
+    .select('_id userId createdAt agencyJoinDate hostMetrics')
+    .lean();
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const now = new Date();
+  const todayStr = now.toISOString().split('T')[0];
+
+  // Parse requested range bounds
+  let startDateObj = new Date(now);
+  startDateObj.setHours(0, 0, 0, 0);
+  let endDateObj = new Date(now);
+  endDateObj.setHours(23, 59, 59, 999);
+  let effectiveRange = rangeParam;
+
+  const rawWorkLogs: Record<string, any> =
+    (user as any).hostMetrics?.dailyWorkLogs && typeof (user as any).hostMetrics.dailyWorkLogs === 'object'
+      ? { ...(user as any).hostMetrics.dailyWorkLogs }
+      : {};
+
+  if (rangeParam === '7d') {
+    startDateObj.setDate(startDateObj.getDate() - 6);
+  } else if (rangeParam === '30d') {
+    startDateObj.setDate(startDateObj.getDate() - 29);
+  } else if (rangeParam === '1y' || rangeParam === 'year') {
+    effectiveRange = '1y';
+    startDateObj.setDate(startDateObj.getDate() - 364);
+  } else if (rangeParam === 'lifetime') {
+    const earliestCandidates: Date[] = [];
+    if (user.agencyJoinDate) earliestCandidates.push(new Date(user.agencyJoinDate));
+    if ((user as any).createdAt) earliestCandidates.push(new Date((user as any).createdAt));
+    for (const k of Object.keys(rawWorkLogs)) {
+      const parsed = new Date(`${k}T00:00:00.000Z`);
+      if (!isNaN(parsed.getTime())) earliestCandidates.push(parsed);
+    }
+    const earliestTx = await WalletTransaction.findOne({
+      userId: user._id,
+      transactionType: { $in: ['gift_receive', 'bonus', 'earning'] },
+    })
+      .sort({ createdAt: 1 })
+      .select('createdAt')
+      .lean();
+    if (earliestTx?.createdAt) earliestCandidates.push(new Date(earliestTx.createdAt));
+
+    if (earliestCandidates.length > 0) {
+      startDateObj = new Date(Math.min(...earliestCandidates.map((d) => d.getTime())));
+    }
+    startDateObj.setHours(0, 0, 0, 0);
+  } else if (rangeParam === 'custom' && customStartParam && customEndParam) {
+    const parsedStart = new Date(`${customStartParam}T00:00:00.000Z`);
+    const parsedEnd = new Date(`${customEndParam}T23:59:59.999Z`);
+    if (isNaN(parsedStart.getTime()) || isNaN(parsedEnd.getTime())) {
+      return responses.badRequest(res, 'Invalid custom date format. Use YYYY-MM-DD.');
+    }
+    if (parsedStart > parsedEnd) {
+      startDateObj = new Date(parsedEnd);
+      startDateObj.setHours(0, 0, 0, 0);
+      endDateObj = new Date(parsedStart);
+      endDateObj.setHours(23, 59, 59, 999);
+    } else {
+      startDateObj = parsedStart;
+      endDateObj = parsedEnd;
+    }
+  } else {
+    effectiveRange = '7d';
+    startDateObj.setDate(startDateObj.getDate() - 6);
+  }
+
+  const startDateStr = startDateObj.toISOString().split('T')[0];
+  const endDateStr = endDateObj.toISOString().split('T')[0];
+
+  // Include active ongoing mic / video live session for today if today is in range
+  let activeOngoingMicMins = 0;
+  let activeOngoingLiveMins = 0;
+  if (todayStr >= startDateStr && todayStr <= endDateStr) {
+    const hostRoom = await Room.findOne({
+      $or: [
+        { host: user._id },
+        { owner: user._id },
+        ...(user.userId ? [{ 'hostInfo.displayId': String(user.userId) }] : []),
+      ],
+    })
+      .sort({ updatedAt: -1 })
+      .select('seats isLive startedAt')
+      .lean();
+
+    if (hostRoom) {
+      if (hostRoom.isLive && hostRoom.startedAt) {
+        const diff = Math.round((Date.now() - new Date(hostRoom.startedAt).getTime()) / 60000);
+        if (diff > 0 && diff <= 960) activeOngoingLiveMins = diff;
+      }
+      const mySeat = (hostRoom.seats || []).find(
+        (s: any) =>
+          !s.isEmpty &&
+          s.userId &&
+          (s.userId.toString() === user._id.toString() || (user.userId && s.userId.toString() === String(user.userId))) &&
+          s.joinedAt
+      );
+      if (mySeat?.joinedAt) {
+        const diff = Math.round((Date.now() - new Date(mySeat.joinedAt).getTime()) / 60000);
+        if (diff > 0 && diff <= 960) activeOngoingMicMins = diff;
+      }
+    }
+  }
+
+  // Aggregate real WalletTransactions across selected range
+  const txAgg = await WalletTransaction.aggregate([
+    {
+      $match: {
+        userId: user._id,
+        transactionType: { $in: ['gift_receive', 'bonus', 'earning'] },
+        createdAt: { $gte: startDateObj, $lte: endDateObj },
+      },
+    },
+    {
+      $group: {
+        _id: {
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+          type: '$transactionType',
+        },
+        totalAmount: { $sum: '$amount' },
+      },
+    },
+  ]);
+
+  const txMap: Record<string, { giftIncome: number; dailyTaskReward: number; idolTaskReward: number }> = {};
+  for (const row of txAgg) {
+    const d = row._id?.date;
+    const t = row._id?.type;
+    const amt = Number(row.totalAmount) || 0;
+    if (!d) continue;
+    if (!txMap[d]) txMap[d] = { giftIncome: 0, dailyTaskReward: 0, idolTaskReward: 0 };
+    if (t === 'gift_receive') txMap[d].giftIncome += amt;
+    else if (t === 'bonus') txMap[d].dailyTaskReward += amt;
+    else if (t === 'earning') txMap[d].idolTaskReward += amt;
+  }
+
+  const totalCalendarDays = Math.max(
+    1,
+    Math.floor((endDateObj.getTime() - startDateObj.getTime()) / (1000 * 60 * 60 * 24)) + 1
+  );
+
+  // Build date keys: full continuous days if <= 62 days (7d, 30d, short custom); otherwise all active dates + today
+  const dateKeySet = new Set<string>();
+  if (totalCalendarDays <= 62) {
+    for (let i = 0; i < totalCalendarDays; i++) {
+      const d = new Date(endDateObj);
+      d.setDate(endDateObj.getDate() - i);
+      dateKeySet.add(d.toISOString().split('T')[0]);
+    }
+  } else {
+    for (const dKey of Object.keys(txMap)) {
+      if (dKey >= startDateStr && dKey <= endDateStr) dateKeySet.add(dKey);
+    }
+    for (const dKey of Object.keys(rawWorkLogs)) {
+      if (dKey >= startDateStr && dKey <= endDateStr) dateKeySet.add(dKey);
+    }
+    if (todayStr >= startDateStr && todayStr <= endDateStr) {
+      dateKeySet.add(todayStr);
+    }
+  }
+
+  const sortedDates = Array.from(dateKeySet).sort((a, b) => b.localeCompare(a));
+
+  let totalMicMinutes = 0;
+  let totalLiveMinutes = 0;
+  let validDays = 0;
+  let totalGiftIncome = 0;
+  let totalDailyTaskReward = 0;
+  let totalIdolTaskReward = 0;
+
+  const rows = sortedDates.map((dKey) => {
+    const wl = rawWorkLogs[dKey] || { micMinutes: 0, liveMinutes: 0 };
+    const inc = txMap[dKey] || { giftIncome: 0, dailyTaskReward: 0, idolTaskReward: 0 };
+    const micMinutes = (Number(wl.micMinutes) || 0) + (dKey === todayStr ? activeOngoingMicMins : 0);
+    const liveMinutes = (Number(wl.liveMinutes) || 0) + (dKey === todayStr ? activeOngoingLiveMins : 0);
+    const totalMinutes = micMinutes + liveMinutes;
+
+    totalMicMinutes += micMinutes;
+    totalLiveMinutes += liveMinutes;
+    if (totalMinutes > 0) validDays += 1;
+    totalGiftIncome += inc.giftIncome;
+    totalDailyTaskReward += inc.dailyTaskReward;
+    totalIdolTaskReward += inc.idolTaskReward;
+
+    return {
+      date: dKey,
+      micMinutes,
+      liveMinutes,
+      totalMinutes,
+      giftIncome: inc.giftIncome,
+      dailyTaskReward: inc.dailyTaskReward,
+      idolTaskReward: inc.idolTaskReward,
+      totalEarnings: inc.giftIncome + inc.dailyTaskReward + inc.idolTaskReward,
+    };
+  });
+
+  const totalMinutes = totalMicMinutes + totalLiveMinutes;
+
+  return responses.ok(res, 'Host work details retrieved successfully', {
+    range: effectiveRange,
+    startDate: startDateStr,
+    endDate: endDateStr,
+    summary: {
+      totalMicMinutes,
+      totalLiveMinutes,
+      totalMinutes,
+      totalHours: Math.round((totalMinutes / 60) * 10) / 10,
+      validDays,
+      totalGiftIncome,
+      totalDailyTaskReward,
+      totalIdolTaskReward,
+      totalEarnings: totalGiftIncome + totalDailyTaskReward + totalIdolTaskReward,
+    },
+    rows,
+  });
+});
+
+/**
+ * HOST CENTER: Detailed Daily Rewards, Transactions & Violations Breakdown
+ * GET /api/auth/host/daily-details?date=YYYY-MM-DD
+ */
+export const getHostDailyDetails = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const dateParam = String(req.query.date || new Date().toISOString().split('T')[0]).trim();
+  const parsedDay = new Date(`${dateParam}T00:00:00.000Z`);
+  if (isNaN(parsedDay.getTime())) {
+    return responses.badRequest(res, 'Invalid date format. Expected YYYY-MM-DD');
+  }
+
+  const dayStart = new Date(`${dateParam}T00:00:00.000Z`);
+  const dayEnd = new Date(`${dateParam}T23:59:59.999Z`);
+
+  const user = await User.findById(userId)
+    .select('_id userId hostMetrics')
+    .lean();
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const hostRoom = await Room.findOne({
+    $or: [
+      { host: user._id },
+      { owner: user._id },
+      ...(user.userId ? [{ 'hostInfo.displayId': String(user.userId) }] : []),
+    ],
+  })
+    .sort({ updatedAt: -1 })
+    .select('roomId seats isLive startedAt')
+    .lean();
+
+  const violationTargetIds: string[] = [user._id.toString()];
+  if (user.userId) violationTargetIds.push(String(user.userId));
+  if (hostRoom?.roomId) violationTargetIds.push(String(hostRoom.roomId));
+
+  const [txs, dayViolations, allActiveViolations] = await Promise.all([
+    WalletTransaction.find({
+      userId: user._id,
+      transactionType: { $in: ['gift_receive', 'bonus', 'earning'] },
+      createdAt: { $gte: dayStart, $lte: dayEnd },
+    })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean(),
+    Report.find({
+      reportedId: { $in: violationTargetIds },
+      status: { $ne: 'dismissed' },
+      createdAt: { $gte: dayStart, $lte: dayEnd },
+    })
+      .sort({ createdAt: -1 })
+      .lean(),
+    Report.find({
+      reportedId: { $in: violationTargetIds },
+      status: { $ne: 'dismissed' },
+    })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .lean(),
+  ]);
+
+  const giftTransactions: any[] = [];
+  const taskTransactions: any[] = [];
+  const idolTransactions: any[] = [];
+  let giftIncome = 0;
+  let dailyTaskReward = 0;
+  let idolTaskReward = 0;
+
+  for (const tx of txs as any[]) {
+    const amt = Number(tx.amount) || 0;
+    const item = {
+      id: tx._id?.toString(),
+      title: tx.title || tx.description || tx.transactionType,
+      amount: amt,
+      senderName: tx.metadata?.senderName || '',
+      giftName: tx.metadata?.giftName || '',
+      quantity: tx.metadata?.quantity || 1,
+      taskKey: tx.metadata?.taskKey || '',
+      createdAt: tx.createdAt,
+    };
+    if (tx.transactionType === 'gift_receive') {
+      giftIncome += amt;
+      giftTransactions.push(item);
+    } else if (tx.transactionType === 'bonus') {
+      dailyTaskReward += amt;
+      taskTransactions.push(item);
+    } else if (tx.transactionType === 'earning') {
+      idolTaskReward += amt;
+      idolTransactions.push(item);
+    }
+  }
+
+  const todayStr = new Date().toISOString().split('T')[0];
+  const rawWorkLog = (user as any).hostMetrics?.dailyWorkLogs?.[dateParam] || { micMinutes: 0, liveMinutes: 0 };
+  let micMinutes = Number(rawWorkLog.micMinutes) || 0;
+  let liveMinutes = Number(rawWorkLog.liveMinutes) || 0;
+
+  if (dateParam === todayStr && hostRoom) {
+    if (hostRoom.isLive && hostRoom.startedAt) {
+      const diff = Math.round((Date.now() - new Date(hostRoom.startedAt).getTime()) / 60000);
+      if (diff > 0 && diff <= 960) liveMinutes += diff;
+    }
+    const mySeat = (hostRoom.seats || []).find(
+      (s: any) =>
+        !s.isEmpty &&
+        s.userId &&
+        (s.userId.toString() === user._id.toString() || (user.userId && s.userId.toString() === String(user.userId))) &&
+        s.joinedAt
+    );
+    if (mySeat?.joinedAt) {
+      const diff = Math.round((Date.now() - new Date(mySeat.joinedAt).getTime()) / 60000);
+      if (diff > 0 && diff <= 960) micMinutes += diff;
+    }
+  }
+
+  const mapViolation = (v: any) => ({
+    id: v._id?.toString(),
+    reportType: v.reportType,
+    reason: v.reason,
+    description: v.description || '',
+    actionTaken: v.actionTaken || 'Under Review',
+    status: v.status,
+    date: v.createdAt ? new Date(v.createdAt).toISOString().split('T')[0] : dateParam,
+    createdAt: v.createdAt,
+  });
+
+  return responses.ok(res, 'Host daily details retrieved successfully', {
+    date: dateParam,
+    summary: {
+      giftIncome,
+      dailyTaskReward,
+      idolTaskReward,
+      totalBeans: giftIncome + dailyTaskReward + idolTaskReward,
+      micMinutes,
+      liveMinutes,
+      violationCount: dayViolations.length,
+      totalViolationCount: allActiveViolations.length,
+    },
+    giftTransactions,
+    taskTransactions,
+    idolTransactions,
+    dayViolations: dayViolations.map(mapViolation),
+    allViolations: allActiveViolations.map(mapViolation),
+  });
+});
+
+/**
+ * HOST CENTER: Full Top Supporters / Gifters Leaderboard
+ * GET /api/auth/host/top-supporters?range=all|30d|7d|today
+ */
+export const getHostTopSupporters = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id;
+  const rangeParam = String(req.query.range || 'all').toLowerCase();
+
+  const user = await User.findById(userId).select('_id userId').lean();
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const matchQuery: any = {
+    userId: user._id,
+    transactionType: 'gift_receive',
+  };
+
+  const now = new Date();
+  if (rangeParam === 'today') {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    matchQuery.createdAt = { $gte: start };
+  } else if (rangeParam === '7d') {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 6);
+    matchQuery.createdAt = { $gte: start };
+  } else if (rangeParam === '30d') {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 29);
+    matchQuery.createdAt = { $gte: start };
+  }
+
+  const gifterAgg = await WalletTransaction.aggregate([
+    { $match: matchQuery },
+    {
+      $group: {
+        _id: '$metadata.senderId',
+        senderName: { $first: '$metadata.senderName' },
+        totalAmount: { $sum: '$amount' },
+        giftCount: { $sum: 1 },
+        lastGiftAt: { $max: '$createdAt' },
+      },
+    },
+    { $sort: { totalAmount: -1 } },
+    { $limit: 100 },
+  ]);
+
+  let totalDiamonds = 0;
+  const supporters = await Promise.all(
+    gifterAgg.map(async (g, idx) => {
+      totalDiamonds += Number(g.totalAmount) || 0;
+      let senderUser: any = null;
+      const rawSenderId = g._id ? String(g._id).trim() : '';
+
+      if (rawSenderId) {
+        const orConds: any[] = [];
+        if (mongoose.Types.ObjectId.isValid(rawSenderId)) {
+          orConds.push({ _id: rawSenderId });
+        }
+        const numId = Number(rawSenderId);
+        if (!isNaN(numId) && numId > 0) {
+          orConds.push({ userId: numId });
+        }
+        orConds.push({ username: rawSenderId });
+        senderUser = await User.findOne({ $or: orConds })
+          .select('_id userId avatar username fullName gender equippedFrame level')
+          .lean();
+      } else if (g.senderName) {
+        senderUser = await User.findOne({
+          $or: [{ username: g.senderName }, { fullName: g.senderName }],
+        })
+          .select('_id userId avatar username fullName gender equippedFrame level')
+          .lean();
+      }
+
+      return {
+        rank: idx + 1,
+        id: senderUser?._id?.toString() || rawSenderId || '',
+        userId: senderUser?.userId ? String(senderUser.userId) : rawSenderId || '',
+        username: senderUser?.username || '',
+        name: senderUser?.fullName || senderUser?.username || g.senderName || 'Top Fan',
+        avatar: senderUser?.avatar || '',
+        equippedFrame: senderUser?.equippedFrame || null,
+        gender: senderUser?.gender || 'Male',
+        level: senderUser?.level || 1,
+        totalBeans: Number(g.totalAmount) || 0,
+        giftCount: Number(g.giftCount) || 0,
+        lastGiftAt: g.lastGiftAt ? new Date(g.lastGiftAt).toISOString().split('T')[0] : null,
+      };
+    })
+  );
+
+  return responses.ok(res, 'Host top supporters retrieved successfully', {
+    range: rangeParam,
+    totalSupporters: supporters.length,
+    totalDiamonds,
+    supporters,
+  });
+});

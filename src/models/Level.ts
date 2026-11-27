@@ -7,6 +7,7 @@ export interface ILevel extends Document {
   accessibleFunction: string;
   order: number;
   status: 'active' | 'inactive';
+  type: 'wealth' | 'charm';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -46,6 +47,12 @@ const levelSchema = new Schema<ILevel>(
       default: 'active',
       index: true,
     },
+    type: {
+      type: String,
+      enum: ['wealth', 'charm'],
+      default: 'wealth',
+      index: true,
+    },
   },
   {
     timestamps: true,
@@ -53,7 +60,7 @@ const levelSchema = new Schema<ILevel>(
 );
 
 // Compound index for sorting
-levelSchema.index({ coin: 1, order: 1 });
+levelSchema.index({ type: 1, coin: 1, order: 1 });
 
 export const Level = mongoose.model<ILevel>('Level', levelSchema);
 
