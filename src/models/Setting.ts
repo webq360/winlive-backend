@@ -7,6 +7,7 @@ export interface ISetting extends Document {
   coinDefaultPrice: number; // Price per coin: coinBaseAmount / coinBaseCoins (e.g. 0.01)
   minCoinBuyAmount: number; // Minimum purchase amount in USD (e.g. 1.00)
   minCoinBuyCoins: number; // Minimum coins to buy (e.g. 100)
+  coinSellerUserSaleRate?: number; // BDT per 1 Coin when Coin Seller sells to Users (e.g. 0.10)
 
   // Bean pricing & limits
   beanBaseAmount: number; // e.g. 10 USD
@@ -28,9 +29,15 @@ export interface ISetting extends Document {
   aboutText: string;
 
   // App & Maintenance
+  bdmTargetRegions?: string[];
   appVersion: string;
   minAppVersion: string;
   maintenanceMode: boolean;
+
+  // Agency New-Partner Support Policy
+  agencySupportEnabled: boolean;
+  agencySupportRate: number;
+  agencySupportDurationDays: number;
 
   // Security
   twoFactorAuth: boolean;
@@ -155,6 +162,33 @@ const SettingSchema: Schema = new Schema(
     maintenanceMode: {
       type: Boolean,
       default: false,
+    },
+
+    // Agency New-Partner Support Policy
+    agencySupportEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    agencySupportRate: {
+      type: Number,
+      default: 15,
+      min: 0,
+      max: 100,
+    },
+    agencySupportDurationDays: {
+      type: Number,
+      default: 30,
+      min: 0,
+      max: 365,
+    },
+    bdmTargetRegions: {
+      type: [String],
+      default: ['South Asia', 'Southeast Asia', 'Middle East', 'Europe', 'North America', 'Global'],
+    },
+    coinSellerUserSaleRate: {
+      type: Number,
+      default: 0.10,
+      min: 0,
     },
 
     // Security

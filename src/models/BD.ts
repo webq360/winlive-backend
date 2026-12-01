@@ -9,6 +9,7 @@ export interface IBD extends Document {
   email: string;
   phone: string;
   whatsapp?: string;
+  logo?: string;
   agencyId?: mongoose.Types.ObjectId | string;
   agencyCode?: string;
   agencyName?: string;
@@ -69,6 +70,10 @@ const bdSchema = new Schema<IBD>(
       trim: true,
     },
     whatsapp: {
+      type: String,
+      trim: true,
+    },
+    logo: {
       type: String,
       trim: true,
     },

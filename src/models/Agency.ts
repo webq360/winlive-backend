@@ -29,6 +29,17 @@ export interface IAgency extends Document {
   bdJoinStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   bdId?: mongoose.Types.ObjectId;
   joinedBDName?: string;
+  invitedByAgencyCode?: string;
+  invitedByAgencyId?: mongoose.Types.ObjectId;
+  claimedHostInviteIds?: string[];
+  claimedInviteMilestones?: string[];
+  claimedActiveAgentKeys?: string[];
+  hostInviteRewardBeans?: number;
+  activeAgentRewardBeans?: number;
+  customSupportEnabled?: boolean | null;
+  customSupportRate?: number | null;
+  customSupportDurationDays?: number | null;
+  customSupportStartDate?: Date | null;
   approvedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -163,6 +174,52 @@ const agencySchema = new Schema<IAgency>(
     joinedBDName: {
       type: String,
       trim: true,
+    },
+    invitedByAgencyCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      index: true,
+    },
+    invitedByAgencyId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Agency',
+    },
+    claimedHostInviteIds: {
+      type: [String],
+      default: [],
+    },
+    claimedInviteMilestones: {
+      type: [String],
+      default: [],
+    },
+    claimedActiveAgentKeys: {
+      type: [String],
+      default: [],
+    },
+    hostInviteRewardBeans: {
+      type: Number,
+      default: 0,
+    },
+    activeAgentRewardBeans: {
+      type: Number,
+      default: 0,
+    },
+    customSupportEnabled: {
+      type: Boolean,
+      default: null,
+    },
+    customSupportRate: {
+      type: Number,
+      default: null,
+    },
+    customSupportDurationDays: {
+      type: Number,
+      default: null,
+    },
+    customSupportStartDate: {
+      type: Date,
+      default: null,
     },
     approvedAt: {
       type: Date,

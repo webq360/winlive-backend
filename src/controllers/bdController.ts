@@ -9,6 +9,7 @@ import { SalaryTier } from '../models/SalaryTier';
 import { WalletTransaction } from '../models/WalletTransaction';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
+import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
 
 /**
  * USER: Submit BD Application
@@ -57,8 +58,8 @@ export const submitBDApplication = asyncHandler(async (req: Request, res: Respon
   } = req.body;
 
   // Validation
-  if (!fullName || !phone || !email || !experience || !referralPlan || !targetMarket || !whyJoin) {
-    return responses.badRequest(res, 'All fields are required');
+  if (!fullName || !phone || !email || !experience || !targetMarket) {
+    return responses.badRequest(res, 'All required fields must be filled');
   }
 
   // Create new application
@@ -68,9 +69,9 @@ export const submitBDApplication = asyncHandler(async (req: Request, res: Respon
     phone,
     email,
     experience,
-    referralPlan,
+    referralPlan: (referralPlan && String(referralPlan).trim()) || 'Agency & Host Expansion',
     targetMarket,
-    whyJoin,
+    whyJoin: (whyJoin && String(whyJoin).trim()) || 'Business Development Partner',
     status: 'pending',
     submittedAt: new Date(),
   });
@@ -258,18 +259,28 @@ export const getBDDashboard = asyncHandler(async (req: Request, res: Response) =
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const cycleDaysLeft = Math.max(1, daysInMonth - now.getDate());
 
-  // Recent Commission Statements / Earnings
+  // Recent Commission Statements & Daily Breakdown (MM-DD-YYYY)
   let statements: any[] = [];
+  let dailyBreakdown: any[] = [];
+  let earnedCommissionBeans = 0;
   try {
+    const fourteenDaysAgo = new Date();
+    fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+    fourteenDaysAgo.setHours(0, 0, 0, 0);
+
     const rawTxs = await WalletTransaction.find({
       userId: user?._id,
       transactionType: { $in: ['earning', 'bonus'] },
+      $or: [
+        { 'metadata.role': 'bd' },
+        { title: { $regex: /^BD Commission/i } },
+      ],
     })
       .sort({ createdAt: -1 })
-      .limit(10)
+      .limit(200)
       .lean();
 
-    statements = rawTxs.map((tx) => ({
+    statements = rawTxs.slice(0, 20).map((tx) => ({
       id: tx._id,
       title: tx.title,
       amount: tx.amount,
@@ -277,31 +288,49 @@ export const getBDDashboard = asyncHandler(async (req: Request, res: Response) =
       status: tx.status || 'completed',
       metadata: tx.metadata || {},
     }));
+
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const dayMap = new Map<string, { date: string; commissionBeans: number; txCount: number }>();
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      const key = `${dd}-${mm}-${yyyy}`;
+      dayMap.set(key, { date: key, commissionBeans: 0, txCount: 0 });
+    }
+
+    for (const tx of rawTxs) {
+      const dt = tx.createdAt ? new Date(tx.createdAt) : null;
+      if (!dt) continue;
+      if (dt >= monthStart) {
+        earnedCommissionBeans += Number(tx.amount || 0);
+      }
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const yyyy = dt.getFullYear();
+      const key = `${dd}-${mm}-${yyyy}`;
+      const row = dayMap.get(key);
+      if (row) {
+        row.commissionBeans += Number(tx.amount || 0);
+        row.txCount += 1;
+      }
+    }
+    dailyBreakdown = Array.from(dayMap.values());
   } catch (txErr) {
     console.error('Error fetching BD statements:', txErr);
   }
 
-  // If no transactions yet, construct sample realistic daily statements from joined agencies
-  if (statements.length === 0 && joinedAgencies.length > 0) {
-    const today = new Date();
-    statements = joinedAgencies.slice(0, 5).map((agency, i) => {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const agVolume = Math.round((agency.monthlyBeans || 50000) / 10);
-      return {
-        id: `mock_${agency.agencyCode}_${i}`,
-        title: `Agency Commission from ${agency.agencyName} (${commissionRate}%)`,
-        amount: Math.round((agVolume * commissionRate) / 100),
-        date: d.toISOString().split('T')[0],
-        status: 'completed',
-        metadata: {
-          agencyCode: agency.agencyCode,
-          agencyName: agency.agencyName,
-          volume: agVolume,
-        },
-      };
-    });
-  }
+  const totalHosts = joinedAgencies.reduce((sum, a) => sum + (a.totalHosts || 0), 0);
+
+  const daysWithUs = bd.createdAt
+    ? Math.max(1, Math.floor((Date.now() - new Date(bd.createdAt).getTime()) / (1000 * 60 * 60 * 24)) + 1)
+    : 1;
+  const invitedByName =
+    (bd as any).bdmJoinStatus === 'approved' && (bd as any).joinedBDMName
+      ? (bd as any).joinedBDMName
+      : 'Official WinLive';
 
   const dashboardData = {
     bd: {
@@ -310,6 +339,10 @@ export const getBDDashboard = asyncHandler(async (req: Request, res: Response) =
       name: bd.name || user?.fullName || user?.username || 'BD Leader',
       email: bd.email,
       phone: bd.phone,
+      whatsapp: bd.whatsapp || bd.phone || '',
+      logo: bd.logo || null,
+      userAvatar: user?.avatar || null,
+      equippedFrame: user?.equippedFrame || null,
       country: bd.country || user?.country || 'Bangladesh',
       status: bd.status,
       commissionRate,
@@ -317,7 +350,10 @@ export const getBDDashboard = asyncHandler(async (req: Request, res: Response) =
       bdmCode: (bd as any).bdmCode || (user as any).bdmCode || null,
       joinedBDMName: (bd as any).joinedBDMName || (user as any).joinedBDMName || 'WinLive BDM Director',
       bdmJoinStatus: (bd as any).bdmJoinStatus || (user as any).bdmJoinStatus || 'none',
-      avatar: user?.avatar || null,
+      invitedByName,
+      daysWithUs,
+      createdAt: bd.createdAt,
+      avatar: user?.avatar || bd.logo || null,
       beans: user?.beans || 0,
       coins: user?.coins || 0,
     },
@@ -349,9 +385,11 @@ export const getBDDashboard = asyncHandler(async (req: Request, res: Response) =
     stats: {
       totalAgencies,
       activeAgencies,
+      totalHosts,
       totalRevenue: totalPlatformBeans,
       totalPlatformBeans,
-      monthlyEarnings: estimatedCommissionBeans,
+      monthlyEarnings: earnedCommissionBeans > 0 ? earnedCommissionBeans : estimatedCommissionBeans,
+      earnedCommissionBeans,
       commissionRate,
       monthlyBaseSalaryUsd: baseSalaryUsd,
       bdId: bdCode,
@@ -362,14 +400,79 @@ export const getBDDashboard = asyncHandler(async (req: Request, res: Response) =
       cycleDaysLeft,
       neededTierText: nextTier
         ? `Need ${neededAgencies} more active agencies & ${neededBeans.toLocaleString()} Beans to unlock ${nextTier.name} ($${nextTier.monthlyBaseSalaryUsd}/mo + ${nextTier.giftCommissionPercent}% comm)`
-        : 'Top Senior BD Tier achieved! Highest base salary ($500/mo) and 25% commission unlocked! 👑',
+        : 'Top Senior BD Tier achieved! Highest base salary ($500/mo) and top commission unlocked!',
     },
     joinedAgencies,
     statements,
+    dailyBreakdown,
     recentReferrals: [],
   };
 
   return responses.ok(res, 'BD dashboard data retrieved successfully', dashboardData);
+});
+
+/**
+ * USER: Update my BD Settings (logo, phone, whatsapp)
+ * PUT /api/bd/my-settings
+ */
+export const updateMyBDSettings = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  const bd = await BD.findOne({ userId, status: 'active' });
+  if (!bd) {
+    return responses.notFound(res, 'Active BD account not found');
+  }
+
+  const { name, phone, whatsapp, logo } = req.body;
+  if (name !== undefined && String(name).trim().length >= 2) {
+    bd.name = String(name).trim();
+  }
+  if (phone !== undefined) {
+    bd.phone = String(phone).trim();
+  }
+  if (whatsapp !== undefined) {
+    bd.whatsapp = String(whatsapp).trim();
+  }
+
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const logoFile = files?.logo?.[0] || req.file;
+  const avatarFile = files?.avatar?.[0];
+
+  if (logoFile) {
+    if (!isCloudinaryConfigured()) {
+      return responses.serverError(res, 'Cloudinary is not configured on server for BD logo upload');
+    }
+    const uploaded = await uploadToCloudinary(logoFile, 'bd_logos');
+    bd.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
+  } else if (typeof logo === 'string' && logo.trim().length > 0) {
+    bd.logo = logo.trim();
+  }
+
+  let updatedAvatar: string | undefined;
+  if (avatarFile) {
+    if (!isCloudinaryConfigured()) {
+      return responses.serverError(res, 'Cloudinary is not configured on server for BD profile photo upload');
+    }
+    const uploadedAvatar = await uploadToCloudinary(avatarFile, 'avatars');
+    updatedAvatar = uploadedAvatar.optimizedUrl || uploadedAvatar.secureUrl || uploadedAvatar.url;
+    await User.findByIdAndUpdate(userId, { avatar: updatedAvatar });
+  }
+
+  await bd.save();
+
+  return responses.ok(res, 'BD settings updated successfully', {
+    bd: {
+      bdId: bd.bdId || bd.code,
+      name: bd.name,
+      phone: bd.phone,
+      whatsapp: bd.whatsapp,
+      logo: bd.logo,
+      avatar: updatedAvatar,
+    },
+  });
 });
 
 /**

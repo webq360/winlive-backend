@@ -9,6 +9,7 @@ export interface IBDM extends Document {
   email: string;
   phone: string;
   whatsapp?: string;
+  logo?: string;
   region: string;
   country: string;
   totalBDs: number;
@@ -63,6 +64,10 @@ const bdmSchema = new Schema<IBDM>(
       trim: true,
     },
     whatsapp: {
+      type: String,
+      trim: true,
+    },
+    logo: {
       type: String,
       trim: true,
     },

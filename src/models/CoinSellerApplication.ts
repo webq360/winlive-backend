@@ -7,11 +7,12 @@ export interface ICoinSellerApplication extends Document {
   userEmail?: string;
   phone: string;
   whatsapp?: string;
+  country?: string;
   agencyId?: mongoose.Types.ObjectId;
   agencyCode?: string;
   agencyName: string;
-  monthlyCapacity: string;
-  experience: string;
+  monthlyCapacity?: string;
+  experience?: string;
   status: 'pending' | 'under_review' | 'approved' | 'rejected';
   rejectionReason?: string;
   reviewedBy?: mongoose.Types.ObjectId;
@@ -54,6 +55,11 @@ const coinSellerApplicationSchema = new Schema<ICoinSellerApplication>(
       type: String,
       trim: true,
     },
+    country: {
+      type: String,
+      trim: true,
+      default: 'Bangladesh',
+    },
     agencyId: {
       type: Schema.Types.ObjectId,
       ref: 'Agency',
@@ -70,18 +76,11 @@ const coinSellerApplicationSchema = new Schema<ICoinSellerApplication>(
     },
     monthlyCapacity: {
       type: String,
-      required: true,
-      enum: [
-        '0 - 50,000 Coins/Month',
-        '50,001 - 100,000 Coins/Month',
-        '100,001 - 200,000 Coins/Month',
-        '200,001+ Coins/Month',
-      ],
+      default: 'Standard',
     },
     experience: {
       type: String,
-      required: true,
-      enum: ['No Experience', '0-6 Months', '6 Months - 1 Year', '1-2 Years', '2+ Years'],
+      default: 'Official Partner',
     },
     status: {
       type: String,

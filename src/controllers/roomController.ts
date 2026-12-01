@@ -6,6 +6,8 @@ import { WalletTransaction } from '../models/WalletTransaction';
 import { Gift } from '../models/Gift';
 import { SalaryTier } from '../models/SalaryTier';
 import { Agency } from '../models/Agency';
+import { BD } from '../models/BD';
+import { BDM } from '../models/BDM';
 import { verifyAccessToken } from '../utils/jwt';
 import { calculateLevelFromExp } from '../utils/levelHelper';
 import mongoose from 'mongoose';
@@ -18,6 +20,10 @@ import {
   resolveHostSalaryTier,
   getHostLast7DaysGiftIncome,
 } from '../utils/hostSalaryHelper';
+import {
+  getGlobalAgencySupportPolicy,
+  resolveAgencySupportStatus,
+} from '../utils/agencySupportHelper';
 
 // Helper to generate clean, dynamic seats array
 const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
@@ -1576,6 +1582,8 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
     // 4. Credit BEANS to each recipient's wallet according to Dynamic SalaryTier Commission %
     let activeHostTiers: any[] = [];
     let activeAgencyTiers: any[] = [];
+    let activeBdTiers: any[] = [];
+    let activeBdmTiers: any[] = [];
     try {
       await ensureHostPolicyTiersSeeded();
       activeHostTiers = await SalaryTier.find({ targetType: 'host', isActive: true })
@@ -1583,6 +1591,12 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
         .lean();
       activeAgencyTiers = await SalaryTier.find({ targetType: 'agency', isActive: true })
         .sort({ minAgencyMonthlyBeans: -1 })
+        .lean();
+      activeBdTiers = await SalaryTier.find({ targetType: 'bd', isActive: true })
+        .sort({ minBeansReceived: -1, minActiveAgencies: -1 })
+        .lean();
+      activeBdmTiers = await SalaryTier.find({ targetType: 'bdm', isActive: true })
+        .sort({ minBeansReceived: -1, minBDCount: -1 })
         .lean();
     } catch (tierFetchErr) {
       console.error('Error loading salary tiers in sendRoomGift:', tierFetchErr);
@@ -1655,7 +1669,14 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
                 matchedAgencyTier = activeAgencyTiers[activeAgencyTiers.length - 1];
               }
 
-              const agencyCommissionPercent = matchedAgencyTier?.agencyCommissionPercent ?? 10;
+              const actualTierRate = matchedAgencyTier?.agencyCommissionPercent ?? 6;
+              const globalSupportPolicy = await getGlobalAgencySupportPolicy();
+              const supportStatus = resolveAgencySupportStatus(agencyDoc, globalSupportPolicy);
+              // Effective rate: higher of active Support Rate (Global/Custom) or Actual Tier Rate
+              const agencyCommissionPercent = Math.max(
+                supportStatus.supportCommissionRate,
+                actualTierRate
+              );
               const agencyBeansToAdd = Math.round((singleRecipientCoins * agencyCommissionPercent) / 100);
 
               if (agencyBeansToAdd > 0) {
@@ -1701,7 +1722,157 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
                 // Update Agency doc totals
                 agencyDoc.totalBeans = (agencyDoc.totalBeans || 0) + singleRecipientCoins;
                 agencyDoc.monthlyBeans = (agencyDoc.monthlyBeans || 0) + singleRecipientCoins;
+                agencyDoc.totalEarnings = (agencyDoc.totalEarnings || 0) + agencyBeansToAdd;
                 await agencyDoc.save().catch(() => {});
+              }
+
+              // Credit BD Commission if Agency belongs to an approved BD
+              if (agencyDoc.bdJoinStatus === 'approved' && (agencyDoc.bdId || agencyDoc.bdCode)) {
+                try {
+                  const bdQueryOr: any[] = [];
+                  if (agencyDoc.bdId) bdQueryOr.push({ _id: agencyDoc.bdId });
+                  if (agencyDoc.bdCode) {
+                    bdQueryOr.push({ bdId: agencyDoc.bdCode }, { code: agencyDoc.bdCode });
+                  }
+                  const bdDoc = bdQueryOr.length > 0
+                    ? await BD.findOne({ $or: bdQueryOr, status: 'active' })
+                    : null;
+
+                  if (bdDoc) {
+                    let matchedBdTier = activeBdTiers.find(
+                      (t) =>
+                        (bdDoc.agenciesCount || 0) >= (t.minActiveAgencies || 0) ||
+                        (bdDoc.monthlyRevenue || 0) >= (t.minBeansReceived || 0)
+                    );
+                    if (!matchedBdTier && activeBdTiers.length > 0) {
+                      matchedBdTier = activeBdTiers[activeBdTiers.length - 1];
+                    }
+                    const bdCommissionPercent = Number(
+                      matchedBdTier?.giftCommissionPercent ?? bdDoc.commissionRate ?? 3
+                    );
+                    const bdBeansToAdd = Math.round((singleRecipientCoins * bdCommissionPercent) / 100);
+
+                    if (bdBeansToAdd > 0) {
+                      const bdUserOr: any[] = [];
+                      if (bdDoc.userId) bdUserOr.push({ _id: bdDoc.userId });
+                      if (bdDoc.userNumericId) bdUserOr.push({ userId: bdDoc.userNumericId });
+                      const bdUser = bdUserOr.length > 0 ? await User.findOne({ $or: bdUserOr }) : null;
+
+                      if (bdUser) {
+                        const bdBeansBefore = bdUser.beans || 0;
+                        bdUser.beans = bdBeansBefore + bdBeansToAdd;
+                        await bdUser.save();
+
+                        await WalletTransaction.create({
+                          userId: bdUser._id,
+                          userName: bdUser.username,
+                          userNumericId: String(bdUser.userId || ''),
+                          walletType: 'bean',
+                          transactionType: 'earning',
+                          title: `BD Commission from agency ${agencyDoc.agencyName} (${bdCommissionPercent}%)`,
+                          amount: bdBeansToAdd,
+                          isPositive: true,
+                          balanceBefore: bdBeansBefore,
+                          balanceAfter: bdUser.beans,
+                          status: 'completed',
+                          referenceId: roomId,
+                          metadata: {
+                            roomId,
+                            giftId,
+                            giftName,
+                            hostId: recipientUser._id,
+                            hostUsername: recipientUser.username,
+                            agencyCode: agencyDoc.agencyCode,
+                            agencyName: agencyDoc.agencyName,
+                            bdId: bdDoc.bdId,
+                            commissionPercent: bdCommissionPercent,
+                            role: 'bd',
+                          },
+                        }).catch((err) => console.error('Error logging BD commission tx:', err));
+                      }
+                    }
+
+                    bdDoc.monthlyRevenue = (bdDoc.monthlyRevenue || 0) + singleRecipientCoins;
+                    await bdDoc.save().catch(() => {});
+
+                    // Credit BDM Commission if BD belongs to an approved BDM
+                    if (bdDoc.bdmJoinStatus === 'approved' && (bdDoc.bdmId || bdDoc.bdmCode)) {
+                      try {
+                        const bdmQueryOr: any[] = [];
+                        if (bdDoc.bdmId) bdmQueryOr.push({ _id: bdDoc.bdmId });
+                        if (bdDoc.bdmCode) {
+                          bdmQueryOr.push({ bdmId: bdDoc.bdmCode }, { code: bdDoc.bdmCode });
+                        }
+                        const bdmDoc = bdmQueryOr.length > 0
+                          ? await BDM.findOne({ $or: bdmQueryOr, status: 'active' })
+                          : null;
+
+                        if (bdmDoc) {
+                          let matchedBdmTier = activeBdmTiers.find(
+                            (t) =>
+                              (bdmDoc.totalBDs || 0) >= (t.minBDCount || 0) ||
+                              (bdmDoc.monthlyBeans || 0) >= (t.minBeansReceived || 0)
+                          );
+                          if (!matchedBdmTier && activeBdmTiers.length > 0) {
+                            matchedBdmTier = activeBdmTiers[activeBdmTiers.length - 1];
+                          }
+                          const bdmCommissionPercent = Number(
+                            matchedBdmTier?.giftCommissionPercent ?? bdmDoc.commissionRate ?? 2
+                          );
+                          const bdmBeansToAdd = Math.round((singleRecipientCoins * bdmCommissionPercent) / 100);
+
+                          if (bdmBeansToAdd > 0) {
+                            const bdmUserOr: any[] = [];
+                            if (bdmDoc.userId) bdmUserOr.push({ _id: bdmDoc.userId });
+                            if (bdmDoc.userNumericId) bdmUserOr.push({ userId: bdmDoc.userNumericId });
+                            const bdmUser = bdmUserOr.length > 0 ? await User.findOne({ $or: bdmUserOr }) : null;
+
+                            if (bdmUser) {
+                              const bdmBeansBefore = bdmUser.beans || 0;
+                              bdmUser.beans = bdmBeansBefore + bdmBeansToAdd;
+                              await bdmUser.save();
+
+                              await WalletTransaction.create({
+                                userId: bdmUser._id,
+                                userName: bdmUser.username,
+                                userNumericId: String(bdmUser.userId || ''),
+                                walletType: 'bean',
+                                transactionType: 'earning',
+                                title: `BDM Commission from BD ${bdDoc.name} (${bdmCommissionPercent}%)`,
+                                amount: bdmBeansToAdd,
+                                isPositive: true,
+                                balanceBefore: bdmBeansBefore,
+                                balanceAfter: bdmUser.beans,
+                                status: 'completed',
+                                referenceId: roomId,
+                                metadata: {
+                                  roomId,
+                                  giftId,
+                                  giftName,
+                                  hostId: recipientUser._id,
+                                  hostUsername: recipientUser.username,
+                                  agencyCode: agencyDoc.agencyCode,
+                                  bdId: bdDoc.bdId,
+                                  bdmId: bdmDoc.bdmId,
+                                  commissionPercent: bdmCommissionPercent,
+                                  role: 'bdm',
+                                },
+                              }).catch((err) => console.error('Error logging BDM commission tx:', err));
+                            }
+                          }
+
+                          bdmDoc.monthlyBeans = (bdmDoc.monthlyBeans || 0) + singleRecipientCoins;
+                          bdmDoc.totalRevenue = (bdmDoc.totalRevenue || 0) + singleRecipientCoins;
+                          await bdmDoc.save().catch(() => {});
+                        }
+                      } catch (bdmErr) {
+                        console.error('Error processing BDM gift commission:', bdmErr);
+                      }
+                    }
+                  }
+                } catch (bdErr) {
+                  console.error('Error processing BD gift commission:', bdErr);
+                }
               }
             }
           } catch (agencyErr) {

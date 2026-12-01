@@ -32,6 +32,10 @@ router.post('/upload', uploadImage.single('image'), async (req: any, res: Respon
     }
 
     const cloudResult = await uploadToCloudinary(req.file, folder);
+    const isAgencyLogo = folder === 'agencies' || String(folder).startsWith('agencies/');
+    const primaryUrl = isAgencyLogo
+      ? cloudResult.optimizedUrl || cloudResult.secureUrl
+      : cloudResult.secureUrl || cloudResult.optimizedUrl;
 
     console.log(`☁️ [Cloudinary] Image uploaded and optimized: ${cloudResult.optimizedUrl}`);
 
@@ -40,7 +44,8 @@ router.post('/upload', uploadImage.single('image'), async (req: any, res: Respon
       message: 'Image uploaded and optimized successfully via Cloudinary',
       data: {
         filename: req.file.originalname || `upload_${Date.now()}`,
-        url: cloudResult.secureUrl || cloudResult.optimizedUrl,
+        url: primaryUrl,
+        secureUrl: cloudResult.secureUrl,
         optimizedUrl: cloudResult.optimizedUrl,
         thumbnailUrl: cloudResult.thumbnailUrl,
         publicId: cloudResult.publicId,
@@ -115,11 +120,17 @@ router.post('/upload-base64', async (req: Request, res: Response): Promise<void>
     }
 
     const cloudResult = await uploadBase64ToCloudinary(image, folder);
+    const isAgencyLogo = folder === 'agencies' || String(folder).startsWith('agencies/');
+    const primaryUrl = isAgencyLogo
+      ? cloudResult.optimizedUrl || cloudResult.secureUrl
+      : cloudResult.secureUrl || cloudResult.optimizedUrl;
+
     res.json({
       success: true,
       message: 'Base64 image uploaded and optimized via Cloudinary',
       data: {
-        url: cloudResult.secureUrl || cloudResult.optimizedUrl,
+        url: primaryUrl,
+        secureUrl: cloudResult.secureUrl,
         optimizedUrl: cloudResult.optimizedUrl,
         thumbnailUrl: cloudResult.thumbnailUrl,
         publicId: cloudResult.publicId,
@@ -204,6 +215,51 @@ router.post('/upload/user/:userId', uploadImage.single('image'), async (req: any
   } catch (error: any) {
     console.error('❌ Error uploading user image to Cloudinary:', error);
     res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+/**
+ * Upload agency logo directly to Cloudinary with 512x512 square crop & auto-format/auto-quality optimization
+ * POST /api/images/upload/agency/:agencyId
+ */
+router.post('/upload/agency/:agencyId', uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
+  try {
+    const { agencyId } = req.params;
+
+    if (!req.file) {
+      res.status(400).json({ success: false, message: 'No image file provided' });
+      return;
+    }
+
+    if (!isCloudinaryConfigured()) {
+      res.status(500).json({
+        success: false,
+        message: 'Cloudinary configuration is missing on server',
+      });
+      return;
+    }
+
+    const cloudResult = await uploadToCloudinary(req.file, 'agencies');
+
+    console.log(`☁️ [Cloudinary] Agency logo uploaded & optimized (${agencyId}): ${cloudResult.optimizedUrl}`);
+
+    res.json({
+      success: true,
+      message: 'Agency logo uploaded and optimized via Cloudinary',
+      data: {
+        filename: req.file.originalname || `agency_${agencyId}_${Date.now()}`,
+        url: cloudResult.optimizedUrl || cloudResult.secureUrl,
+        secureUrl: cloudResult.secureUrl,
+        optimizedUrl: cloudResult.optimizedUrl,
+        thumbnailUrl: cloudResult.thumbnailUrl,
+        publicId: cloudResult.publicId,
+        agencyId,
+        provider: 'cloudinary',
+      },
+    });
+  } catch (error: any) {
+    console.error('❌ Error uploading agency logo to Cloudinary:', error);
+    res.status(500).json({ success: false, message: error.message || 'Agency logo upload failed' });
   }
 });
 

@@ -3,6 +3,9 @@ import {
   applyForAgency,
   getMyAgencyApplication,
   getMyAgencyDetails,
+  getMyAgencyDashboard,
+  collectAgencyReward,
+  updateMyAgencySettings,
   getPublicAgencies,
   getAdminAgencies,
   getAgencyById,
@@ -18,6 +21,7 @@ import {
   cancelBDJoinRequest,
 } from '../controllers/agencyController';
 import { authMiddleware } from '../middleware/auth';
+import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
 
@@ -27,6 +31,9 @@ const router = Router();
 router.post('/apply', authMiddleware as any, applyForAgency);
 router.get('/my-application', authMiddleware as any, getMyAgencyApplication);
 router.get('/my-agency', authMiddleware as any, getMyAgencyDetails);
+router.get('/my-dashboard', authMiddleware as any, getMyAgencyDashboard);
+router.post('/rewards/collect', authMiddleware as any, collectAgencyReward);
+router.put('/my-agency', authMiddleware as any, uploadImage.single('logo'), updateMyAgencySettings);
 router.get('/list', getPublicAgencies);
 
 // Agency BD Join Endpoints

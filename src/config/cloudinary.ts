@@ -97,17 +97,32 @@ export const uploadToCloudinary = async (
       resourceType = 'image';
     }
 
+    const isAgencyLogo = folder === 'agencies' || folder.startsWith('agencies/');
+
     const uploadOptions: Record<string, any> = {
       folder: targetFolder,
       resource_type: resourceType,
       ...(resourceType === 'image'
-        ? {
-            format: 'png',
-            transformation: [
-              { quality: 'auto' },
-              ...customTransformations,
-            ],
-          }
+        ? isAgencyLogo
+          ? {
+              transformation: [
+                {
+                  width: 512,
+                  height: 512,
+                  crop: 'fill',
+                  gravity: 'auto',
+                  quality: 'auto:good',
+                },
+                ...customTransformations,
+              ],
+            }
+          : {
+              format: 'png',
+              transformation: [
+                { quality: 'auto' },
+                ...customTransformations,
+              ],
+            }
         : {}),
     };
 
@@ -204,28 +219,51 @@ export const uploadMultipleToCloudinary = async (
 const formatResult = (result: any, folder: string): CloudinaryUploadResult => {
   const isRaw = result.resource_type === 'raw';
   const isVideo = result.resource_type === 'video';
+  const isAgencyLogo = folder.includes('/agencies') || folder === 'agencies';
   const secureUrl = result.secure_url || result.url;
 
-  // Generate optimized URL with standard PNG format for mobile compatibility
+  // Generate optimized CDN URL (auto-format WebP/AVIF + auto-quality + 512x512 square crop for agency logos)
   const optimizedUrl = isRaw || isVideo
     ? secureUrl
-    : cloudinary.url(result.public_id, {
-        format: 'png',
-        quality: 'auto',
-        secure: true,
-      });
+    : isAgencyLogo
+      ? cloudinary.url(result.public_id, {
+          ...(result.version ? { version: result.version } : {}),
+          width: 512,
+          height: 512,
+          crop: 'fill',
+          gravity: 'auto',
+          quality: 'auto:good',
+          fetch_format: 'auto',
+          secure: true,
+        })
+      : cloudinary.url(result.public_id, {
+          format: 'png',
+          quality: 'auto',
+          secure: true,
+        });
 
   // Generate thumbnail URL (200x200 crop for images)
   const thumbnailUrl = isRaw || isVideo
     ? secureUrl
-    : cloudinary.url(result.public_id, {
-        width: 200,
-        height: 200,
-        crop: 'fill',
-        format: 'png',
-        quality: 'auto',
-        secure: true,
-      });
+    : isAgencyLogo
+      ? cloudinary.url(result.public_id, {
+          ...(result.version ? { version: result.version } : {}),
+          width: 200,
+          height: 200,
+          crop: 'fill',
+          gravity: 'auto',
+          quality: 'auto:good',
+          fetch_format: 'auto',
+          secure: true,
+        })
+      : cloudinary.url(result.public_id, {
+          width: 200,
+          height: 200,
+          crop: 'fill',
+          format: 'png',
+          quality: 'auto',
+          secure: true,
+        });
 
   return {
     url: secureUrl,

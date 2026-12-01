@@ -3,11 +3,18 @@ import { asyncHandler } from '../middleware/errorHandler';
 import { SalaryTier, SalaryTargetType } from '../models/SalaryTier';
 import { User } from '../models/User';
 import { Agency } from '../models/Agency';
+import { BD } from '../models/BD';
+import { BDM } from '../models/BDM';
 import { Room } from '../models/Room';
 import { Report } from '../models/Report';
 import { Message } from '../models/Message';
+import { Setting } from '../models/Setting';
 import { WalletTransaction } from '../models/WalletTransaction';
 import { responses } from '../utils/response';
+import {
+  getGlobalAgencySupportPolicy,
+  resolveAgencySupportStatus,
+} from '../utils/agencySupportHelper';
 import {
   HOST_DIAMONDS_PER_USD,
   ensureHostPolicyTiersSeeded,
@@ -22,68 +29,11 @@ import {
 const DEFAULT_AGENCY_TIERS = [
   {
     targetType: 'agency' as SalaryTargetType,
-    name: 'Master Agency (Tier 1)',
-    code: 'AGENCY_T1',
-    color: '#8B5CF6',
-    badgeIcon: '🏛️',
-    description: 'Premier partner agencies generating over 10M beans monthly',
-    minLiveHours: 0,
-    minBeansReceived: 10000000,
-    minActiveDays: 0,
-    giftCommissionPercent: 0,
-    hourlySalaryBeans: 0,
-    targetBonusBeans: 200000,
-    dailyRewardBeans: 0,
-    minAgencyMonthlyBeans: 10000000,
-    agencyCommissionPercent: 18,
-    order: 1,
-    isActive: true,
-  },
-  {
-    targetType: 'agency' as SalaryTargetType,
-    name: 'Diamond Agency (Tier 2)',
-    code: 'AGENCY_T2',
-    color: '#3B82F6',
-    badgeIcon: '🏢',
-    description: 'Large established agencies with 50+ active hosts',
-    minLiveHours: 0,
-    minBeansReceived: 5000000,
-    minActiveDays: 0,
-    giftCommissionPercent: 0,
-    hourlySalaryBeans: 0,
-    targetBonusBeans: 100000,
-    dailyRewardBeans: 0,
-    minAgencyMonthlyBeans: 5000000,
-    agencyCommissionPercent: 15,
-    order: 2,
-    isActive: true,
-  },
-  {
-    targetType: 'agency' as SalaryTargetType,
-    name: 'Gold Agency (Tier 3)',
-    code: 'AGENCY_T3',
-    color: '#F59E0B',
-    badgeIcon: '🏬',
-    description: 'Growing agencies with steady host performance',
-    minLiveHours: 0,
-    minBeansReceived: 2000000,
-    minActiveDays: 0,
-    giftCommissionPercent: 0,
-    hourlySalaryBeans: 0,
-    targetBonusBeans: 40000,
-    dailyRewardBeans: 0,
-    minAgencyMonthlyBeans: 2000000,
-    agencyCommissionPercent: 12,
-    order: 3,
-    isActive: true,
-  },
-  {
-    targetType: 'agency' as SalaryTargetType,
-    name: 'Standard Agency',
-    code: 'AGENCY_STD',
-    color: '#10B981',
-    badgeIcon: '🏪',
-    description: 'Newly registered and starter agency partners',
+    name: 'D',
+    code: 'D',
+    color: '#94A3B8',
+    badgeIcon: '🥉',
+    description: 'D Agency — 0 to 1.5M Last 30 Days Host Gift Beans',
     minLiveHours: 0,
     minBeansReceived: 0,
     minActiveDays: 0,
@@ -92,8 +42,149 @@ const DEFAULT_AGENCY_TIERS = [
     targetBonusBeans: 0,
     dailyRewardBeans: 0,
     minAgencyMonthlyBeans: 0,
+    maxAgencyMonthlyBeans: 1500000,
+    agencyCommissionPercent: 6,
+    order: 1,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'Baron',
+    code: 'BARON',
+    color: '#60A5FA',
+    badgeIcon: '🥈',
+    description: 'C Agency — 1.5M to 4M Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 1500000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 1500000,
+    maxAgencyMonthlyBeans: 4000000,
+    agencyCommissionPercent: 8,
+    order: 2,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'Viscount',
+    code: 'VISCOUNT',
+    color: '#38BDF8',
+    badgeIcon: '🥇',
+    description: 'B Agency — 4M to 10M Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 4000000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 4000000,
+    maxAgencyMonthlyBeans: 10000000,
     agencyCommissionPercent: 10,
+    order: 3,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'Marquis',
+    code: 'MARQUIS',
+    color: '#A78BFA',
+    badgeIcon: '👑',
+    description: 'Marquis Agency — 10M to 30M Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 10000000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 10000000,
+    maxAgencyMonthlyBeans: 30000000,
+    agencyCommissionPercent: 12,
     order: 4,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'Dream',
+    code: 'DREAM',
+    color: '#F472B6',
+    badgeIcon: '✨',
+    description: 'Dream Agency — 30M to 60M Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 30000000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 30000000,
+    maxAgencyMonthlyBeans: 60000000,
+    agencyCommissionPercent: 15,
+    order: 5,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'Duke',
+    code: 'DUKE',
+    color: '#FB923C',
+    badgeIcon: '⚜️',
+    description: 'Duke Agency — 60M to 90M Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 60000000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 60000000,
+    maxAgencyMonthlyBeans: 90000000,
+    agencyCommissionPercent: 17,
+    order: 6,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'King',
+    code: 'KING',
+    color: '#FBBF24',
+    badgeIcon: '👑',
+    description: 'King Agency — 90M to 120M Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 90000000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 90000000,
+    maxAgencyMonthlyBeans: 120000000,
+    agencyCommissionPercent: 20,
+    order: 7,
+    isActive: true,
+  },
+  {
+    targetType: 'agency' as SalaryTargetType,
+    name: 'Legend',
+    code: 'LEGEND',
+    color: '#F59E0B',
+    badgeIcon: '🏆',
+    description: 'Legend Agency — 120M to 150M+ Last 30 Days Host Gift Beans',
+    minLiveHours: 0,
+    minBeansReceived: 120000000,
+    minActiveDays: 0,
+    giftCommissionPercent: 0,
+    hourlySalaryBeans: 0,
+    targetBonusBeans: 0,
+    dailyRewardBeans: 0,
+    minAgencyMonthlyBeans: 120000000,
+    maxAgencyMonthlyBeans: 150000000,
+    agencyCommissionPercent: 22,
+    order: 8,
     isActive: true,
   },
 ];
@@ -271,6 +362,20 @@ export const seedDefaultHostPolicy = asyncHandler(async (_req: Request, res: Res
 });
 
 /**
+ * SEED / RESET OFFICIAL 8-LEVEL AGENCY COMMISSION POLICY TABLE
+ * POST /api/salary/tiers/seed-agency-policy
+ */
+export const seedDefaultAgencyPolicy = asyncHandler(async (_req: Request, res: Response) => {
+  await SalaryTier.deleteMany({ targetType: 'agency' });
+  const inserted = await SalaryTier.insertMany(DEFAULT_AGENCY_TIERS);
+
+  return responses.ok(res, `Loaded official ${inserted.length}-level Agency Commission Policy table`, {
+    total: inserted.length,
+    tiers: inserted,
+  });
+});
+
+/**
  * CREATE SALARY TIER
  * POST /api/salary/tiers
  */
@@ -296,6 +401,7 @@ export const createSalaryTier = asyncHandler(async (req: Request, res: Response)
     dailyRewardBeans,
     dailyRewardUsd,
     minAgencyMonthlyBeans,
+    maxAgencyMonthlyBeans,
     agencyCommissionPercent,
     minActiveAgencies,
     minBDCount,
@@ -362,7 +468,8 @@ export const createSalaryTier = asyncHandler(async (req: Request, res: Response)
     dailyRewardBeans: resolvedDailyReward,
     dailyRewardUsd: resolvedDailyUsd,
     minAgencyMonthlyBeans: Number(minAgencyMonthlyBeans) || 0,
-    agencyCommissionPercent: Number(agencyCommissionPercent) || 10,
+    maxAgencyMonthlyBeans: Number(maxAgencyMonthlyBeans) || 0,
+    agencyCommissionPercent: Number(agencyCommissionPercent) || 6,
     minActiveAgencies: Number(minActiveAgencies) || 0,
     minBDCount: Number(minBDCount) || 0,
     minTotalPlatformBeans: Number(minTotalPlatformBeans) || 0,
@@ -410,6 +517,7 @@ export const updateSalaryTier = asyncHandler(async (req: Request, res: Response)
     'dailyRewardBeans',
     'dailyRewardUsd',
     'minAgencyMonthlyBeans',
+    'maxAgencyMonthlyBeans',
     'agencyCommissionPercent',
     'minActiveAgencies',
     'minBDCount',
@@ -635,24 +743,28 @@ export const getHostSalaryOverview = asyncHandler(async (req: Request, res: Resp
 export const getAgencySalaryOverview = asyncHandler(async (_req: Request, res: Response) => {
   await autoSeedTiersIfEmpty('agency');
 
-  const tiers = await SalaryTier.find({ targetType: 'agency', isActive: true }).sort({
-    minAgencyMonthlyBeans: -1,
-  });
-
-  const agencies = await Agency.find({}).sort({ totalBeansReceived: -1 }).lean();
+  const [tiers, agencies, supportPolicy] = await Promise.all([
+    SalaryTier.find({ targetType: 'agency', isActive: true }).sort({
+      minAgencyMonthlyBeans: -1,
+    }),
+    Agency.find({}).sort({ totalBeansReceived: -1 }).lean(),
+    getGlobalAgencySupportPolicy(),
+  ]);
 
   const agencyPayouts = agencies.map((a: any) => {
-    const totalBeans = Number(a.totalBeansReceived) || 0;
-    const monthlyBeans = Number(a.monthlyReceived) || Math.round(totalBeans * 0.4);
+    const totalBeans = Number(a.totalBeans) || Number(a.totalBeansReceived) || 0;
+    const monthlyBeans = Number(a.monthlyBeans) || Number(a.monthlyReceived) || 0;
 
     let matchedTier = tiers.find((t) => monthlyBeans >= (t.minAgencyMonthlyBeans || 0));
     if (!matchedTier && tiers.length > 0) {
       matchedTier = tiers[tiers.length - 1];
     }
 
-    const commissionRate = matchedTier ? matchedTier.agencyCommissionPercent || 10 : 10;
+    const commissionRate = matchedTier ? matchedTier.agencyCommissionPercent ?? 6 : 6;
+    const supportStatus = resolveAgencySupportStatus(a, supportPolicy);
+    const effectiveRate = Math.max(commissionRate, supportStatus.supportCommissionRate);
     const bonus = matchedTier ? matchedTier.targetBonusBeans || 0 : 0;
-    const commissionBeans = Math.round((monthlyBeans * commissionRate) / 100);
+    const commissionBeans = Math.round((monthlyBeans * effectiveRate) / 100);
     const totalEarningsBeans = commissionBeans + bonus;
 
     return {
@@ -675,6 +787,7 @@ export const getAgencySalaryOverview = asyncHandler(async (_req: Request, res: R
           }
         : null,
       commissionRate,
+      supportStatus,
       commissionBeans,
       bonusBeans: bonus,
       totalEarningsBeans,
@@ -685,7 +798,101 @@ export const getAgencySalaryOverview = asyncHandler(async (_req: Request, res: R
   return responses.ok(res, 'Agency salary overview retrieved successfully', {
     total: agencies.length,
     tiers,
+    supportPolicy,
     agencies: agencyPayouts,
+  });
+});
+
+/**
+ * GET GLOBAL NEW AGENCY SUPPORT POLICY
+ * GET /api/salary/agencies/support-policy
+ */
+export const getAgencySupportPolicy = asyncHandler(async (_req: Request, res: Response) => {
+  const supportPolicy = await getGlobalAgencySupportPolicy();
+  return responses.ok(res, 'Agency support policy retrieved successfully', { supportPolicy });
+});
+
+/**
+ * UPDATE GLOBAL NEW AGENCY SUPPORT POLICY
+ * PUT /api/salary/agencies/support-policy
+ */
+export const updateAgencySupportPolicy = asyncHandler(async (req: Request, res: Response) => {
+  const { enabled, rate, durationDays } = req.body;
+  let setting = await Setting.findOne();
+  if (!setting) {
+    setting = new Setting({});
+  }
+
+  if (enabled !== undefined) setting.agencySupportEnabled = Boolean(enabled);
+  if (rate !== undefined) {
+    const parsedRate = Number(rate);
+    if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+      return responses.badRequest(res, 'Support Commission Rate must be between 0% and 100%');
+    }
+    setting.agencySupportRate = parsedRate;
+  }
+  if (durationDays !== undefined) {
+    const parsedDays = Math.round(Number(durationDays));
+    if (!Number.isFinite(parsedDays) || parsedDays < 0 || parsedDays > 365) {
+      return responses.badRequest(res, 'Support Duration must be between 0 and 365 days');
+    }
+    setting.agencySupportDurationDays = parsedDays;
+  }
+
+  await setting.save();
+
+  const supportPolicy = await getGlobalAgencySupportPolicy();
+  return responses.ok(res, 'Agency support policy updated successfully', { supportPolicy });
+});
+
+/**
+ * UPDATE PER-AGENCY CUSTOM SUPPORT RATE / DAYS OVERRIDE
+ * PUT /api/salary/agencies/:agencyId/support-override
+ */
+export const updateAgencySupportOverride = asyncHandler(async (req: Request, res: Response) => {
+  const { agencyId } = req.params;
+  const { mode, rate, durationDays } = req.body; // mode: 'global' | 'custom' | 'disabled'
+
+  const agency = await Agency.findById(agencyId);
+  if (!agency) {
+    return responses.notFound(res, 'Agency not found');
+  }
+
+  if (mode === 'global') {
+    agency.customSupportEnabled = null;
+    agency.customSupportRate = null;
+    agency.customSupportDurationDays = null;
+    agency.customSupportStartDate = null;
+  } else if (mode === 'disabled') {
+    agency.customSupportEnabled = false;
+    agency.customSupportRate = 0;
+    agency.customSupportDurationDays = 0;
+    agency.customSupportStartDate = null;
+  } else if (mode === 'custom') {
+    const parsedRate = Number(rate);
+    const parsedDays = Math.round(Number(durationDays));
+    if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+      return responses.badRequest(res, 'Custom Support Rate must be between 0% and 100%');
+    }
+    if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      return responses.badRequest(res, 'Custom Support Duration must be between 1 and 365 days');
+    }
+    agency.customSupportEnabled = true;
+    agency.customSupportRate = parsedRate;
+    agency.customSupportDurationDays = parsedDays;
+    agency.customSupportStartDate = new Date();
+  } else {
+    return responses.badRequest(res, 'Invalid mode. Must be global, custom, or disabled');
+  }
+
+  await agency.save();
+
+  const globalPolicy = await getGlobalAgencySupportPolicy();
+  const supportStatus = resolveAgencySupportStatus(agency, globalPolicy);
+
+  return responses.ok(res, `Support policy updated for ${agency.agencyName}`, {
+    agencyId: agency._id,
+    supportStatus,
   });
 });
 
@@ -698,29 +905,56 @@ export const getBDSalaryOverview = asyncHandler(async (_req: Request, res: Respo
 
   const tiers = await SalaryTier.find({ targetType: 'bd', isActive: true }).sort({
     minBeansReceived: -1,
+    minActiveAgencies: -1,
   });
 
-  const bdUsers = await User.find({ isBD: true }).select('userId username fullName avatar country').lean();
+  const bdDocs = await BD.find({ status: 'active' })
+    .populate('userId', 'userId username fullName avatar country beans')
+    .sort({ createdAt: -1 })
+    .lean();
 
-  const bdPayouts = bdUsers.map((bd: any) => {
-    const activeAgencies = 3;
-    const totalBeans = 4500000;
-    let matchedTier = tiers.find((t) => activeAgencies >= (t.minActiveAgencies || 0));
+  const allApprovedAgencies = await Agency.find({
+    status: 'approved',
+    bdJoinStatus: 'approved',
+  })
+    .select('bdId bdCode totalBeans monthlyBeans totalHosts')
+    .lean();
+
+  const bdPayouts = bdDocs.map((bd: any) => {
+    const u = bd.userId && typeof bd.userId === 'object' ? bd.userId : null;
+    const bdIdStr = bd.bdId || bd.code || '';
+    const bdAgencies = allApprovedAgencies.filter(
+      (ag: any) =>
+        (ag.bdId && String(ag.bdId) === String(bd._id)) ||
+        (ag.bdCode && (ag.bdCode === bd.bdId || ag.bdCode === bd.code))
+    );
+    const activeAgencies = bdAgencies.length;
+    const totalBeans =
+      bdAgencies.reduce((sum: number, ag: any) => sum + (ag.monthlyBeans || ag.totalBeans || 0), 0) ||
+      bd.monthlyRevenue ||
+      0;
+
+    let matchedTier = tiers.find(
+      (t) => activeAgencies >= (t.minActiveAgencies || 0) || totalBeans >= (t.minBeansReceived || 0)
+    );
     if (!matchedTier && tiers.length > 0) matchedTier = tiers[tiers.length - 1];
 
-    const commRate = matchedTier ? matchedTier.giftCommissionPercent : 3;
+    const commRate = matchedTier ? matchedTier.giftCommissionPercent : bd.commissionRate || 3;
     const baseUsd = matchedTier ? matchedTier.monthlyBaseSalaryUsd || 150 : 150;
-    const commUsd = Math.round((totalBeans / 10000) * (commRate / 100));
+    const commBeans = Math.round((totalBeans * commRate) / 100);
+    const commUsd = Math.round(commBeans / 10000);
 
     return {
       _id: bd._id,
-      userId: bd.userId,
-      username: bd.username,
-      fullName: bd.fullName || bd.username,
-      avatar: bd.avatar,
-      country: bd.country || 'Global',
+      bdId: bdIdStr,
+      userId: u?.userId || bd.userNumericId || bdIdStr,
+      username: u?.username || bd.name || 'BD',
+      fullName: u?.fullName || bd.name || u?.username || 'BD Partner',
+      avatar: u?.avatar || '',
+      country: bd.country || u?.country || 'Bangladesh',
       activeAgencies,
       totalBeans,
+      commBeans,
       tier: matchedTier
         ? {
             name: matchedTier.name,
@@ -737,7 +971,7 @@ export const getBDSalaryOverview = asyncHandler(async (_req: Request, res: Respo
   });
 
   return responses.ok(res, 'BD salary overview retrieved successfully', {
-    total: bdUsers.length,
+    total: bdDocs.length,
     tiers,
     bds: bdPayouts,
   });
@@ -752,29 +986,65 @@ export const getBDMSalaryOverview = asyncHandler(async (_req: Request, res: Resp
 
   const tiers = await SalaryTier.find({ targetType: 'bdm', isActive: true }).sort({
     minBeansReceived: -1,
+    minBDCount: -1,
   });
 
-  const bdmUsers = await User.find({ isBDM: true }).select('userId username fullName avatar country').lean();
+  const bdmDocs = await BDM.find({ status: 'active' })
+    .populate('userId', 'userId username fullName avatar country beans')
+    .sort({ createdAt: -1 })
+    .lean();
 
-  const bdmPayouts = bdmUsers.map((bdm: any) => {
-    const activeBDs = 4;
-    const totalPlatformBeans = 18000000;
-    let matchedTier = tiers.find((t) => activeBDs >= (t.minBDCount || 0));
+  const allBds = await BD.find({ status: 'active', bdmJoinStatus: 'approved' })
+    .select('_id bdId code bdmId bdmCode monthlyRevenue')
+    .lean();
+
+  const allAgencies = await Agency.find({ status: 'approved', bdJoinStatus: 'approved' })
+    .select('bdId bdCode totalBeans monthlyBeans')
+    .lean();
+
+  const bdmPayouts = bdmDocs.map((bdm: any) => {
+    const u = bdm.userId && typeof bdm.userId === 'object' ? bdm.userId : null;
+    const bdmIdStr = bdm.bdmId || bdm.code || '';
+    const subBds = allBds.filter(
+      (b: any) =>
+        (b.bdmId && String(b.bdmId) === String(bdm._id)) ||
+        (b.bdmCode && (b.bdmCode === bdm.bdmId || b.bdmCode === bdm.code))
+    );
+    const activeBDs = subBds.length;
+    const subBdIds = new Set(subBds.map((b: any) => String(b._id)));
+    const subBdCodes = new Set(subBds.flatMap((b: any) => [b.bdId, b.code].filter(Boolean)));
+    const subAgencies = allAgencies.filter(
+      (ag: any) =>
+        (ag.bdId && subBdIds.has(String(ag.bdId))) ||
+        (ag.bdCode && subBdCodes.has(ag.bdCode))
+    );
+    const totalPlatformBeans =
+      subAgencies.reduce((sum: number, ag: any) => sum + (ag.monthlyBeans || ag.totalBeans || 0), 0) ||
+      bdm.monthlyBeans ||
+      0;
+
+    let matchedTier = tiers.find(
+      (t) => activeBDs >= (t.minBDCount || 0) || totalPlatformBeans >= (t.minBeansReceived || 0)
+    );
     if (!matchedTier && tiers.length > 0) matchedTier = tiers[tiers.length - 1];
 
-    const commRate = matchedTier ? matchedTier.giftCommissionPercent : 2;
-    const baseUsd = matchedTier ? matchedTier.monthlyBaseSalaryUsd || 500 : 500;
-    const commUsd = Math.round((totalPlatformBeans / 10000) * (commRate / 100));
+    const commRate = matchedTier ? matchedTier.giftCommissionPercent : bdm.commissionRate || 2;
+    const baseUsd = matchedTier ? matchedTier.monthlyBaseSalaryUsd || 400 : 400;
+    const commBeans = Math.round((totalPlatformBeans * commRate) / 100);
+    const commUsd = Math.round(commBeans / 10000);
 
     return {
       _id: bdm._id,
-      userId: bdm.userId,
-      username: bdm.username,
-      fullName: bdm.fullName || bdm.username,
-      avatar: bdm.avatar,
-      country: bdm.country || 'Global',
+      bdmId: bdmIdStr,
+      userId: u?.userId || bdm.userNumericId || bdmIdStr,
+      username: u?.username || bdm.name || 'BDM',
+      fullName: u?.fullName || bdm.name || u?.username || 'BDM Director',
+      avatar: u?.avatar || '',
+      country: bdm.country || u?.country || 'Bangladesh',
       activeBDs,
+      activeAgencies: subAgencies.length,
       totalPlatformBeans,
+      commBeans,
       tier: matchedTier
         ? {
             name: matchedTier.name,
@@ -791,7 +1061,7 @@ export const getBDMSalaryOverview = asyncHandler(async (_req: Request, res: Resp
   });
 
   return responses.ok(res, 'BDM salary overview retrieved successfully', {
-    total: bdmUsers.length,
+    total: bdmDocs.length,
     tiers,
     bdms: bdmPayouts,
   });

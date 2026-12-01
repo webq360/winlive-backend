@@ -5,8 +5,66 @@ import { User } from '../models/User';
 import { Agency } from '../models/Agency';
 import { SalaryTier, ISalaryTier } from '../models/SalaryTier';
 import { WalletTransaction } from '../models/WalletTransaction';
+import { Setting } from '../models/Setting';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
+import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
+
+const DEFAULT_BDM_TARGET_REGIONS = [
+  'South Asia',
+  'Southeast Asia',
+  'Middle East',
+  'Europe',
+  'North America',
+  'Global',
+];
+
+/**
+ * PUBLIC / ADMIN: Get configured BDM Target Regions
+ * GET /api/bdm/target-regions
+ */
+export const getBDMTargetRegions = asyncHandler(async (_req: Request, res: Response) => {
+  const setting = await Setting.findOne().lean();
+  const raw = Array.isArray(setting?.bdmTargetRegions)
+    ? setting.bdmTargetRegions
+    : DEFAULT_BDM_TARGET_REGIONS;
+  const regions = raw.map((r: any) => String(r).trim()).filter(Boolean);
+  return responses.ok(res, 'BDM target regions retrieved successfully', {
+    regions: regions.length > 0 ? regions : DEFAULT_BDM_TARGET_REGIONS,
+  });
+});
+
+/**
+ * ADMIN: Update BDM Target Regions
+ * PUT /api/bdm/target-regions
+ */
+export const updateBDMTargetRegions = asyncHandler(async (req: Request, res: Response) => {
+  const rawInput = req.body?.regions;
+  let list: string[] = [];
+  if (Array.isArray(rawInput)) {
+    list = rawInput.map((r: any) => String(r).trim()).filter(Boolean);
+  } else if (typeof rawInput === 'string') {
+    list = rawInput
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean);
+  }
+
+  const uniqueRegions = Array.from(new Set(list));
+  if (uniqueRegions.length === 0) {
+    return responses.badRequest(res, 'At least one target region is required');
+  }
+
+  await Setting.findOneAndUpdate(
+    {},
+    { $set: { bdmTargetRegions: uniqueRegions } },
+    { upsert: true, new: true }
+  );
+
+  return responses.ok(res, 'BDM target regions updated successfully', {
+    regions: uniqueRegions,
+  });
+});
 
 // Helper to generate unique 6-digit numeric BDM ID (e.g. 604921)
 const generate6DigitBDMId = async (): Promise<string> => {
@@ -521,18 +579,24 @@ export const getBDMDashboard = asyncHandler(async (req: any, res: Response) => {
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const cycleDaysLeft = Math.max(1, daysInMonth - now.getDate());
 
-  // Recent Commission Statements / Earnings
+  // Recent Commission Statements & Daily Breakdown (MM-DD-YYYY)
   let statements: any[] = [];
+  let dailyBreakdown: any[] = [];
+  let earnedCommissionBeans = 0;
   try {
     const rawTxs = await WalletTransaction.find({
       userId: user?._id,
       transactionType: { $in: ['earning', 'bonus', 'commission'] },
+      $or: [
+        { 'metadata.role': 'bdm' },
+        { title: { $regex: /^BDM Commission/i } },
+      ],
     })
       .sort({ createdAt: -1 })
-      .limit(10)
+      .limit(200)
       .lean();
 
-    statements = rawTxs.map((tx) => ({
+    statements = rawTxs.slice(0, 20).map((tx) => ({
       id: tx._id,
       title: tx.title,
       amount: tx.amount,
@@ -540,31 +604,43 @@ export const getBDMDashboard = asyncHandler(async (req: any, res: Response) => {
       status: tx.status || 'completed',
       metadata: tx.metadata || {},
     }));
+
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const dayMap = new Map<string, { date: string; commissionBeans: number; txCount: number }>();
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      const key = `${dd}-${mm}-${yyyy}`;
+      dayMap.set(key, { date: key, commissionBeans: 0, txCount: 0 });
+    }
+
+    for (const tx of rawTxs) {
+      const dt = tx.createdAt ? new Date(tx.createdAt) : null;
+      if (!dt) continue;
+      if (dt >= monthStart) {
+        earnedCommissionBeans += Number(tx.amount || 0);
+      }
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const yyyy = dt.getFullYear();
+      const key = `${dd}-${mm}-${yyyy}`;
+      const row = dayMap.get(key);
+      if (row) {
+        row.commissionBeans += Number(tx.amount || 0);
+        row.txCount += 1;
+      }
+    }
+    dailyBreakdown = Array.from(dayMap.values());
   } catch (txErr) {
     console.error('Error fetching BDM statements:', txErr);
   }
 
-  // If no transactions yet, construct realistic daily statements from joined BDs
-  if (statements.length === 0 && formattedJoinedBDs.length > 0) {
-    const today = new Date();
-    statements = formattedJoinedBDs.slice(0, 5).map((bd, i) => {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const bdVolume = Math.round((bd.monthlyBeans || 100000) / 10);
-      return {
-        id: `mock_bdm_${bd.code}_${i}`,
-        title: `BD Commission from ${bd.name} (${commissionRate}%)`,
-        amount: Math.round((bdVolume * commissionRate) / 100),
-        date: d.toISOString().split('T')[0],
-        status: 'completed',
-        metadata: {
-          bdCode: bd.code,
-          bdName: bd.name,
-          volume: bdVolume,
-        },
-      };
-    });
-  }
+  const daysWithUs = bdm.createdAt
+    ? Math.max(1, Math.floor((Date.now() - new Date(bdm.createdAt).getTime()) / (1000 * 60 * 60 * 24)) + 1)
+    : 1;
 
   return responses.ok(res, 'BDM Dashboard loaded successfully', {
     bdm: {
@@ -573,12 +649,19 @@ export const getBDMDashboard = asyncHandler(async (req: any, res: Response) => {
       name: bdm.name || user.fullName || user.username || 'BDM Director',
       email: bdm.email,
       phone: bdm.phone,
+      whatsapp: bdm.whatsapp || bdm.phone || '',
+      logo: bdm.logo || null,
+      userAvatar: user.avatar || null,
+      equippedFrame: (user as any).equippedFrame || null,
+      invitedByName: 'Official WinLive',
+      daysWithUs,
+      createdAt: bdm.createdAt,
       country: bdm.country || user.country || 'Bangladesh',
       region: bdm.region || 'South Asia',
       status: bdm.status,
       commissionRate,
       baseSalaryUsd,
-      avatar: user.avatar || null,
+      avatar: user.avatar || bdm.logo || null,
       beans: user.beans || 0,
       coins: user.coins || 0,
     },
@@ -609,6 +692,7 @@ export const getBDMDashboard = asyncHandler(async (req: any, res: Response) => {
     bdmTiers,
     joinedBDs: formattedJoinedBDs,
     statements,
+    dailyBreakdown,
     cycleDaysLeft,
     stats: {
       totalBDs: activeBDs,
@@ -620,13 +704,78 @@ export const getBDMDashboard = asyncHandler(async (req: any, res: Response) => {
       targetAchievement: bdm.targetAchievement || 100,
       commissionRate,
       baseSalaryUsd,
-      monthlyEarnings: estimatedCommissionBeans,
+      monthlyEarnings: earnedCommissionBeans > 0 ? earnedCommissionBeans : estimatedCommissionBeans,
+      earnedCommissionBeans,
       bdmId: bdmCode,
       neededBeans,
       neededBDs,
       targetBeans,
       targetBDs,
       cycleDaysLeft,
+    },
+  });
+});
+
+/**
+ * USER: Update my BDM Settings (name, logo, avatar, phone, whatsapp)
+ * PUT /api/bdm/my-settings
+ */
+export const updateMyBDMSettings = asyncHandler(async (req: any, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  if (!userId) {
+    return responses.unauthorized(res, 'Authentication required');
+  }
+
+  const bdm = await BDM.findOne({ userId, status: 'active' });
+  if (!bdm) {
+    return responses.notFound(res, 'Active BDM account not found');
+  }
+
+  const { name, phone, whatsapp, logo } = req.body;
+  if (name !== undefined && String(name).trim().length >= 2) {
+    bdm.name = String(name).trim();
+  }
+  if (phone !== undefined) {
+    bdm.phone = String(phone).trim();
+  }
+  if (whatsapp !== undefined) {
+    bdm.whatsapp = String(whatsapp).trim();
+  }
+
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const logoFile = files?.logo?.[0] || req.file;
+  const avatarFile = files?.avatar?.[0];
+
+  if (logoFile) {
+    if (!isCloudinaryConfigured()) {
+      return responses.serverError(res, 'Cloudinary is not configured on server for BDM logo upload');
+    }
+    const uploaded = await uploadToCloudinary(logoFile, 'bdm_logos');
+    bdm.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
+  } else if (typeof logo === 'string' && logo.trim().length > 0) {
+    bdm.logo = logo.trim();
+  }
+
+  let updatedAvatar: string | undefined;
+  if (avatarFile) {
+    if (!isCloudinaryConfigured()) {
+      return responses.serverError(res, 'Cloudinary is not configured on server for BDM profile photo upload');
+    }
+    const uploadedAvatar = await uploadToCloudinary(avatarFile, 'avatars');
+    updatedAvatar = uploadedAvatar.optimizedUrl || uploadedAvatar.secureUrl || uploadedAvatar.url;
+    await User.findByIdAndUpdate(userId, { avatar: updatedAvatar });
+  }
+
+  await bdm.save();
+
+  return responses.ok(res, 'BDM settings updated successfully', {
+    bdm: {
+      bdmId: bdm.bdmId || bdm.code,
+      name: bdm.name,
+      phone: bdm.phone,
+      whatsapp: bdm.whatsapp,
+      logo: bdm.logo,
+      avatar: updatedAvatar,
     },
   });
 });

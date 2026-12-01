@@ -19,8 +19,10 @@ import {
   rejectAgencyJoinRequest,
   requestJoinBDM,
   cancelBDMJoinRequest,
+  updateMyBDSettings,
 } from '../controllers/bdController';
 import { authMiddleware } from '../middleware/auth';
+import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
 
@@ -32,6 +34,15 @@ const router = Router();
  * @access  Private (User)
  */
 router.post('/apply', authMiddleware, submitBDApplication);
+router.put(
+  '/my-settings',
+  authMiddleware,
+  uploadImage.fields([
+    { name: 'logo', maxCount: 1 },
+    { name: 'avatar', maxCount: 1 },
+  ]),
+  updateMyBDSettings
+);
 
 /**
  * @route   GET /api/bd/my-application

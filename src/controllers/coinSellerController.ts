@@ -7,8 +7,36 @@ import { User } from '../models/User';
 import { CoinPlan } from '../models/CoinPlan';
 import { Recharge } from '../models/Recharge';
 import { CoinSellerSale } from '../models/CoinSellerSale';
+import { Setting } from '../models/Setting';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
+
+/**
+ * ADMIN / USER: Get Coin Seller User Sale Rate (BDT per 1 Coin)
+ * GET /api/coin-sellers/sale-rate
+ */
+export const getCoinSellerSaleRate = asyncHandler(async (_req: Request, res: Response) => {
+  const setting = await Setting.findOne().lean();
+  const rate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
+  return responses.ok(res, 'Coin seller user sale rate retrieved successfully', { rate });
+});
+
+/**
+ * ADMIN: Update Coin Seller User Sale Rate (BDT per 1 Coin)
+ * PUT /api/coin-sellers/sale-rate
+ */
+export const updateCoinSellerSaleRate = asyncHandler(async (req: Request, res: Response) => {
+  const rate = Number(req.body?.rate);
+  if (isNaN(rate) || rate <= 0) {
+    return responses.badRequest(res, 'Please provide a valid positive rate');
+  }
+  await Setting.findOneAndUpdate(
+    {},
+    { $set: { coinSellerUserSaleRate: rate } },
+    { upsert: true, new: true }
+  );
+  return responses.ok(res, 'Coin seller user sale rate updated successfully', { rate });
+});
 
 // Helper to generate unique 6-digit numeric Merchant ID (e.g. 839102)
 const generate6DigitMerchantId = async (): Promise<string> => {
@@ -297,11 +325,11 @@ export const submitCoinSellerApplication = asyncHandler(async (req: Request, res
     return responses.unauthorized(res, 'User not authenticated');
   }
 
-  const { phone, whatsapp, monthlyCapacity, experience } = req.body;
+  const { phone, whatsapp, country, monthlyCapacity, experience } = req.body;
 
   // Validate required fields
-  if (!phone || !monthlyCapacity || !experience) {
-    return responses.badRequest(res, 'Phone, monthly capacity, and experience are required');
+  if (!phone || String(phone).trim().length < 6) {
+    return responses.badRequest(res, 'Valid contact phone number is required');
   }
 
   // Get user details
@@ -311,7 +339,10 @@ export const submitCoinSellerApplication = asyncHandler(async (req: Request, res
   }
 
   // Check if user is agency owner
-  const agency = await Agency.findOne({ ownerId: userId, status: 'approved' });
+  const agency = await Agency.findOne({
+    $or: [{ ownerId: userId }, { ownerUserId: String(user.userId || '') }],
+    status: 'approved',
+  });
   if (!agency) {
     return responses.forbidden(res, 'You must be an approved agency owner to apply as a coin seller');
   }
@@ -338,13 +369,14 @@ export const submitCoinSellerApplication = asyncHandler(async (req: Request, res
     userNumericId: user.userId ? String(user.userId) : undefined,
     userName: user.fullName || user.username || 'User',
     userEmail: user.email,
-    phone: phone.trim(),
-    whatsapp: whatsapp ? whatsapp.trim() : undefined,
+    phone: String(phone).trim(),
+    whatsapp: whatsapp ? String(whatsapp).trim() : String(phone).trim(),
+    country: country ? String(country).trim() : (user.country || 'Bangladesh'),
     agencyId: agency._id,
     agencyCode: agency.agencyCode,
     agencyName: agency.agencyName,
-    monthlyCapacity,
-    experience,
+    monthlyCapacity: monthlyCapacity || 'Standard',
+    experience: experience || 'Official Partner',
     status: 'pending',
   });
 
@@ -452,6 +484,9 @@ export const getCoinSellerDashboard = asyncHandler(async (req: Request, res: Res
   const availableBalance = seller?.coinBalance || 0;
   const currentCoinBalance = totalBuyCoins - totalSaleCoins > 0 ? (totalBuyCoins - totalSaleCoins) : availableBalance;
 
+  const setting = await Setting.findOne().lean();
+  const coinSaleRate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
+
   // Calculate stats and profile info
   const dashboardData = {
     merchantId: seller?.merchantId || seller?.code || application.agencyCode || 'SELLER',
@@ -470,6 +505,7 @@ export const getCoinSellerDashboard = asyncHandler(async (req: Request, res: Res
     todaySales: 0,
     monthlySales: totalSaleCoins,
     commissionRate: seller?.discountRate || 5,
+    coinSaleRate,
     dailyLimit: seller?.dailyLimit || 2000000,
     status: seller?.status || 'active',
   };
@@ -855,7 +891,6 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
   const {
     userId,
     coinAmount,
-    price,
     paymentMethod,
     transactionId,
   } = req.body;
@@ -905,10 +940,12 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
     return responses.badRequest(res, 'You cannot transfer coins to your own account');
   }
 
-  // 3. Deduct from Coin Seller & add to recipient User
+  // 3. Deduct from Coin Seller & add to recipient User using Admin-configured Sale Rate
+  const setting = await Setting.findOne().lean();
+  const effectiveRate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
   seller.coinBalance = Math.max(0, currentBalance - numCoins);
   seller.totalCoinsSold = (seller.totalCoinsSold || 0) + numCoins;
-  const saleRevenue = Number(price) || (numCoins * 0.01);
+  const saleRevenue = Math.round(numCoins * effectiveRate * 100) / 100;
   seller.totalRevenue = (seller.totalRevenue || 0) + saleRevenue;
   await seller.save();
 

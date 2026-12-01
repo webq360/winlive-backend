@@ -30,6 +30,7 @@ export interface ISalaryTier extends Document {
 
   // Agency criteria & commission
   minAgencyMonthlyBeans?: number;
+  maxAgencyMonthlyBeans?: number;
   agencyCommissionPercent?: number;
 
   // BD & BDM criteria & salary
@@ -140,9 +141,13 @@ const SalaryTierSchema: Schema = new Schema(
       type: Number,
       default: 0,
     },
+    maxAgencyMonthlyBeans: {
+      type: Number,
+      default: 0,
+    },
     agencyCommissionPercent: {
       type: Number,
-      default: 10, // 10%
+      default: 6, // Base 6% (Level D)
     },
 
     // BD & BDM
