@@ -251,6 +251,7 @@ export const createGift = async (req: Request, res: Response): Promise<void> => 
       icon,
       animationUrl,
       soundUrl,
+      duration,
       fileType = 'image',
       eventGift,
       limitedTime,
@@ -297,7 +298,8 @@ export const createGift = async (req: Request, res: Response): Promise<void> => 
       for (let i = 0; i < images.length; i++) {
         const imgUrl = images[i];
         const isGif = typeof imgUrl === 'string' && imgUrl.toLowerCase().endsWith('.gif');
-        const detectedType = fileType === 'svga' ? 'svga' : isGif ? 'gif' : 'image';
+        const isVideo = typeof imgUrl === 'string' && /\.(mp4|webm|mov|mkv|avi)(\?.*)?$/i.test(imgUrl);
+        const detectedType = fileType === 'svga' ? 'svga' : (fileType === 'video' || isVideo) ? 'video' : isGif ? 'gif' : 'image';
         const giftName = name ? `${name} ${i + 1}` : `${finalCategoryName || 'Gift'} ${count + 1}`;
 
         const newGift = new Gift({
@@ -308,8 +310,9 @@ export const createGift = async (req: Request, res: Response): Promise<void> => 
           fileType: detectedType,
           image: imgUrl || '',
           icon: imgUrl || '',
-          animationUrl: detectedType === 'svga' ? imgUrl : (animationUrl || ''),
+          animationUrl: (detectedType === 'svga' || detectedType === 'video') ? imgUrl : (animationUrl || ''),
           soundUrl: soundUrl || '',
+          duration: Math.max(1, Math.min(60, Number(duration) || 5)),
           eventGift: !!eventGift,
           limitedTime: !!limitedTime,
           order: ++count,
@@ -339,10 +342,12 @@ export const createGift = async (req: Request, res: Response): Promise<void> => 
     const count = await Gift.countDocuments();
     const finalImage = image || icon || animationUrl || '';
     const isGif = typeof finalImage === 'string' && finalImage.toLowerCase().endsWith('.gif');
+    const isVideo = fileType === 'video' ||
+      (typeof (animationUrl || finalImage) === 'string' && /\.(mp4|webm|mov|mkv|avi)(\?.*)?$/i.test(animationUrl || finalImage));
     const isSvga = fileType === 'svga' || (typeof finalImage === 'string' && finalImage.toLowerCase().endsWith('.svga'));
-    const detectedType = isSvga ? 'svga' : isGif ? 'gif' : (fileType || 'image');
+    const detectedType = isSvga ? 'svga' : isVideo ? 'video' : isGif ? 'gif' : (fileType || 'image');
 
-    const giftName = (name && name.trim()) || (isSvga ? `SVGA ${finalCategoryName || 'Gift'}` : `${finalCategoryName || 'Gift'} ${count + 1}`);
+    const giftName = (name && name.trim()) || (isSvga ? `SVGA ${finalCategoryName || 'Gift'}` : isVideo ? `Video ${finalCategoryName || 'Gift'}` : `${finalCategoryName || 'Gift'} ${count + 1}`);
 
     const gift = new Gift({
       name: giftName,
@@ -352,8 +357,9 @@ export const createGift = async (req: Request, res: Response): Promise<void> => 
       fileType: detectedType,
       image: finalImage,
       icon: finalImage,
-      animationUrl: isSvga ? finalImage : (animationUrl || ''),
+      animationUrl: (isSvga || isVideo) ? (animationUrl || finalImage) : (animationUrl || ''),
       soundUrl: soundUrl || '',
+      duration: Math.max(1, Math.min(60, Number(duration) || 5)),
       eventGift: !!eventGift,
       limitedTime: !!limitedTime,
       order: count + 1,

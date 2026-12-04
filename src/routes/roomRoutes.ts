@@ -37,6 +37,7 @@ import {
   getRoomAdmins,
   kickUserFromRoom,
   reportUserInRoom,
+  clearRoomChat,
 } from '../controllers/roomController';
 import {
   startLive,
@@ -108,6 +109,7 @@ router.post('/:roomId/admins/add', optionalAuth as any, addRoomAdmin);
 router.post('/:roomId/admins/remove', optionalAuth as any, removeRoomAdmin);
 router.post('/:roomId/kick', optionalAuth as any, kickUserFromRoom);
 router.post('/:roomId/report', optionalAuth as any, reportUserInRoom);
+router.post('/:roomId/clear-chat', optionalAuth as any, clearRoomChat);
 router.post('/:roomId/admins', createRoomAdmin);
 router.put('/:roomId/admins/:adminId', updateRoomAdmin);
 

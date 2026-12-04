@@ -77,6 +77,8 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
       name: userFallback?.name || userFallback?.userName || hostUser?.fullName || hostUser?.username || 'Host',
       username: userFallback?.username || hostUser?.username || 'host_live',
       avatar: userFallback?.avatar || userFallback?.userAvatar || hostUser?.avatar || '',
+      avatarFrame: userFallback?.avatarFrame || userFallback?.equippedFrame?.image || hostUser?.equippedFrame?.image || '',
+      gender: userFallback?.gender || hostUser?.gender || '',
       displayId: userFallback?.displayId || hostUser?.userId?.toString() || roomId,
       level: hostUser?.level || 1,
     };
@@ -204,18 +206,28 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
   const hostUserId = room.owner || room.host;
   if (hostUserId) {
     try {
-      const liveHostUser = await User.findById(hostUserId).select('fullName username avatar level country isHost');
+      const liveHostUser = await User.findById(hostUserId).select('fullName username avatar equippedFrame gender level country isHost');
       if (liveHostUser) {
         if (!room.hostInfo) (room as any).hostInfo = {};
         const freshAvatar = liveHostUser.avatar || '';
+        const freshAvatarFrame = liveHostUser.equippedFrame?.image || '';
         const freshName = liveHostUser.fullName || liveHostUser.username || room.hostInfo.name || 'Host';
+        const freshGender = liveHostUser.gender || '';
 
         if (freshAvatar && room.hostInfo.avatar !== freshAvatar) {
           room.hostInfo.avatar = freshAvatar;
           updated = true;
         }
+        if (room.hostInfo.avatarFrame !== freshAvatarFrame) {
+          room.hostInfo.avatarFrame = freshAvatarFrame;
+          updated = true;
+        }
         if (freshName && room.hostInfo.name !== freshName) {
           room.hostInfo.name = freshName;
+          updated = true;
+        }
+        if (freshGender && room.hostInfo.gender !== freshGender) {
+          room.hostInfo.gender = freshGender;
           updated = true;
         }
 
@@ -223,6 +235,14 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
         if (room.seats && room.seats.length > 0 && room.seats[0].isHost) {
           if (freshAvatar && room.seats[0].avatar !== freshAvatar && !room.seats[0].isEmpty) {
             room.seats[0].avatar = freshAvatar;
+            updated = true;
+          }
+          if (room.seats[0].avatarFrame !== freshAvatarFrame && !room.seats[0].isEmpty) {
+            room.seats[0].avatarFrame = freshAvatarFrame;
+            updated = true;
+          }
+          if (freshGender && room.seats[0].gender !== freshGender && !room.seats[0].isEmpty) {
+            room.seats[0].gender = freshGender;
             updated = true;
           }
           if (freshName && room.seats[0].name !== freshName) {
@@ -429,6 +449,8 @@ export const createRoom = async (req: any, res: Response): Promise<void> => {
       name: user.fullName || user.username,
       username: user.username,
       avatar: user.avatar || '',
+      avatarFrame: user.equippedFrame?.image || '',
+      gender: user.gender || '',
       displayId: user.userId?.toString() || roomId,
       level: user.level || 1,
     };
@@ -792,7 +814,7 @@ export const leaveRoom = async (req: any, res: Response): Promise<void> => {
 export const toggleSeat = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { seatNumber, action, userId, userName, userAvatar, isMicOn } = req.body;
+    const { seatNumber, action, userId, userName, userAvatar, userAvatarFrame, userGender, isMicOn } = req.body;
     const requestUserId = req.user?.id || req.body.requestUserId;
 
     const room = await Room.findOne({ roomId });
@@ -906,6 +928,8 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
               userId: null,
               name: s.isHost ? 'Host' : `${s.seatNumber}`,
               avatar: null,
+              avatarFrame: null,
+              gender: null,
               score: '0',
               isMicOn: false,
             };
@@ -918,6 +942,8 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       room.seats[seatIdx].userId = userId || null;
       room.seats[seatIdx].name = userName || 'You';
       room.seats[seatIdx].avatar = userAvatar || null;
+      room.seats[seatIdx].avatarFrame = userAvatarFrame || req.user?.equippedFrame?.image || null;
+      room.seats[seatIdx].gender = userGender || req.user?.gender || null;
       room.seats[seatIdx].isMicOn = isMicOn !== undefined ? isMicOn : true;
       room.seats[seatIdx].score = room.seats[seatIdx].score || '0';
       room.seats[seatIdx].joinedAt = new Date();
@@ -928,6 +954,8 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       room.seats[seatIdx].userId = null;
       room.seats[seatIdx].name = room.seats[seatIdx].isHost ? 'Host' : `Seat ${room.seats[seatIdx].seatNumber}`;
       room.seats[seatIdx].avatar = null;
+      room.seats[seatIdx].avatarFrame = null;
+      room.seats[seatIdx].gender = null;
       room.seats[seatIdx].score = '0';
       room.seats[seatIdx].isMicOn = false;
       room.seats[seatIdx].joinedAt = undefined;
@@ -1061,20 +1089,47 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
       return;
     }
 
-    // [TASK#8] ADD OWNERSHIP VALIDATION - This was missing!
-    if (!verifyRoomOwnership(room, userId)) {
-      res.status(403).json({ 
-        success: false, 
-        message: 'Only room owner can update settings',
-        code: 'UNAUTHORIZED' 
+    // Allow Room Owner OR Room Admin to update room settings
+    const isOwner = verifyRoomOwnership(room, userId);
+    const isRoomAdmin = room.roomAdmins?.some(
+      (a) =>
+        a.userId === userId ||
+        a.userId === String(userId) ||
+        a.displayId === userId ||
+        a.displayId === String(userId)
+    );
+    if (!isOwner && !isRoomAdmin) {
+      res.status(403).json({
+        success: false,
+        message: 'Only room owner or admin can update settings',
+        code: 'UNAUTHORIZED',
       });
       return;
     }
 
-    if (micCount && [2, 7, 9, 12, 15, 20, 25].includes(Number(micCount))) {
+    if (micCount && [2, 7, 9, 12, 15, 16, 20, 25].includes(Number(micCount))) {
       const newCount = Number(micCount);
+      const oldSeats = Array.isArray(room.seats) ? [...room.seats] : [];
+      const newSeats = generateSeats(newCount, room.hostInfo);
+      // Preserve seated users and lock states for matching seat numbers
+      for (let i = 0; i < newSeats.length; i++) {
+        const existing = oldSeats.find((s) => s.seatNumber === newSeats[i].seatNumber);
+        if (existing) {
+          newSeats[i].isLocked = existing.isLocked;
+          if (!existing.isEmpty && existing.userId) {
+            newSeats[i].userId = existing.userId;
+            newSeats[i].name = existing.name;
+            newSeats[i].avatar = existing.avatar;
+            newSeats[i].avatarFrame = existing.avatarFrame;
+            newSeats[i].gender = existing.gender;
+            newSeats[i].isEmpty = false;
+            newSeats[i].isMicOn = existing.isMicOn;
+            newSeats[i].score = existing.score;
+          }
+        }
+      }
       room.micCount = newCount;
-      room.seats = generateSeats(newCount, room.hostInfo);
+      room.seats = newSeats;
     }
 
     if (typeof isLocked === 'boolean') {
@@ -1160,6 +1215,8 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
       room.background = req.body.background;
     }
 
+    room.markModified('settings');
+    room.markModified('seats');
     await room.save();
 
     // Broadcast updated settings and seats to all room participants in real-time
@@ -1407,6 +1464,10 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
     let giftName = rawGiftName || 'Gift';
     let icon = rawIcon || '🎁';
     let image = rawImage || '';
+    let fileType = (req.body.fileType || 'image').toString();
+    let animationUrl = (req.body.animationUrl || '').toString();
+    let soundUrl = (req.body.soundUrl || '').toString();
+    let duration = Math.max(1, Math.min(300, Number(req.body.duration) || 5));
     let unitCoins = Number(rawCoins) || 10;
     const giftQuantity = Math.max(1, Number(quantity) || 1);
 
@@ -1417,6 +1478,10 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
         unitCoins = giftDoc.coinPrice >= 0 ? giftDoc.coinPrice : unitCoins;
         image = giftDoc.image || giftDoc.icon || image;
         icon = giftDoc.icon || icon;
+        fileType = giftDoc.fileType || fileType;
+        animationUrl = giftDoc.animationUrl || animationUrl;
+        soundUrl = giftDoc.soundUrl || soundUrl;
+        duration = Math.max(1, Math.min(300, Number(giftDoc.duration) || duration));
       }
     }
 
@@ -1950,6 +2015,50 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
     await room.save();
 
     // 8. Emit gift sent event via WebSocket to all room participants
+    const allRecipientIds = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(recipientIds) ? recipientIds : []),
+          ...recipients.map((r) => r.id),
+          ...recipients.map((r) => r.userDoc?.userId?.toString()),
+        ]
+          .map((v) => (v ?? '').toString().trim())
+          .filter(Boolean)
+      )
+    );
+
+    const seatIndexSet = new Set<number>();
+    if (Array.isArray(req.body.targetSeatIndices)) {
+      for (const idx of req.body.targetSeatIndices) {
+        const parsed = Number(idx);
+        if (Number.isInteger(parsed) && parsed >= 0) {
+          seatIndexSet.add(parsed);
+        }
+      }
+    }
+    if (seatIndexSet.size === 0) {
+      const hostIdStr = (room.host || room.owner)?.toString() || '';
+      const hostDisplayIdStr = room.hostInfo?.displayId?.toString() || '';
+      if (isAllMic || recipientId === 'all') {
+        (room.seats || []).forEach((s, idx) => {
+          if (!s.isEmpty && s.userId) {
+            seatIndexSet.add(typeof s.seatNumber === 'number' ? s.seatNumber : idx);
+          }
+        });
+      } else {
+        for (const rId of allRecipientIds) {
+          if ((hostIdStr && rId === hostIdStr) || (hostDisplayIdStr && rId === hostDisplayIdStr)) {
+            seatIndexSet.add(0);
+          }
+          (room.seats || []).forEach((s, idx) => {
+            if (s.userId && s.userId.toString() === rId) {
+              seatIndexSet.add(typeof s.seatNumber === 'number' ? s.seatNumber : idx);
+            }
+          });
+        }
+      }
+    }
+
     const socketService = (global as any).socketService;
     if (socketService) {
       socketService.emitGiftSent(roomId, {
@@ -1959,11 +2068,21 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
         senderAvatar: sAvatar,
         senderId: sId.toString(),
         recipientName: targetDisplayStr,
+        recipientId: recipientId || (recipients.length === 1 ? recipients[0].id : null),
+        recipientIds: allRecipientIds,
+        targetSeatIndices: Array.from(seatIndexSet),
+        isAllMic: Boolean(isAllMic || recipientId === 'all'),
         giftName,
         icon,
         image: image || icon,
+        fileType,
+        animationUrl,
+        soundUrl,
+        duration,
         coins: totalCoinsToDeduct,
         quantity: giftQuantity,
+        flameScore: room.flameScore,
+        topFans: room.topFans,
         message: giftMessage.text,
       });
     }
@@ -3498,31 +3617,50 @@ export const addRoomAdmin = async (req: any, res: Response): Promise<void> => {
       room.roomAdmins = [];
     }
 
-    if (room.roomAdmins.some((a) => a.userId === targetUserId)) {
-      res.status(400).json({ success: false, message: 'User is already a room admin' });
+    if (room.roomAdmins.length >= 2) {
+      res.status(400).json({ success: false, message: 'Admin limit reached! Maximum 2 admins allowed.' });
       return;
     }
 
     // Look up user info from DB if possible
+    let resolvedUserId = String(targetUserId);
+    let resolvedDisplayId: string | undefined;
     let adminName = name;
     let adminAvatar = avatar;
+    let adminFrame: string | undefined;
+    let adminGender: string | undefined;
     try {
+      const cleanQuery = String(targetUserId).trim();
+      const numericId = Number(cleanQuery);
       const u = await User.findOne({
         $or: [
-          ...(mongoose.Types.ObjectId.isValid(targetUserId) ? [{ _id: targetUserId }] : []),
-          { userId: Number(targetUserId) || -1 },
+          ...(mongoose.Types.ObjectId.isValid(cleanQuery) ? [{ _id: cleanQuery }] : []),
+          ...(!isNaN(numericId) && cleanQuery !== '' ? [{ userId: numericId }] : []),
+          { username: { $regex: new RegExp(`^${cleanQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } },
         ],
-      }).select('fullName username avatar');
+      }).select('fullName username avatar equippedFrame gender userId');
       if (u) {
+        resolvedUserId = String(u._id);
+        resolvedDisplayId = u.userId ? String(u.userId) : undefined;
         adminName = u.fullName || u.username || name;
         adminAvatar = u.avatar || avatar;
+        adminFrame = u.equippedFrame?.image || undefined;
+        adminGender = u.gender || undefined;
       }
     } catch (_) {}
 
+    if (room.roomAdmins.some((a) => a.userId === resolvedUserId || a.userId === String(targetUserId) || (resolvedDisplayId && a.displayId === resolvedDisplayId))) {
+      res.status(400).json({ success: false, message: 'User is already a room admin' });
+      return;
+    }
+
     room.roomAdmins.push({
-      userId: targetUserId,
+      userId: resolvedUserId,
+      displayId: resolvedDisplayId,
       name: adminName || `Admin_${targetUserId}`,
-      avatar: adminAvatar || null,
+      avatar: adminAvatar || undefined,
+      avatarFrame: adminFrame,
+      gender: adminGender,
       addedAt: new Date(),
     });
 
@@ -3569,7 +3707,9 @@ export const removeRoomAdmin = async (req: any, res: Response): Promise<void> =>
       return;
     }
 
-    room.roomAdmins = (room.roomAdmins || []).filter((a) => a.userId !== targetUserId);
+    room.roomAdmins = (room.roomAdmins || []).filter(
+      (a) => a.userId !== String(targetUserId) && a.displayId !== String(targetUserId)
+    );
     await room.save();
 
     const socketService = (global as any).socketService;
@@ -3630,27 +3770,60 @@ export const kickUserFromRoom = async (req: any, res: Response): Promise<void> =
     }
 
     const isOwner = verifyRoomOwnership(room, callerId) || room.owner?.toString() === callerId || room.host?.toString() === callerId || room.hostInfo?.displayId === callerId;
-    const isRoomAdmin = room.roomAdmins?.some((a) => a.userId === callerId || a.userId === String(callerId));
+    const isRoomAdmin = room.roomAdmins?.some(
+      (a) =>
+        a.userId === callerId ||
+        a.userId === String(callerId) ||
+        a.displayId === callerId ||
+        a.displayId === String(callerId)
+    );
     if (!isOwner && !isRoomAdmin) {
       res.status(403).json({ success: false, message: 'Only room owner or admin can kick users' });
       return;
     }
 
+    // Resolve target user so we match both Mongo _id and numeric userId
+    const rawTargetId = String(targetUserId || '').trim();
+    const cleanTargetId = rawTargetId.replace(/^user_/, '');
+    let targetUserDoc: any = null;
+    if (mongoose.Types.ObjectId.isValid(cleanTargetId)) {
+      targetUserDoc = await User.findById(cleanTargetId).select('_id userId username').lean();
+    }
+    if (!targetUserDoc && /^\d+$/.test(cleanTargetId)) {
+      targetUserDoc = await User.findOne({ userId: Number(cleanTargetId) }).select('_id userId username').lean();
+    }
+    if (!targetUserDoc && cleanTargetId) {
+      targetUserDoc = await User.findOne({ username: cleanTargetId }).select('_id userId username').lean();
+    }
+
+    const targetIdSet = new Set<string>(
+      [
+        rawTargetId,
+        cleanTargetId,
+        targetUserDoc?._id?.toString(),
+        targetUserDoc?.userId?.toString(),
+      ].filter((v): v is string => Boolean(v))
+    );
+
     // Cannot kick the owner
-    if (room.owner?.toString() === targetUserId || room.host?.toString() === targetUserId || room.hostInfo?.displayId === targetUserId) {
+    if (
+      targetIdSet.has(room.owner?.toString() || '') ||
+      targetIdSet.has(room.host?.toString() || '') ||
+      targetIdSet.has(room.hostInfo?.displayId || '')
+    ) {
       res.status(400).json({ success: false, message: 'Cannot kick the room owner' });
       return;
     }
 
     // Remove from viewers
-    room.viewers = (room.viewers || []).filter((v) => v !== targetUserId);
+    room.viewers = (room.viewers || []).filter((v) => !targetIdSet.has(String(v)));
     room.viewerCount = Math.max(room.viewers.length, 1);
 
     // If on a seat, free the seat
     let seatFreed = false;
     if (room.seats) {
       room.seats.forEach((seat) => {
-        if (seat.userId === targetUserId) {
+        if (seat.userId && targetIdSet.has(String(seat.userId))) {
           seat.userId = null;
           seat.name = 'Empty';
           seat.avatar = null;
@@ -3665,10 +3838,15 @@ export const kickUserFromRoom = async (req: any, res: Response): Promise<void> =
 
     const socketService = (global as any).socketService;
     if (socketService) {
-      socketService.emitUserKicked(roomId, targetUserId, reason || 'Kicked from room by admin');
+      socketService.emitUserKicked(
+        roomId,
+        rawTargetId,
+        reason || 'Kicked from room by admin',
+        Array.from(targetIdSet)
+      );
       socketService.broadcastToRoom(roomId, 'user-left', {
         roomId,
-        userId: targetUserId,
+        userId: rawTargetId,
         viewerCount: room.viewerCount,
       });
       if (seatFreed) {
@@ -4106,6 +4284,53 @@ export const claimRedPacket = async (req: any, res: Response): Promise<void> => 
   } catch (error: any) {
     console.error('Error in claimRedPacket:', error);
     res.status(500).json({ success: false, message: error.message || 'Failed to claim Red Packet' });
+  }
+};
+
+/**
+ * Clear all chat messages in a room (Owner or Room Admin)
+ * POST /api/rooms/:roomId/clear-chat
+ */
+export const clearRoomChat = async (req: any, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const callerId = req.user?.id || req.body.userId || req.body.adminId || req.body.ownerId;
+
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    const isOwner = verifyRoomOwnership(room, callerId);
+    const isRoomAdmin = room.roomAdmins?.some(
+      (a) =>
+        a.userId === callerId ||
+        a.userId === String(callerId) ||
+        a.displayId === callerId ||
+        a.displayId === String(callerId)
+    );
+    if (!isOwner && !isRoomAdmin) {
+      res.status(403).json({ success: false, message: 'Only room owner or admin can clear chat' });
+      return;
+    }
+
+    room.messages = [];
+    await room.save();
+
+    const socketService = (global as any).socketService;
+    if (socketService) {
+      socketService.broadcastToRoom(roomId, 'chat-cleared', {
+        roomId,
+        clearedBy: callerId,
+        timestamp: new Date(),
+      });
+    }
+
+    res.json({ success: true, message: 'Room chat cleared' });
+  } catch (error: any) {
+    console.error('Error in clearRoomChat:', error);
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 

@@ -7,6 +7,8 @@ export interface ISeat {
   userId?: mongoose.Types.ObjectId | string | null;
   name: string;
   avatar?: string | null;
+  avatarFrame?: string | null;
+  gender?: string | null;
   score?: string | null;
   isMicOn: boolean;
   isLocked: boolean;
@@ -27,6 +29,8 @@ export interface IRoomMessage {
   user: string;
   userId?: string | null;
   avatar?: string | null;
+  avatarFrame?: string | null;
+  gender?: string | null;
   badge?: string | null;
   badgeType?: string | null;
   isVerified?: boolean;
@@ -67,6 +71,8 @@ export interface IRoom extends Document {
     name: string;
     username: string;
     avatar?: string;
+    avatarFrame?: string;
+    gender?: string;
     displayId?: string;
     level?: number;
   };
@@ -122,8 +128,11 @@ export interface IRoom extends Document {
   }>;
   roomAdmins?: Array<{
     userId: string;
+    displayId?: string;
     name: string;
     avatar?: string;
+    avatarFrame?: string;
+    gender?: string;
     addedAt: Date;
   }>;
   redPackets?: Array<{
@@ -163,6 +172,8 @@ const SeatSchema = new Schema<ISeat>(
     userId: { type: Schema.Types.Mixed, default: null },
     name: { type: String, default: 'Request' },
     avatar: { type: String, default: null },
+    avatarFrame: { type: String, default: null },
+    gender: { type: String, default: null },
     score: { type: String, default: null },
     isMicOn: { type: Boolean, default: true },
     isLocked: { type: Boolean, default: false },
@@ -189,6 +200,8 @@ const RoomMessageSchema = new Schema<IRoomMessage>(
     user: { type: String, required: true },
     userId: { type: String },
     avatar: { type: String },
+    avatarFrame: { type: String, default: null },
+    gender: { type: String, default: null },
     badge: { type: String, default: null },
     badgeType: { type: String, default: 'star' },
     isVerified: { type: Boolean, default: false },
@@ -255,6 +268,8 @@ const RoomSchema = new Schema<IRoom>(
       name: { type: String, required: true },
       username: { type: String, required: true },
       avatar: { type: String },
+      avatarFrame: { type: String, default: null },
+      gender: { type: String, default: null },
       displayId: { type: String },
       level: { type: Number, default: 1 },
     },
@@ -334,8 +349,11 @@ const RoomSchema = new Schema<IRoom>(
     whitelistedUsers: [
       {
         userId: { type: String, required: true },
+        displayId: { type: String },
         name: { type: String, required: true },
         avatar: { type: String },
+        avatarFrame: { type: String },
+        gender: { type: String },
         addedAt: { type: Date, default: Date.now },
       },
     ],

@@ -5,11 +5,12 @@ export interface IGift extends Document {
   categoryId: mongoose.Types.ObjectId;
   categoryName?: string;
   coinPrice: number;
-  fileType: 'svga' | 'image' | 'gif';
+  fileType: 'svga' | 'image' | 'gif' | 'video';
   icon?: string;
   image?: string;
   animationUrl?: string;
   soundUrl?: string;
+  duration: number;
   eventGift: boolean;
   limitedTime: boolean;
   order: number;
@@ -43,7 +44,7 @@ const giftSchema = new Schema<IGift>(
     },
     fileType: {
       type: String,
-      enum: ['svga', 'image', 'gif'],
+      enum: ['svga', 'image', 'gif', 'video'],
       default: 'image',
     },
     icon: {
@@ -61,6 +62,12 @@ const giftSchema = new Schema<IGift>(
     soundUrl: {
       type: String,
       default: '',
+    },
+    duration: {
+      type: Number,
+      default: 5,
+      min: 1,
+      max: 60,
     },
     eventGift: {
       type: Boolean,

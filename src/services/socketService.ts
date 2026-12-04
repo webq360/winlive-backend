@@ -286,6 +286,8 @@ export class SocketService {
             userName: effectiveUser,
             user: effectiveUser,
             avatar: data?.avatar || null,
+            avatarFrame: data?.avatarFrame || null,
+            gender: data?.gender || null,
             message: msgText,
             text: msgText,
             type: 'public',
@@ -383,7 +385,15 @@ export class SocketService {
             senderAvatar: data?.senderAvatar || data?.avatar || null,
             giftId: data?.giftId || 'gift',
             giftName: data?.giftName || 'Gift',
+            giftImage: data?.giftImage || data?.image || null,
+            fileType: data?.fileType || 'image',
+            animationUrl: data?.animationUrl || null,
             icon: data?.icon || '🎁',
+            soundUrl: data?.soundUrl || '',
+            duration: Math.max(1, Math.min(60, Number(data?.duration) || 5)),
+            recipientId: data?.recipientId || data?.receiverId || null,
+            recipientName: data?.recipientName || null,
+            targetSeatIndices: Array.isArray(data?.targetSeatIndices) ? data.targetSeatIndices : [],
             coins: unitCoins,
             count: count,
             quantity: count,
@@ -961,17 +971,47 @@ export class SocketService {
   /**
    * Emit user kicked from room
    */
-  public emitUserKicked(roomId: string, userId: string, reason?: string) {
-    const userSocketId = userSockets.get(userId);
-    
-    if (userSocketId) {
-      this.io.to(userSocketId).emit('user-kicked', {
-        roomId,
-        reason: reason || 'You have been removed from the room',
-        timestamp: new Date(),
-      });
-      console.log(`🔴 User ${userId} kicked from room ${roomId}`);
+  public emitUserKicked(
+    roomId: string,
+    userId: string,
+    reason?: string,
+    extraUserIds: string[] = []
+  ) {
+    const candidateIds = Array.from(
+      new Set(
+        [userId, userId.replace(/^user_/, ''), ...extraUserIds]
+          .map((id) => (id || '').toString().trim())
+          .filter(Boolean)
+      )
+    );
+
+    const payload = {
+      roomId,
+      userId,
+      candidateIds,
+      reason: reason || 'You have been removed from the room',
+      timestamp: new Date(),
+    };
+
+    let emittedDirect = false;
+    for (const candidateId of candidateIds) {
+      const userSocketId = userSockets.get(candidateId);
+      if (userSocketId) {
+        this.io.to(userSocketId).emit('user-kicked', payload);
+        const targetSocket = this.io.sockets.sockets.get(userSocketId);
+        if (targetSocket) {
+          targetSocket.leave(roomId);
+        }
+        roomSockets.get(roomId)?.delete(userSocketId);
+        emittedDirect = true;
+      }
     }
+
+    // Always broadcast to the room as fallback in case userSockets is keyed by a different ID format
+    this.broadcastToRoom(roomId, 'user-kicked', payload);
+    console.log(
+      `🔴 User ${userId} kicked from room ${roomId} (direct=${emittedDirect}, candidates=${candidateIds.join(',')})`
+    );
   }
 
   /**
