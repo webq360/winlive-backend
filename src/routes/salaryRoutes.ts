@@ -15,26 +15,26 @@ import {
   getBDMSalaryOverview,
   claimHostDailyTask,
 } from '../controllers/salaryController';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, adminOnly } from '../middleware/auth';
 
 const router = Router();
 
-// Tiers & Category Configurations
+// Tiers & Category Configurations (read public, mutations admin-only)
 router.get('/tiers', getSalaryTiers);
-router.post('/tiers', createSalaryTier);
-router.post('/tiers/seed-host-policy', seedDefaultHostPolicy);
-router.post('/tiers/seed-agency-policy', seedDefaultAgencyPolicy);
-router.put('/tiers/:id', updateSalaryTier);
-router.delete('/tiers/:id', deleteSalaryTier);
+router.post('/tiers', authMiddleware as any, adminOnly as any, createSalaryTier);
+router.post('/tiers/seed-host-policy', authMiddleware as any, adminOnly as any, seedDefaultHostPolicy);
+router.post('/tiers/seed-agency-policy', authMiddleware as any, adminOnly as any, seedDefaultAgencyPolicy);
+router.put('/tiers/:id', authMiddleware as any, adminOnly as any, updateSalaryTier);
+router.delete('/tiers/:id', authMiddleware as any, adminOnly as any, deleteSalaryTier);
 
-// Overviews & Calculated Live Salaries
-router.get('/hosts/overview', getHostSalaryOverview);
-router.get('/agencies/overview', getAgencySalaryOverview);
-router.get('/agencies/support-policy', getAgencySupportPolicy);
-router.put('/agencies/support-policy', updateAgencySupportPolicy);
-router.put('/agencies/:agencyId/support-override', updateAgencySupportOverride);
-router.get('/bd/overview', getBDSalaryOverview);
-router.get('/bdm/overview', getBDMSalaryOverview);
+// Overviews & Calculated Live Salaries (Admin-only)
+router.get('/hosts/overview', authMiddleware as any, adminOnly as any, getHostSalaryOverview);
+router.get('/agencies/overview', authMiddleware as any, adminOnly as any, getAgencySalaryOverview);
+router.get('/agencies/support-policy', authMiddleware as any, adminOnly as any, getAgencySupportPolicy);
+router.put('/agencies/support-policy', authMiddleware as any, adminOnly as any, updateAgencySupportPolicy);
+router.put('/agencies/:agencyId/support-override', authMiddleware as any, adminOnly as any, updateAgencySupportOverride);
+router.get('/bd/overview', authMiddleware as any, adminOnly as any, getBDSalaryOverview);
+router.get('/bdm/overview', authMiddleware as any, adminOnly as any, getBDMSalaryOverview);
 
 // Host Daily Mission Claiming
 router.post('/claim-task', authMiddleware, claimHostDailyTask);

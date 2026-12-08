@@ -416,37 +416,59 @@ export const claimCheckIn = async (req: any, res: Response): Promise<void> => {
       return;
     }
 
-    // Advance streak (1 to 7 cycle)
+    // Atomically mark today's check-in claimed BEFORE crediting coins to prevent infinite loops
     const newStreak = (progress.streakCount % 7) + 1;
     const dayRewards = config.dayRewards && config.dayRewards.length === 7
       ? config.dayRewards
       : [10, 15, 20, 30, 50, 70, 100];
     const rewardCoins = dayRewards[newStreak - 1] || 10;
 
-    // Credit coins to user wallet
-    user.coins = (user.coins || 0) + rewardCoins;
-    await user.save();
+    const claimedProgress = await UserTaskProgress.findOneAndUpdate(
+      { _id: progress._id, checkInClaimed: { $ne: true } },
+      {
+        $set: {
+          checkInClaimed: true,
+          streakCount: newStreak,
+          lastCheckInDate: todayStr,
+        },
+      },
+      { new: true }
+    );
 
-    // Create Wallet Transaction
+    if (!claimedProgress) {
+      res.status(400).json({
+        success: false,
+        message: 'You have already claimed today check-in reward! Come back tomorrow.',
+      });
+      return;
+    }
+
+    // Credit coins atomically to user wallet
+    const updatedUser = await User.findByIdAndUpdate(
+      user._id,
+      { $inc: { coins: rewardCoins } },
+      { new: true }
+    );
+    const newBalance = updatedUser?.coins || ((user.coins || 0) + rewardCoins);
+
+    // Create valid Wallet Transaction
     await WalletTransaction.create({
       userId: user._id,
       userNumericId: String(user.userId || user._id),
       userName: user.fullName || user.username || 'User',
       walletType: 'coin',
       transactionType: 'bonus',
+      title: `Daily Streak Day ${newStreak} Check-in Bonus`,
       amount: rewardCoins,
-      isCredit: true,
-      balanceBefore: user.coins - rewardCoins,
-      balanceAfter: user.coins,
+      isPositive: true,
+      balanceBefore: newBalance - rewardCoins,
+      balanceAfter: newBalance,
       status: 'completed',
-      description: `Daily Streak Day ${newStreak} Check-in Bonus`,
-      referenceModel: 'CheckInConfig',
-    });
-
-    progress.checkInClaimed = true;
-    progress.streakCount = newStreak;
-    progress.lastCheckInDate = todayStr;
-    await progress.save();
+      metadata: {
+        streakCount: newStreak,
+        referenceModel: 'CheckInConfig',
+      },
+    }).catch((txErr) => console.error('Check-in WalletTransaction log warning:', txErr));
 
     res.json({
       success: true,
@@ -454,7 +476,7 @@ export const claimCheckIn = async (req: any, res: Response): Promise<void> => {
       data: {
         streakCount: newStreak,
         rewardCoins,
-        newBalance: user.coins,
+        newBalance,
         checkInClaimed: true,
       },
     });
@@ -520,39 +542,54 @@ export const claimTaskReward = async (req: any, res: Response): Promise<void> =>
       return;
     }
 
-    // Credit coins
-    user.coins = (user.coins || 0) + task.rewardCoins;
-    await user.save();
+    // Atomically mark taskKey claimed BEFORE crediting coins to prevent duplicate claim races
+    const claimedProgress = await UserTaskProgress.findOneAndUpdate(
+      { _id: progress._id, claimedTaskKeys: { $ne: taskKey } },
+      { $addToSet: { claimedTaskKeys: taskKey } },
+      { new: true }
+    );
 
-    // Create Wallet Transaction
+    if (!claimedProgress) {
+      res.status(400).json({ success: false, message: 'You have already claimed this task reward today' });
+      return;
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      user._id,
+      { $inc: { coins: task.rewardCoins } },
+      { new: true }
+    );
+    const newBalance = updatedUser?.coins || ((user.coins || 0) + task.rewardCoins);
+
+    // Create valid Wallet Transaction
     await WalletTransaction.create({
       userId: user._id,
       userNumericId: String(user.userId || user._id),
       userName: user.fullName || user.username || 'User',
       walletType: 'coin',
       transactionType: 'bonus',
+      title: `Daily Mission Reward: ${task.title}`,
       amount: task.rewardCoins,
-      isCredit: true,
-      balanceBefore: user.coins - task.rewardCoins,
-      balanceAfter: user.coins,
+      isPositive: true,
+      balanceBefore: newBalance - task.rewardCoins,
+      balanceAfter: newBalance,
       status: 'completed',
-      description: `Daily Mission Reward: ${task.title}`,
-      referenceModel: 'DailyTask',
-    });
-
-    progress.claimedTaskKeys.push(taskKey);
-    await progress.save();
+      metadata: {
+        taskKey,
+        referenceModel: 'DailyTask',
+      },
+    }).catch((txErr) => console.error('Task claim WalletTransaction log warning:', txErr));
 
     res.json({
       success: true,
       message: `Congratulations! +${task.rewardCoins} Coins claimed for ${task.title}! 🎉`,
       rewardCoins: task.rewardCoins,
-      totalCoins: user.coins,
+      totalCoins: newBalance,
       data: {
         taskKey,
         rewardCoins: task.rewardCoins,
-        newBalance: user.coins,
-        claimedTaskKeys: progress.claimedTaskKeys,
+        newBalance,
+        claimedTaskKeys: claimedProgress.claimedTaskKeys,
       },
     });
   } catch (error: any) {

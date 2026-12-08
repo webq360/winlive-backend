@@ -153,52 +153,61 @@ export const acceptWithdrawal = async (req: Request, res: Response): Promise<voi
     const { id } = req.params;
     const { transactionId, adminNote, processedBy } = req.body;
 
-    const withdrawal = await Withdrawal.findById(id);
-    if (!withdrawal) {
+    // Atomically lock withdrawal from 'pending' -> 'accepted' to prevent double-approval races
+    const existing = await Withdrawal.findById(id);
+    if (!existing) {
       res.status(404).json({ success: false, message: 'Withdrawal request not found' });
       return;
     }
 
-    if (withdrawal.status === 'accepted') {
-      res.status(400).json({ success: false, message: 'Withdrawal request is already accepted' });
+    if (existing.status !== 'pending') {
+      const msg =
+        existing.status === 'cancelled'
+          ? 'Withdrawal request was cancelled by user'
+          : `Withdrawal request is already ${existing.status}`;
+      res.status(400).json({ success: false, message: msg });
       return;
     }
 
-    if (withdrawal.status === 'cancelled') {
-      res.status(400).json({ success: false, message: 'Withdrawal request was cancelled by user' });
-      return;
-    }
-
-    if (withdrawal.status === 'rejected') {
-      res.status(400).json({ success: false, message: 'Withdrawal request was already rejected' });
-      return;
-    }
-
-    // Deduct beans from user account upon admin accept
-    const beansToDeduct = withdrawal.diamonds || Math.round(withdrawal.amount * 1000);
-    if (withdrawal.userId) {
-      const user = await User.findById(withdrawal.userId);
-      if (user) {
-        if ((user.beans || 0) < beansToDeduct) {
-          res.status(400).json({
-            success: false,
-            message: `Cannot accept: User only has ${(user.beans || 0).toLocaleString()} beans, but withdrawal requires ${beansToDeduct.toLocaleString()} beans.`,
-          });
-          return;
-        }
-
-        user.beans = (user.beans || 0) - beansToDeduct;
-        await user.save();
+    const beansToDeduct = existing.diamonds || Math.round(existing.amount * 1000);
+    if (existing.userId) {
+      const updatedUser = await User.findOneAndUpdate(
+        { _id: existing.userId, beans: { $gte: beansToDeduct } },
+        { $inc: { beans: -beansToDeduct } },
+        { new: true }
+      );
+      if (!updatedUser) {
+        const userDoc = await User.findById(existing.userId).select('beans');
+        res.status(400).json({
+          success: false,
+          message: `Cannot accept: User only has ${(userDoc?.beans || 0).toLocaleString()} beans, but withdrawal requires ${beansToDeduct.toLocaleString()} beans.`,
+        });
+        return;
       }
     }
 
-    withdrawal.status = 'accepted';
-    withdrawal.transactionId = transactionId?.trim() || `TXN-WDL-${Date.now()}`;
-    withdrawal.adminNote = adminNote?.trim() || withdrawal.adminNote || 'Payout approved and transferred.';
-    withdrawal.processedAt = new Date();
-    if (processedBy) withdrawal.processedBy = processedBy;
+    const withdrawal = await Withdrawal.findOneAndUpdate(
+      { _id: id, status: 'pending' },
+      {
+        $set: {
+          status: 'accepted',
+          transactionId: transactionId?.trim() || `TXN-WDL-${Date.now()}`,
+          adminNote: adminNote?.trim() || existing.adminNote || 'Payout approved and transferred.',
+          processedAt: new Date(),
+          ...(processedBy ? { processedBy } : {}),
+        },
+      },
+      { new: true }
+    );
 
-    await withdrawal.save();
+    if (!withdrawal) {
+      // Refund beans if withdrawal changed state concurrently
+      if (existing.userId) {
+        await User.findByIdAndUpdate(existing.userId, { $inc: { beans: beansToDeduct } });
+      }
+      res.status(400).json({ success: false, message: 'Withdrawal request was already processed concurrently' });
+      return;
+    }
 
     // Update status in WalletTransaction
     await WalletTransaction.findOneAndUpdate(

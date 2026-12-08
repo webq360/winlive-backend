@@ -20,7 +20,7 @@ import {
   requestJoinBD,
   cancelBDJoinRequest,
 } from '../controllers/agencyController';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, adminOnly } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
@@ -50,12 +50,12 @@ router.post('/hosts/:hostUserId/remove', authMiddleware as any, removeHostFromAg
 // Admin Dashboard Endpoints
 
 // ==========================================
-router.get('/admin/list', getAdminAgencies);
-router.get('/admin/:id', getAgencyById);
-router.post('/admin/create', createAdminAgency);
-router.put('/admin/:id', updateAdminAgency);
-router.patch('/admin/:id/status', updateAgencyStatus);
-router.delete('/admin/:id', deleteAgency);
+router.get('/admin/list', authMiddleware as any, adminOnly as any, getAdminAgencies);
+router.get('/admin/:id', authMiddleware as any, adminOnly as any, getAgencyById);
+router.post('/admin/create', authMiddleware as any, adminOnly as any, createAdminAgency);
+router.put('/admin/:id', authMiddleware as any, adminOnly as any, updateAdminAgency);
+router.patch('/admin/:id/status', authMiddleware as any, adminOnly as any, updateAgencyStatus);
+router.delete('/admin/:id', authMiddleware as any, adminOnly as any, deleteAgency);
 
 export default router;
 

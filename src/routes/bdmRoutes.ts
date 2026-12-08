@@ -17,7 +17,7 @@ import {
   updateBDMTargetRegions,
   updateMyBDMSettings,
 } from '../controllers/bdmController';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, adminOnly } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
@@ -41,17 +41,17 @@ router.post('/bds/:bdId/reject', authMiddleware, rejectBDJoinRequest);
 
 // Target Regions (Admin-configured, fetched dynamically by App)
 router.get('/target-regions', getBDMTargetRegions);
-router.put('/target-regions', updateBDMTargetRegions);
+router.put('/target-regions', authMiddleware as any, adminOnly as any, updateBDMTargetRegions);
 
 // Admin Routes
-router.get('/', getBDMs);
-router.get('/list', getBDMs);
-router.get('/eligible-users', getEligibleBDMUsers);
-router.get('/:id', getBDMById);
-router.post('/', createBDM);
-router.post('/create', createBDM);
-router.put('/:id', updateBDM);
-router.patch('/:id/status', updateBDMStatus);
-router.delete('/:id', deleteBDM);
+router.get('/', authMiddleware as any, adminOnly as any, getBDMs);
+router.get('/list', authMiddleware as any, adminOnly as any, getBDMs);
+router.get('/eligible-users', authMiddleware as any, adminOnly as any, getEligibleBDMUsers);
+router.get('/:id', authMiddleware as any, adminOnly as any, getBDMById);
+router.post('/', authMiddleware as any, adminOnly as any, createBDM);
+router.post('/create', authMiddleware as any, adminOnly as any, createBDM);
+router.put('/:id', authMiddleware as any, adminOnly as any, updateBDM);
+router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateBDMStatus);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteBDM);
 
 export default router;

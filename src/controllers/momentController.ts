@@ -91,7 +91,8 @@ export const getMoments = async (req: Request, res: Response): Promise<void> => 
     }
 
     if (search) {
-      const searchRegex = new RegExp(search as string, 'i');
+      const escapedSearch = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escapedSearch, 'i');
       filter.$or = [
         { username: searchRegex },
         { caption: searchRegex },
@@ -128,6 +129,27 @@ export const getMoments = async (req: Request, res: Response): Promise<void> => 
       } catch (err) {
         console.warn('Error fetching currentUser:', err);
       }
+    }
+
+    // Enforce moment visibility privacy ('public' | 'followers' | 'private')
+    const viewerIdsList = Array.from(userIdsToCheck);
+    const followingIdsList = Array.from(userFollowingSet);
+    const privacyFilter: any = {
+      $or: [
+        { privacy: { $exists: false } },
+        { privacy: 'public' },
+        ...(viewerIdsList.length > 0 ? [{ creatorId: { $in: viewerIdsList } }] : []),
+        ...(followingIdsList.length > 0
+          ? [{ privacy: 'followers', creatorId: { $in: followingIdsList } }]
+          : []),
+      ],
+    };
+
+    if (filter.$or) {
+      filter.$and = [{ $or: filter.$or }, privacyFilter];
+      delete filter.$or;
+    } else {
+      Object.assign(filter, privacyFilter);
     }
 
     if ((bookmarked === 'true' || req.query.isBookmarked === 'true') && userIdsToCheck.size > 0) {
@@ -283,6 +305,7 @@ export const createMoment = async (req: Request, res: Response): Promise<void> =
       image,
       images,
       music,
+      privacy,
     } = req.body;
 
     if (!caption && !image && (!images || images.length === 0)) {
@@ -303,7 +326,14 @@ export const createMoment = async (req: Request, res: Response): Promise<void> =
 
     const primaryImage = imageList.length > 0 ? imageList[0] : (image || '');
 
-    const actualCreatorId = creatorId || (req as any).user?.id || 'guest';
+    const actualCreatorId = (req as any).user?.id || (req as any).user?._id || creatorId || 'guest';
+    const rawPrivacy = String(privacy || 'public').toLowerCase().trim();
+    const normalizedPrivacy: 'public' | 'followers' | 'private' =
+      rawPrivacy.includes('private') || rawPrivacy.includes('only me')
+        ? 'private'
+        : rawPrivacy.includes('follower')
+          ? 'followers'
+          : 'public';
     let authorUsername = username || 'WinLive User';
     let authorAvatar = avatar;
     let authorBadge = badge || 'Lv.1';
@@ -374,6 +404,7 @@ export const createMoment = async (req: Request, res: Response): Promise<void> =
       giftCoinsTotal: 0,
       status: 'active',
       isFeatured: false,
+      privacy: normalizedPrivacy,
       reportCount: 0,
     });
 
@@ -639,7 +670,7 @@ export const giftMoment = async (req: Request, res: Response): Promise<void> => 
   try {
     const { id } = req.params;
     const { senderId, giftId, giftName, giftIcon, coins } = req.body;
-    const currentUserId = senderId || (req as any).user?.id || (req as any).user?._id;
+    const currentUserId = (req as any).user?.id || (req as any).user?._id || senderId;
 
     const moment = await Moment.findById(id);
     if (!moment) {
@@ -653,38 +684,52 @@ export const giftMoment = async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
-    // 1. Find Sender User
+    // 1. Find Sender User & Atomically Deduct Coins
     let senderUser: any = null;
     if (currentUserId && currentUserId !== 'guest') {
-      senderUser = await User.findOne({
-        $or: [
-          mongoose.Types.ObjectId.isValid(currentUserId) ? { _id: currentUserId } : null,
-          { userId: !isNaN(Number(currentUserId)) ? Number(currentUserId) : -1 },
-          { username: currentUserId },
-        ].filter(Boolean) as any[],
-      });
-    }
+      senderUser = await User.findOneAndUpdate(
+        {
+          $and: [
+            {
+              $or: [
+                mongoose.Types.ObjectId.isValid(currentUserId) ? { _id: currentUserId } : null,
+                { userId: !isNaN(Number(currentUserId)) ? Number(currentUserId) : -1 },
+                { username: currentUserId },
+              ].filter(Boolean) as any[],
+            },
+            { coins: { $gte: coinAmount } },
+          ],
+        },
+        { $inc: { coins: -coinAmount, wealthExp: coinAmount } },
+        { new: false }
+      );
 
-    if (!senderUser) {
-      res.status(400).json({ success: false, message: 'Sender user not found. Please log in.' });
+      if (!senderUser) {
+        const exists = await User.findOne({
+          $or: [
+            mongoose.Types.ObjectId.isValid(currentUserId) ? { _id: currentUserId } : null,
+            { userId: !isNaN(Number(currentUserId)) ? Number(currentUserId) : -1 },
+            { username: currentUserId },
+          ].filter(Boolean) as any[],
+        }).select('coins');
+        if (!exists) {
+          res.status(401).json({ success: false, message: 'Sender user not found. Please log in.' });
+        } else {
+          res.status(400).json({
+            success: false,
+            message: `Insufficient coin balance (${exists.coins || 0} coins available). Please recharge!`,
+            availableCoins: exists.coins || 0,
+          });
+        }
+        return;
+      }
+    } else {
+      res.status(401).json({ success: false, message: 'Sender user not found. Please log in.' });
       return;
     }
 
-    // 2. Validate sender coin balance
     const senderCoinsBefore = senderUser.coins || 0;
-    if (senderCoinsBefore < coinAmount) {
-      res.status(400).json({
-        success: false,
-        message: `Insufficient coin balance (${senderCoinsBefore} coins available). Please recharge!`,
-        availableCoins: senderCoinsBefore,
-      });
-      return;
-    }
-
-    // 3. Deduct coins from sender
     senderUser.coins = senderCoinsBefore - coinAmount;
-    senderUser.wealthExp = (senderUser.wealthExp || 0) + coinAmount;
-    await senderUser.save();
 
     // Record wallet transaction for sender (gift_send)
     try {

@@ -41,6 +41,7 @@ export interface IMoment extends Document {
   giftsCount: number;
   giftCoinsTotal: number;
   status: 'active' | 'hidden' | 'flagged';
+  privacy: 'public' | 'followers' | 'private';
   isFeatured: boolean;
   reportCount: number;
   createdAt: Date;
@@ -97,6 +98,12 @@ const MomentSchema: Schema = new Schema(
       index: true,
     },
     isFeatured: { type: Boolean, default: false },
+    privacy: {
+      type: String,
+      enum: ['public', 'followers', 'private'],
+      default: 'public',
+      index: true,
+    },
     reportCount: { type: Number, default: 0 },
   },
   {

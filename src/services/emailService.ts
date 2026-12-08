@@ -44,8 +44,8 @@ export const generatePasswordResetOtp = async (
   // Delete old password reset tokens for this email
   await EmailToken.deleteMany({ email: normalizedEmail, type: 'password_reset' });
 
-  // Generate 6-digit numeric OTP
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  // Generate cryptographically secure 6-digit numeric OTP
+  const otp = crypto.randomInt(100000, 1000000).toString();
 
   // Save token with 15 minutes expiry
   await EmailToken.create({
@@ -56,6 +56,64 @@ export const generatePasswordResetOtp = async (
   });
 
   return otp;
+};
+
+/**
+ * Generate 6-digit OTP for email binding/verification
+ */
+export const generateVerificationOtp = async (
+  email: string
+): Promise<string> => {
+  const normalizedEmail = email.toLowerCase().trim();
+  await EmailToken.deleteMany({ email: normalizedEmail, type: 'verification' });
+
+  const otp = crypto.randomInt(100000, 1000000).toString();
+  await EmailToken.create({
+    email: normalizedEmail,
+    token: otp,
+    type: 'verification',
+    expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+  });
+
+  return otp;
+};
+
+/**
+ * Send 6-digit OTP email for binding/verifying account email
+ */
+export const sendEmailBindingOtpEmail = async (
+  email: string,
+  otp: string,
+  username?: string
+): Promise<boolean> => {
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    return false;
+  }
+
+  const htmlContent = `
+    <div style="font-family: Arial, sans-serif; padding: 20px; background: #0F0C29; color: #FFFFFF; border-radius: 12px;">
+      <h2 style="color: #F3BD48;">WinLive Email Verification</h2>
+      <p>Hi ${username || 'User'},</p>
+      <p>Use the verification code below to bind and verify your email address:</p>
+      <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #F3BD48; padding: 14px 0;">
+        ${otp}
+      </div>
+      <p style="color: #CCCCCC; font-size: 12px;">This code expires in 15 minutes. If you did not request this, please ignore this email.</p>
+    </div>
+  `;
+
+  try {
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: email,
+      subject: 'WinLive - Email Verification Code',
+      html: htmlContent,
+    });
+    return true;
+  } catch (err) {
+    console.error('Error sending email binding OTP:', err);
+    return false;
+  }
 };
 
 /**

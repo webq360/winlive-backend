@@ -19,30 +19,32 @@ import {
   deleteFaq,
 } from '../controllers/safetySupportController';
 
+import { authMiddleware, adminOnly } from '../middleware/auth';
+
 const router = Router();
 
-// Moderation & Reports
-router.get('/reports', getReports);
-router.get('/reports/stats', getModerationStats);
-router.get('/reports/:id', getReportById);
-router.post('/reports', createReport);
-router.put('/reports/:id/action', takeReportAction);
-router.delete('/reports/:id', deleteReport);
+// Moderation & Reports (User report creation requires auth; moderation management requires admin)
+router.get('/reports', authMiddleware as any, adminOnly as any, getReports);
+router.get('/reports/stats', authMiddleware as any, adminOnly as any, getModerationStats);
+router.get('/reports/:id', authMiddleware as any, adminOnly as any, getReportById);
+router.post('/reports', authMiddleware as any, createReport);
+router.put('/reports/:id/action', authMiddleware as any, adminOnly as any, takeReportAction);
+router.delete('/reports/:id', authMiddleware as any, adminOnly as any, deleteReport);
 
 // Support Tickets
-router.get('/tickets', getTickets);
-router.get('/tickets/:id', getTicketById);
-router.post('/tickets', createTicket);
-router.post('/tickets/:id/reply', replyTicket);
-router.put('/tickets/:id', updateTicketStatus);
-router.delete('/tickets/:id', deleteTicket);
+router.get('/tickets', authMiddleware as any, getTickets);
+router.get('/tickets/:id', authMiddleware as any, getTicketById);
+router.post('/tickets', authMiddleware as any, createTicket);
+router.post('/tickets/:id/reply', authMiddleware as any, replyTicket);
+router.put('/tickets/:id', authMiddleware as any, adminOnly as any, updateTicketStatus);
+router.delete('/tickets/:id', authMiddleware as any, adminOnly as any, deleteTicket);
 
-// FAQ
+// FAQ (Public GET; Admin CRUD)
 router.get('/faqs', getFaqs);
 router.get('/faqs/:id', getFaqById);
-router.post('/faqs', createFaq);
-router.put('/faqs/:id', updateFaq);
-router.delete('/faqs/:id', deleteFaq);
+router.post('/faqs', authMiddleware as any, adminOnly as any, createFaq);
+router.put('/faqs/:id', authMiddleware as any, adminOnly as any, updateFaq);
+router.delete('/faqs/:id', authMiddleware as any, adminOnly as any, deleteFaq);
 
 export default router;
 

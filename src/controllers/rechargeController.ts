@@ -161,20 +161,40 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
     const { id } = req.params;
     const { gatewayTransactionId, adminNote, processedBy } = req.body;
 
-    const recharge = await Recharge.findById(id);
-    if (!recharge) {
+    const existing = await Recharge.findById(id);
+    if (!existing) {
       res.status(404).json({ success: false, message: 'Recharge transaction not found' });
       return;
     }
 
-    if (recharge.status === 'completed') {
+    if (existing.status === 'completed') {
+      res.status(400).json({ success: false, message: 'Recharge transaction is already completed and credited' });
+      return;
+    }
+
+    // Atomically mark completed FIRST so concurrent approval clicks cannot double-credit
+    const recharge = await Recharge.findOneAndUpdate(
+      { _id: id, status: { $ne: 'completed' } },
+      {
+        $set: {
+          status: 'completed',
+          ...(gatewayTransactionId ? { gatewayTransactionId: gatewayTransactionId.trim() } : {}),
+          adminNote: adminNote?.trim() || 'Manual TopUp approved and coins credited to wallet.',
+          processedAt: new Date(),
+          ...(processedBy ? { processedBy } : {}),
+        },
+      },
+      { new: true }
+    );
+
+    if (!recharge) {
       res.status(400).json({ success: false, message: 'Recharge transaction is already completed and credited' });
       return;
     }
 
     const coinsToCredit = recharge.totalCoins || (recharge.coins + (recharge.bonusCoins || 0));
 
-    // 1. Credit coins to Coin Seller if applicable
+    // 1. Credit coins to Coin Seller if applicable (atomic $inc)
     let seller = null;
     if (recharge.userId) {
       seller = await CoinSeller.findOne({ userId: recharge.userId });
@@ -199,10 +219,10 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
       recharge.packageName?.toLowerCase().includes('wholesale');
 
     if (seller && isSellerStockPurchase) {
-      seller.coinBalance = (seller.coinBalance || 0) + coinsToCredit;
-      await seller.save();
+      await CoinSeller.findByIdAndUpdate(seller._id, {
+        $inc: { coinBalance: coinsToCredit },
+      });
     } else {
-      // Credit user's coin wallet
       if (recharge.userId) {
         await User.findByIdAndUpdate(recharge.userId, {
           $inc: { coins: coinsToCredit },
@@ -214,14 +234,6 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
         );
       }
     }
-
-    recharge.status = 'completed';
-    if (gatewayTransactionId) recharge.gatewayTransactionId = gatewayTransactionId.trim();
-    recharge.adminNote = adminNote?.trim() || 'Manual TopUp approved and coins credited to wallet.';
-    recharge.processedAt = new Date();
-    if (processedBy) recharge.processedBy = processedBy;
-
-    await recharge.save();
 
     // 3. Upsert completed WalletTransaction record for the user
     try {
@@ -366,8 +378,13 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       return;
     }
 
+    const requester = (req as any).user;
+    const isAdminRequester = requester?.role === 'admin' || requester?.role === 'superadmin';
+    const effectiveUserId = isAdminRequester ? (userId || undefined) : (requester?.id || requester?._id || userId || undefined);
+    const effectiveStatus = isAdminRequester ? (status || 'pending') : 'pending';
+
     const newRecharge = new Recharge({
-      userId: userId || undefined,
+      userId: effectiveUserId,
       userNumericId: userNumericId ? String(userNumericId).trim() : '',
       userName: userName.trim(),
       userEmail: userEmail?.trim() || '',
@@ -389,7 +406,7 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       branchName: branchName?.trim() || '',
       accountNumber: accountNumber?.trim() || '',
       proofImage: proofImage?.trim() || '',
-      status: status || 'pending',
+      status: effectiveStatus,
       adminNote: adminNote?.trim() || '',
     });
 

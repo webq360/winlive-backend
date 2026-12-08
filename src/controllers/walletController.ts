@@ -6,6 +6,17 @@ import { Recharge } from '../models/Recharge';
 import { Withdrawal } from '../models/Withdrawal';
 import { WalletTransaction } from '../models/WalletTransaction';
 
+// Per-user lock set to prevent concurrent withdrawal/conversion double-spend races
+const activeBeanOperations = new Set<string>();
+
+async function getPendingWithdrawalBeans(userId: mongoose.Types.ObjectId | string): Promise<number> {
+  const agg = await Withdrawal.aggregate([
+    { $match: { userId: new mongoose.Types.ObjectId(String(userId)), status: 'pending' } },
+    { $group: { _id: null, totalBeans: { $sum: { $ifNull: ['$diamonds', 0] } } } },
+  ]);
+  return Number(agg?.[0]?.totalBeans || 0);
+}
+
 /**
  * Helper to format date in standard readable format
  */
@@ -332,84 +343,106 @@ export const convertBalance = async (req: any, res: Response): Promise<void> => 
     }
 
     if (type === 'bean_to_coin') {
-      if ((user.beans || 0) < numericAmount) {
-        res.status(400).json({
-          success: false,
-          message: `Insufficient bean balance. You have ${(user.beans || 0).toLocaleString()} beans.`,
-        });
+      const lockKey = String(userId);
+      if (activeBeanOperations.has(lockKey)) {
+        res.status(429).json({ success: false, message: 'Another wallet operation is in progress. Please retry.' });
         return;
       }
+      activeBeanOperations.add(lockKey);
+      try {
+        const pendingBeans = await getPendingWithdrawalBeans(user._id);
+        const availableBeans = Math.max(0, (user.beans || 0) - pendingBeans);
+        if (availableBeans < numericAmount) {
+          res.status(400).json({
+            success: false,
+            message: `Insufficient available bean balance (${availableBeans.toLocaleString()} beans available; ${pendingBeans.toLocaleString()} reserved for pending withdrawals).`,
+          });
+          return;
+        }
 
-      // Fetch dynamic conversion rate from Setting model
-      const setting = await Setting.findOne();
-      const rate = (setting && typeof setting.beanToCoinRate === 'number' && setting.beanToCoinRate > 0)
-        ? setting.beanToCoinRate
-        : 1.0;
-      const minConvert = (setting && typeof setting.minBeanToCoinConvert === 'number')
-        ? setting.minBeanToCoinConvert
-        : 100;
+        // Fetch dynamic conversion rate from Setting model
+        const setting = await Setting.findOne();
+        const rate = (setting && typeof setting.beanToCoinRate === 'number' && setting.beanToCoinRate > 0)
+          ? setting.beanToCoinRate
+          : 1.0;
+        const minConvert = (setting && typeof setting.minBeanToCoinConvert === 'number')
+          ? setting.minBeanToCoinConvert
+          : 100;
 
-      if (numericAmount < minConvert) {
-        res.status(400).json({
-          success: false,
-          message: `Minimum ${minConvert.toLocaleString()} beans required to convert to coins`,
+        if (numericAmount < minConvert) {
+          res.status(400).json({
+            success: false,
+            message: `Minimum ${minConvert.toLocaleString()} beans required to convert to coins`,
+          });
+          return;
+        }
+
+        const coinsGained = Math.floor(numericAmount * rate);
+        if (coinsGained <= 0) {
+          res.status(400).json({
+            success: false,
+            message: `Conversion result is 0 coins. Minimum ${minConvert.toLocaleString()} beans required.`,
+          });
+          return;
+        }
+
+        // Atomic balance deduction + coin credit
+        const updatedUser = await User.findOneAndUpdate(
+          { _id: user._id, beans: { $gte: numericAmount + pendingBeans } },
+          { $inc: { beans: -numericAmount, coins: coinsGained } },
+          { new: true }
+        );
+        if (!updatedUser) {
+          res.status(400).json({
+            success: false,
+            message: 'Insufficient available bean balance for conversion.',
+          });
+          return;
+        }
+
+        // Record bean debit
+        await WalletTransaction.create({
+          userId: updatedUser._id,
+          userNumericId: updatedUser.userId ? String(updatedUser.userId) : '',
+          userName: updatedUser.username,
+          walletType: 'bean',
+          transactionType: 'conversion_out',
+          title: 'Bean → Coin Conversion',
+          amount: numericAmount,
+          isPositive: false,
+          balanceAfter: updatedUser.beans,
+          status: 'completed',
+          metadata: { coinsGained, rate },
+        });
+
+        // Record coin credit
+        await WalletTransaction.create({
+          userId: updatedUser._id,
+          userNumericId: updatedUser.userId ? String(updatedUser.userId) : '',
+          userName: updatedUser.username,
+          walletType: 'coin',
+          transactionType: 'conversion_in',
+          title: 'Converted from Bean',
+          amount: coinsGained,
+          isPositive: true,
+          balanceAfter: updatedUser.coins,
+          status: 'completed',
+          metadata: { beansDeducted: numericAmount, rate },
+        });
+
+        res.json({
+          success: true,
+          message: `Successfully converted ${numericAmount.toLocaleString()} Beans to ${coinsGained.toLocaleString()} Coins! (Rate: 1 Bean = ${rate} Coins)`,
+          coins: updatedUser.coins,
+          beans: updatedUser.beans,
+          convertedAmount: numericAmount,
+          gainedAmount: coinsGained,
+          rate,
         });
         return;
+      } finally {
+        activeBeanOperations.delete(lockKey);
       }
-
-      const coinsGained = Math.floor(numericAmount * rate);
-      if (coinsGained <= 0) {
-        res.status(400).json({
-          success: false,
-          message: `Conversion result is 0 coins. Minimum ${minConvert.toLocaleString()} beans required.`,
-        });
-        return;
-      }
-
-      user.beans = (user.beans || 0) - numericAmount;
-      user.coins = (user.coins || 0) + coinsGained;
-      await user.save();
-
-      // Record bean debit
-      await WalletTransaction.create({
-        userId: user._id,
-        userNumericId: user.userId ? String(user.userId) : '',
-        userName: user.username,
-        walletType: 'bean',
-        transactionType: 'conversion_out',
-        title: 'Bean → Coin Conversion',
-        amount: numericAmount,
-        isPositive: false,
-        balanceAfter: user.beans,
-        status: 'completed',
-        metadata: { coinsGained, rate },
-      });
-
-      // Record coin credit
-      await WalletTransaction.create({
-        userId: user._id,
-        userNumericId: user.userId ? String(user.userId) : '',
-        userName: user.username,
-        walletType: 'coin',
-        transactionType: 'conversion_in',
-        title: 'Converted from Bean',
-        amount: coinsGained,
-        isPositive: true,
-        balanceAfter: user.coins,
-        status: 'completed',
-        metadata: { beansDeducted: numericAmount, rate },
-      });
-
-      res.json({
-        success: true,
-        message: `Successfully converted ${numericAmount.toLocaleString()} Beans to ${coinsGained.toLocaleString()} Coins! (Rate: 1 Bean = ${rate} Coins)`,
-        coins: user.coins,
-        beans: user.beans,
-        convertedAmount: numericAmount,
-        gainedAmount: coinsGained,
-        rate,
-      });
-      return;
     }
 
     res.status(400).json({ success: false, message: 'Invalid conversion type. Must be bean_to_coin' });
@@ -475,79 +508,88 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       return;
     }
 
-    if ((user.beans || 0) < beansAmount) {
-      res.status(400).json({
-        success: false,
-        message: `Insufficient beans balance. You have ${(user.beans || 0).toLocaleString()} beans.`,
-      });
+    const lockKey = String(userId);
+    if (activeBeanOperations.has(lockKey)) {
+      res.status(429).json({ success: false, message: 'Another withdrawal request is in progress. Please wait.' });
       return;
     }
+    activeBeanOperations.add(lockKey);
+    try {
+      const pendingBeans = await getPendingWithdrawalBeans(user._id);
+      const availableBeans = Math.max(0, (user.beans || 0) - pendingBeans);
+      if (availableBeans < beansAmount) {
+        res.status(400).json({
+          success: false,
+          message: `Insufficient available beans. You have ${(user.beans || 0).toLocaleString()} beans (${pendingBeans.toLocaleString()} reserved in pending withdrawals).`,
+        });
+        return;
+      }
 
-    // Dynamic fiat calculation based on admin configured bean default price
-    const fiatAmount = Number((beansAmount * beanPrice).toFixed(2));
+      // Dynamic fiat calculation based on admin configured bean default price
+      const fiatAmount = Number((beansAmount * beanPrice).toFixed(2));
 
-    // Note: As per policy, beans are NOT deducted while withdrawal is pending.
-    // They are only deducted once an admin accepts/approves the payout in the dashboard.
+      // Determine user role display
+      let userRole = 'User';
+      if (user.isBDM) userRole = 'BDM';
+      else if (user.isBD) userRole = 'BD';
+      else if (user.isAgencyOwner) userRole = 'Agency';
+      else if (user.isHost || user.isVerifiedHost) userRole = 'Host';
 
-    // Determine user role display
-    let userRole = 'User';
-    if (user.isBDM) userRole = 'BDM';
-    else if (user.isBD) userRole = 'BD';
-    else if (user.isAgencyOwner) userRole = 'Agency';
-    else if (user.isHost || user.isVerifiedHost) userRole = 'Host';
-
-    // Create withdrawal document (appears in Admin Dashboard http://localhost:3000/finance/withdrawals)
-    const newWithdrawal = new Withdrawal({
-      userId: user._id,
-      userName: (user.fullName || user.username || 'User').trim(),
-      userEmail: user.email || '',
-      userPhone: user.phone || '',
-      userAvatar: user.avatar || '',
-      userRole,
-      amount: fiatAmount,
-      currency: 'USD',
-      diamonds: beansAmount,
-      paymentMethod: paymentMethod.trim(),
-      accountName: (accountName || user.fullName || user.username).trim(),
-      accountNumber: accountNumber.trim(),
-      bankName: bankName?.trim() || '',
-      branchName: branchName?.trim() || '',
-      routingNumber: routingNumber?.trim() || '',
-      swiftCode: swiftCode?.trim() || '',
-      status: 'pending',
-      adminNote: 'Submitted from mobile app wallet (Pending Admin Approval)',
-    });
-
-    await newWithdrawal.save();
-
-    // Record in WalletTransaction with pending status
-    await WalletTransaction.create({
-      userId: user._id,
-      userNumericId: user.userId ? String(user.userId) : '',
-      userName: user.username,
-      walletType: 'bean',
-      transactionType: 'withdrawal',
-      title: `Withdrawal (${paymentMethod.trim()})`,
-      amount: beansAmount,
-      isPositive: false,
-      balanceAfter: user.beans,
-      status: 'pending',
-      referenceId: newWithdrawal._id.toString(),
-      metadata: {
-        fiatAmount,
+      // Create withdrawal document (appears in Admin Dashboard)
+      const newWithdrawal = new Withdrawal({
+        userId: user._id,
+        userName: (user.fullName || user.username || 'User').trim(),
+        userEmail: user.email || '',
+        userPhone: user.phone || '',
+        userAvatar: user.avatar || '',
+        userRole,
+        amount: fiatAmount,
         currency: 'USD',
+        diamonds: beansAmount,
         paymentMethod: paymentMethod.trim(),
+        accountName: (accountName || user.fullName || user.username).trim(),
         accountNumber: accountNumber.trim(),
-      },
-    });
+        bankName: bankName?.trim() || '',
+        branchName: branchName?.trim() || '',
+        routingNumber: routingNumber?.trim() || '',
+        swiftCode: swiftCode?.trim() || '',
+        status: 'pending',
+        adminNote: 'Submitted from mobile app wallet (Pending Admin Approval)',
+      });
 
-    res.status(201).json({
-      success: true,
-      message: `Withdrawal request for ${beansAmount.toLocaleString()} Beans ($${fiatAmount.toFixed(2)}) submitted successfully! Waiting for admin approval.`,
-      data: newWithdrawal,
-      coins: user.coins,
-      beans: user.beans,
-    });
+      await newWithdrawal.save();
+
+      // Record in WalletTransaction with pending status
+      await WalletTransaction.create({
+        userId: user._id,
+        userNumericId: user.userId ? String(user.userId) : '',
+        userName: user.username,
+        walletType: 'bean',
+        transactionType: 'withdrawal',
+        title: `Withdrawal (${paymentMethod.trim()})`,
+        amount: beansAmount,
+        isPositive: false,
+        balanceAfter: user.beans,
+        status: 'pending',
+        referenceId: newWithdrawal._id.toString(),
+        metadata: {
+          fiatAmount,
+          currency: 'USD',
+          paymentMethod: paymentMethod.trim(),
+          accountNumber: accountNumber.trim(),
+        },
+      });
+
+      res.status(201).json({
+        success: true,
+        message: `Withdrawal request for ${beansAmount.toLocaleString()} Beans ($${fiatAmount.toFixed(2)}) submitted successfully! Waiting for admin approval.`,
+        data: newWithdrawal,
+        coins: user.coins,
+        beans: user.beans,
+      });
+    } finally {
+      activeBeanOperations.delete(lockKey);
+    }
   } catch (error: any) {
     console.error('Error in requestWithdrawal:', error);
     res.status(500).json({ success: false, message: 'Failed to process withdrawal', error: error.message });

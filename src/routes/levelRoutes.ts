@@ -8,13 +8,15 @@ import {
   clearAllLevels,
 } from '../controllers/levelController';
 
+import { authMiddleware, adminOnly } from '../middleware/auth';
+
 const router = Router();
 
 router.get('/', getLevels);
-router.delete('/clear-all', clearAllLevels);
+router.delete('/clear-all', authMiddleware as any, adminOnly as any, clearAllLevels);
 router.get('/:id', getLevelById);
-router.post('/', createLevel);
-router.put('/:id', updateLevel);
-router.delete('/:id', deleteLevel);
+router.post('/', authMiddleware as any, adminOnly as any, createLevel);
+router.put('/:id', authMiddleware as any, adminOnly as any, updateLevel);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteLevel);
 
 export default router;

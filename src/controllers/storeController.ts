@@ -372,11 +372,13 @@ export const toggleStoreItemStatus = async (req: Request, res: Response): Promis
 export const purchaseStoreItem = async (req: Request, res: Response): Promise<void> => {
   try {
     const { itemId, userId } = req.body;
+    const isAdmin = (req as any).user?.role === 'admin' || (req as any).user?.role === 'superadmin';
     const effectiveUserId =
-      userId ||
-      req.headers['x-user-id'] ||
+      (isAdmin ? userId : null) ||
       (req as any).user?.id ||
-      (req as any).user?._id;
+      (req as any).user?._id ||
+      userId ||
+      req.headers['x-user-id'];
 
     if (!itemId) {
       res.status(400).json({ success: false, message: 'itemId is required' });
@@ -416,7 +418,13 @@ export const purchaseStoreItem = async (req: Request, res: Response): Promise<vo
       }
     }
 
-    if ((user.coins || 0) < item.price) {
+    // Atomic coin balance deduction to prevent concurrent store purchase races
+    const chargedUser = await User.findOneAndUpdate(
+      { _id: user._id, coins: { $gte: item.price } },
+      { $inc: { coins: -item.price } },
+      { new: true }
+    );
+    if (!chargedUser) {
       res.status(400).json({
         success: false,
         message: `Insufficient coins. You have ${user.coins || 0} coins, but this item costs ${item.price} coins.`,
@@ -424,8 +432,7 @@ export const purchaseStoreItem = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    // Deduct coins and increment item sales count
-    user.coins = (user.coins || 0) - item.price;
+    user.coins = chargedUser.coins;
 
     const validityDays = Number(item.validityDays) || 30;
     const now = new Date();
@@ -497,8 +504,7 @@ export const purchaseStoreItem = async (req: Request, res: Response): Promise<vo
 
     await user.save();
 
-    item.salesCount = (item.salesCount || 0) + 1;
-    await item.save();
+    await StoreItem.findByIdAndUpdate(item._id, { $inc: { salesCount: 1 } });
 
     res.status(200).json({
       success: true,

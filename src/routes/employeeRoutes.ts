@@ -1,6 +1,5 @@
 import express from 'express';
 import { authMiddleware, adminOnly } from '../middleware/auth';
-import { verifyAccessToken } from '../utils/jwt';
 import {
   createEmployee,
   getEmployeesByRole,
@@ -15,35 +14,17 @@ import {
 
 const router = express.Router();
 
-// Helper middleware: allows admin token, or development fallback
-const adminOrDevAuth = (req: any, res: any, next: any) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (token) {
-    try {
-      const decoded = verifyAccessToken(token);
-      req.user = decoded;
-      return next();
-    } catch (_) {}
-  }
-  // Allow dev testing fallback if in development mode
-  if (process.env.NODE_ENV !== 'production') {
-    req.user = { id: 'admin-dev', role: 'admin' };
-    return next();
-  }
-  return authMiddleware(req, res, () => adminOnly(req, res, next));
-};
-
-// Public routes
+// Public employee token verification (one-click login)
 router.post('/verify-login-token', verifyLoginToken);
-router.get('/', getEmployeesByRole);
 
-// Management routes
-router.post('/', adminOrDevAuth as any, createEmployee);
-router.get('/:id', adminOrDevAuth as any, getEmployeeById);
-router.put('/:id', adminOrDevAuth as any, updateEmployee);
-router.patch('/:id/toggle-status', adminOrDevAuth as any, toggleEmployeeStatus);
-router.post('/:id/generate-login-link', adminOrDevAuth as any, generateLoginLink);
-router.post('/:id/one-click-login', adminOrDevAuth as any, oneClickLogin);
-router.delete('/:id', adminOrDevAuth as any, deleteEmployee);
+// Management routes (strictly require verified admin/superadmin JWT)
+router.get('/', authMiddleware as any, adminOnly as any, getEmployeesByRole);
+router.post('/', authMiddleware as any, adminOnly as any, createEmployee);
+router.get('/:id', authMiddleware as any, adminOnly as any, getEmployeeById);
+router.put('/:id', authMiddleware as any, adminOnly as any, updateEmployee);
+router.patch('/:id/toggle-status', authMiddleware as any, adminOnly as any, toggleEmployeeStatus);
+router.post('/:id/generate-login-link', authMiddleware as any, adminOnly as any, generateLoginLink);
+router.post('/:id/one-click-login', authMiddleware as any, adminOnly as any, oneClickLogin);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteEmployee);
 
 export default router;

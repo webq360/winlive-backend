@@ -545,7 +545,7 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
   try {
     const {
       conversationId,
-      senderId,
+      senderId: bodySenderId,
       senderName,
       senderAvatar,
       recipientId,
@@ -555,6 +555,9 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
       text,
       metadata,
     } = req.body;
+
+    const authUserId = (req as any).user?.id || (req as any).user?._id;
+    const senderId = authUserId || bodySenderId;
 
     if (!conversationId || !senderId || !recipientId) {
       res.status(400).json({
@@ -591,18 +594,25 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
 
     if (type === 'gift') {
       const giftCoins = parseInt(String(metadata?.coins || '0').replace(/,/g, ''), 10) || 0;
-      if (senderUser && giftCoins > 0) {
-        if ((senderUser.coins || 0) < giftCoins) {
-          res.status(400).json({
-            success: false,
-            message: 'Insufficient coins balance to send this gift',
-          });
-          return;
-        }
-        await User.findByIdAndUpdate(senderUser._id, { $inc: { coins: -giftCoins, wealthExp: giftCoins } });
-        if (recipientUser) {
-          await User.findByIdAndUpdate(recipientUser._id, { $inc: { beans: giftCoins, charmExp: giftCoins } });
-        }
+      if (!senderUser || giftCoins <= 0) {
+        res.status(400).json({ success: false, message: 'Valid sender and gift coin amount are required' });
+        return;
+      }
+      // Atomic coin deduction so concurrent DM gifts cannot double-spend
+      const deducted = await User.findOneAndUpdate(
+        { _id: senderUser._id, coins: { $gte: giftCoins } },
+        { $inc: { coins: -giftCoins, wealthExp: giftCoins } },
+        { new: true }
+      );
+      if (!deducted) {
+        res.status(400).json({
+          success: false,
+          message: 'Insufficient coins balance to send this gift',
+        });
+        return;
+      }
+      if (recipientUser) {
+        await User.findByIdAndUpdate(recipientUser._id, { $inc: { beans: giftCoins, charmExp: giftCoins } });
       }
     }
 
@@ -768,9 +778,64 @@ export const markAsRead = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
+export const markAllAsRead = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id || req.body?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
+
+    const user = await User.findOne({ $or: buildUserQueryOr([String(userId)]) }).select('_id userId username').lean();
+    const idCandidates = Array.from(
+      new Set(
+        [
+          String(userId),
+          user?._id?.toString(),
+          user?.userId ? String(user.userId) : null,
+          user?.username,
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    const setZero: Record<string, number> = {};
+    for (const id of idCandidates) {
+      setZero[`unreadCounts.${id}`] = 0;
+    }
+
+    await Conversation.updateMany(
+      { participants: { $in: idCandidates } },
+      { $set: setZero }
+    );
+
+    await Message.updateMany(
+      { recipientId: { $in: idCandidates }, read: false },
+      { $set: { read: true, status: 'read' } }
+    );
+
+    res.json({ success: true, message: 'All conversations marked as read' });
+  } catch (error: any) {
+    console.error('Error marking all messages as read:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 export const clearChat = async (req: Request, res: Response): Promise<void> => {
   try {
     const { conversationId } = req.params;
+    const callerId = (req as any).user?.id || (req as any).user?._id;
+    const conv = await Conversation.findOne({ conversationId }).lean();
+    if (conv && callerId) {
+      const caller = await User.findById(callerId).select('_id userId username').lean();
+      const ids = new Set(
+        [String(callerId), caller?.userId ? String(caller.userId) : '', caller?.username || ''].filter(Boolean)
+      );
+      const isParticipant = Array.isArray(conv.participants) && conv.participants.some((p: string) => ids.has(String(p)));
+      if (!isParticipant) {
+        res.status(403).json({ success: false, message: 'Not a participant of this conversation' });
+        return;
+      }
+    }
     await Message.deleteMany({ conversationId });
     await Conversation.findOneAndUpdate(
       { conversationId },

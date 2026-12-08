@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import axios from 'axios';
 import mongoose from 'mongoose';
 import { User } from '../models/User';
 import { Admin } from '../models/Admin';
@@ -25,6 +26,8 @@ import { IJWTPayload } from '../types';
 import {
   generateEmailToken,
   generatePasswordResetOtp,
+  generateVerificationOtp,
+  sendEmailBindingOtpEmail,
   verifyEmailToken,
   sendPasswordResetEmail,
   sendPasswordResetOtpEmail,
@@ -234,22 +237,101 @@ export const userLogin = asyncHandler(async (req: Request, res: Response) => {
 });
 
 /**
+ * Verify a Google OAuth idToken or accessToken directly with Google before issuing JWTs.
+ */
+async function verifyGoogleOAuthIdentity(params: {
+  idToken?: string;
+  accessToken?: string;
+  expectedEmail: string;
+  expectedGoogleId?: string;
+}): Promise<{ verifiedEmail: string; googleSub: string } | null> {
+  const { idToken, accessToken, expectedEmail, expectedGoogleId } = params;
+  const cleanExpectedEmail = expectedEmail.toLowerCase().trim();
+
+  if (idToken && typeof idToken === 'string' && idToken.trim().length > 20) {
+    try {
+      const resp = await axios.get('https://oauth2.googleapis.com/tokeninfo', {
+        params: { id_token: idToken.trim() },
+        timeout: 6000,
+      });
+      const data = resp.data || {};
+      const tokenEmail = String(data.email || '').toLowerCase().trim();
+      const emailVerified = data.email_verified === true || data.email_verified === 'true';
+      const tokenSub = String(data.sub || '').trim();
+      const allowedAuds = (process.env.GOOGLE_CLIENT_IDS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const audOk = allowedAuds.length === 0 || allowedAuds.includes(String(data.aud || '').trim());
+
+      if (
+        emailVerified &&
+        audOk &&
+        tokenEmail === cleanExpectedEmail &&
+        (!expectedGoogleId || !tokenSub || tokenSub === String(expectedGoogleId).trim())
+      ) {
+        return { verifiedEmail: tokenEmail, googleSub: tokenSub };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (accessToken && typeof accessToken === 'string' && accessToken.trim().length > 20) {
+    try {
+      const resp = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken.trim()}` },
+        timeout: 6000,
+      });
+      const data = resp.data || {};
+      const tokenEmail = String(data.email || '').toLowerCase().trim();
+      const emailVerified = data.email_verified === true || data.email_verified === 'true';
+      const tokenSub = String(data.sub || '').trim();
+
+      if (
+        emailVerified &&
+        tokenEmail === cleanExpectedEmail &&
+        (!expectedGoogleId || !tokenSub || tokenSub === String(expectedGoogleId).trim())
+      ) {
+        return { verifiedEmail: tokenEmail, googleSub: tokenSub };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/**
  * GOOGLE CHECK (Check if user already exists)
  */
 export const googleCheck = asyncHandler(async (req: Request, res: Response) => {
-  const { email, googleId } = req.body;
+  const { email, googleId, idToken, accessToken } = req.body;
 
   if (!email) {
     return responses.badRequest(res, 'Google email is required');
   }
 
   const normalizedEmail = email.toString().toLowerCase().trim();
+  const verifiedGoogle = await verifyGoogleOAuthIdentity({
+    idToken,
+    accessToken,
+    expectedEmail: normalizedEmail,
+    expectedGoogleId: googleId,
+  });
 
-  // Find user by email or googleId
+  if (!verifiedGoogle) {
+    return responses.unauthorized(res, 'Invalid or unverified Google authentication token');
+  }
+
+  // Find user by verified email or verified Google sub
   let user = await User.findOne({
     $or: [
-      { email: normalizedEmail },
-      ...(googleId ? [{ googleId }] : []),
+      { email: verifiedGoogle.verifiedEmail },
+      ...(verifiedGoogle.googleSub ? [{ googleId: verifiedGoogle.googleSub }] : []),
     ],
   });
 
@@ -307,19 +389,29 @@ export const googleCheck = asyncHandler(async (req: Request, res: Response) => {
  * GOOGLE LOGIN / SIGNUP
  */
 export const googleLogin = asyncHandler(async (req: Request, res: Response) => {
-  const { email, displayName, fullName, googleId, avatar, gender, country, dateOfBirth, phone } = req.body;
+  const { email, displayName, fullName, googleId, idToken, accessToken, avatar, gender, country, dateOfBirth, phone } = req.body;
 
   if (!email) {
     return responses.badRequest(res, 'Google email is required');
   }
 
   const normalizedEmail = email.toString().toLowerCase().trim();
+  const verifiedGoogle = await verifyGoogleOAuthIdentity({
+    idToken,
+    accessToken,
+    expectedEmail: normalizedEmail,
+    expectedGoogleId: googleId,
+  });
 
-  // Find user by email or googleId
+  if (!verifiedGoogle) {
+    return responses.unauthorized(res, 'Invalid or unverified Google authentication token');
+  }
+
+  // Find user by verified email or verified Google sub
   let user = await User.findOne({
     $or: [
-      { email: normalizedEmail },
-      ...(googleId ? [{ googleId }] : []),
+      { email: verifiedGoogle.verifiedEmail },
+      ...(verifiedGoogle.googleSub ? [{ googleId: verifiedGoogle.googleSub }] : []),
     ],
   });
 
@@ -446,21 +538,29 @@ export const googleLogin = asyncHandler(async (req: Request, res: Response) => {
 /**
  * ADMIN REGISTRATION (Super Admin only - needs setup route)
  */
-export const adminRegister = asyncHandler(async (req: Request, res: Response) => {
+export const adminRegister = asyncHandler(async (req: any, res: Response) => {
   const { name, email, password, role = 'admin' } = req.body;
 
-  // Check if admin already exists
-  const existingAdmin = await Admin.findOne({ email });
+  const requesterRole = req.user?.role;
+  if (requesterRole !== 'superadmin') {
+    return responses.forbidden(res, 'Only a superadmin can register new admin accounts');
+  }
+
+  const normalizedEmail = String(email || '').toLowerCase().trim();
+  const existingAdmin = await Admin.findOne({ email: normalizedEmail });
   if (existingAdmin) {
     return responses.conflict(res, 'Email already registered');
   }
 
+  const allowedRoles = ['admin', 'moderator', 'staff'];
+  const assignedRole = allowedRoles.includes(role) ? role : 'admin';
+
   // Create new admin
   const admin = new Admin({
     name,
-    email,
+    email: normalizedEmail,
     password,
-    role,
+    role: assignedRole,
     permissions: [],
     status: 'active',
   });
@@ -471,7 +571,7 @@ export const adminRegister = asyncHandler(async (req: Request, res: Response) =>
   const jwtPayload: IJWTPayload = {
     id: admin._id!.toString(),
     email: admin.email,
-    role: 'admin',
+    role: assignedRole as any,
   };
 
   const tokens = generateTokens(jwtPayload);
@@ -604,7 +704,7 @@ export const logout = asyncHandler(async (_req: any, res: Response) => {
  * GET CURRENT USER
  */
 export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
-  const user = await User.findById(req.user?.id);
+  const user = await User.findById(req.user?.id).select('+password +payPassword');
   if (!user) {
     return responses.notFound(res, 'User not found');
   }
@@ -634,6 +734,10 @@ export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
   });
 
   const userObj: any = user.toObject();
+  userObj.hasPassword = Boolean(user.password && user.password.length > 0);
+  userObj.hasPayPassword = Boolean(user.payPassword && user.payPassword.length > 0);
+  delete userObj.password;
+  delete userObj.payPassword;
   userObj.isAgencyOwner = !!approvedAgency;
 
   if (approvedAgency) {
@@ -751,6 +855,197 @@ export const requestUserPasswordReset = asyncHandler(async (req: Request, res: R
     console.error('Error sending password reset email:', error);
     return responses.serverError(res, 'Failed to send reset code. Please try again.');
   }
+});
+
+/**
+ * POST /api/auth/user/set-password
+ * Set initial login password (e.g., Google-only account) or change existing password
+ */
+export const setUserPassword = asyncHandler(async (req: any, res: Response) => {
+  const { currentPassword, newPassword } = req.body;
+
+  if (typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 128) {
+    return responses.badRequest(res, 'New password must be between 6 and 128 characters');
+  }
+
+  const user = await User.findById(req.user?.id).select('+password');
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const hadPassword = Boolean(user.password && user.password.length > 0);
+  if (hadPassword) {
+    if (typeof currentPassword !== 'string' || currentPassword.length === 0) {
+      return responses.badRequest(res, 'Current password is required');
+    }
+    const isMatch = await user.comparePassword(currentPassword);
+    if (!isMatch) {
+      return responses.unauthorized(res, 'Current password is incorrect');
+    }
+    if (currentPassword === newPassword) {
+      return responses.badRequest(res, 'New password must be different from current password');
+    }
+  }
+
+  user.password = newPassword;
+  await user.save();
+
+  return responses.ok(
+    res,
+    hadPassword ? 'Password updated successfully' : 'Password set successfully',
+    { hasPassword: true }
+  );
+});
+
+/**
+ * POST /api/auth/user/set-pay-password
+ * Set or update authenticated user's 6-digit Pay Password
+ */
+export const setUserPayPassword = asyncHandler(async (req: any, res: Response) => {
+  const { currentPin, newPin } = req.body;
+  const normalizedNew = typeof newPin === 'string' ? newPin.trim() : '';
+
+  if (!/^\d{6}$/.test(normalizedNew)) {
+    return responses.badRequest(res, 'Pay password must be a 6-digit number');
+  }
+
+  const user = await User.findById(req.user?.id).select('+payPassword');
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const hadPayPassword = Boolean(user.payPassword && user.payPassword.length > 0);
+  if (hadPayPassword) {
+    const normalizedCurrent = typeof currentPin === 'string' ? currentPin.trim() : '';
+    if (!/^\d{6}$/.test(normalizedCurrent)) {
+      return responses.badRequest(res, 'Current 6-digit pay password is required');
+    }
+    const isMatch = await user.comparePayPassword(normalizedCurrent);
+    if (!isMatch) {
+      return responses.unauthorized(res, 'Current pay password is incorrect');
+    }
+    if (normalizedCurrent === normalizedNew) {
+      return responses.badRequest(res, 'New pay password must be different from current PIN');
+    }
+  }
+
+  user.payPassword = normalizedNew;
+  await user.save();
+
+  return responses.ok(
+    res,
+    hadPayPassword ? 'Pay password updated successfully' : 'Pay password set successfully',
+    { hasPayPassword: true }
+  );
+});
+
+/**
+ * POST /api/auth/user/verify-pay-password
+ * Verify 6-digit Pay Password for sensitive wallet actions
+ */
+export const verifyUserPayPassword = asyncHandler(async (req: any, res: Response) => {
+  const pin = typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
+  if (!/^\d{6}$/.test(pin)) {
+    return responses.badRequest(res, 'Pay password must be a 6-digit number');
+  }
+
+  const user = await User.findById(req.user?.id).select('+payPassword');
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+  if (!user.payPassword) {
+    return responses.badRequest(res, 'Pay password is not set yet');
+  }
+
+  const valid = await user.comparePayPassword(pin);
+  if (!valid) {
+    return responses.unauthorized(res, 'Incorrect pay password');
+  }
+
+  return responses.ok(res, 'Pay password verified', { verified: true });
+});
+
+/**
+ * POST /api/auth/user/bind-email/request-otp
+ * Send 6-digit OTP to bind/verify a user's email
+ */
+export const requestBindEmailOtp = asyncHandler(async (req: any, res: Response) => {
+  const rawEmail = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return responses.badRequest(res, 'Please enter a valid email address');
+  }
+
+  const user = await User.findById(req.user?.id);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const existingOther = await User.findOne({
+    email: rawEmail,
+    _id: { $ne: user._id },
+  }).select('_id');
+  if (existingOther) {
+    return responses.badRequest(res, 'This email is already linked to another account');
+  }
+
+  const otp = await generateVerificationOtp(rawEmail);
+  const emailSent = await sendEmailBindingOtpEmail(rawEmail, otp, user.fullName || user.username);
+
+  return responses.ok(
+    res,
+    emailSent
+      ? `Verification code sent to ${rawEmail}`
+      : `Verification code generated for ${rawEmail}`,
+    {
+      email: rawEmail,
+      emailSent,
+      ...(!emailSent && process.env.NODE_ENV !== 'production' ? { debugOtp: otp } : {}),
+    }
+  );
+});
+
+/**
+ * POST /api/auth/user/bind-email/confirm
+ * Verify OTP and bind email to the authenticated user
+ */
+export const confirmBindEmail = asyncHandler(async (req: any, res: Response) => {
+  const rawEmail = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const otp = typeof req.body.otp === 'string' ? req.body.otp.trim() : '';
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return responses.badRequest(res, 'Please enter a valid email address');
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    return responses.badRequest(res, 'Please enter the 6-digit verification code');
+  }
+
+  const user = await User.findById(req.user?.id);
+  if (!user) {
+    return responses.notFound(res, 'User not found');
+  }
+
+  const existingOther = await User.findOne({
+    email: rawEmail,
+    _id: { $ne: user._id },
+  }).select('_id');
+  if (existingOther) {
+    return responses.badRequest(res, 'This email is already linked to another account');
+  }
+
+  const isValid = await verifyEmailToken(rawEmail, otp, 'verification');
+  if (!isValid) {
+    return responses.badRequest(res, 'Invalid or expired verification code');
+  }
+
+  user.email = rawEmail;
+  user.isEmailVerified = true;
+  await user.save();
+
+  return responses.ok(res, 'Email bound and verified successfully', {
+    email: user.email,
+    isEmailVerified: true,
+    user: user.toJSON(),
+  });
 });
 
 /**
@@ -952,7 +1247,7 @@ export const updateUserProfile = asyncHandler(async (req: any, res: Response) =>
 });
 
 /**
- * VERIFY HOST (Legacy / Direct verify)
+ * VERIFY HOST (Legacy route converted to pending verification request — no self-approval)
  */
 export const verifyHost = asyncHandler(async (req: any, res: Response) => {
   const userId = req.user?.id;
@@ -963,10 +1258,16 @@ export const verifyHost = asyncHandler(async (req: any, res: Response) => {
     return responses.notFound(res, 'User not found');
   }
 
-  user.isVerifiedHost = true;
-  user.verificationStatus = 'verified';
+  if (user.isVerifiedHost) {
+    const existingObj = user.toObject();
+    delete (existingObj as any).password;
+    return responses.ok(res, 'Host is already verified', { user: existingObj });
+  }
+
+  user.verificationStatus = 'pending';
+  user.isVerifiedHost = false;
   user.verifiedRealName = realName || user.fullName || user.username;
-  user.verifiedDate = new Date();
+  user.verificationSubmittedDate = new Date();
   user.verificationRejectReason = undefined;
 
   await user.save();
@@ -974,7 +1275,7 @@ export const verifyHost = asyncHandler(async (req: any, res: Response) => {
   const userObj = user.toObject();
   delete (userObj as any).password;
 
-  return responses.ok(res, 'Host verified successfully', { user: userObj });
+  return responses.ok(res, 'Host verification submitted for moderation review', { user: userObj });
 });
 
 /**
@@ -1022,10 +1323,9 @@ export const submitHostVerification = asyncHandler(async (req: any, res: Respons
     idFrontUrl,
     idBackUrl,
     faceVideoUrl,
-    livenessScore = 98.5,
-    livenessPassedSteps = ['center_face', 'turn_left', 'turn_right'],
+    livenessScore = 0,
+    livenessPassedSteps = [],
     verificationMethod = 'active_biometric_3_challenge',
-    autoApprove = true,
   } = req.body;
 
   const user = await User.findById(userId);
@@ -1033,30 +1333,27 @@ export const submitHostVerification = asyncHandler(async (req: any, res: Respons
     return responses.notFound(res, 'User not found');
   }
 
-  // Ensure liveness has satisfied key challenges if provided
-  const hasPassedCoreLiveness = Array.isArray(livenessPassedSteps) &&
-    livenessPassedSteps.length >= 3;
-
-  const isApproved = autoApprove === true && (hasPassedCoreLiveness || idType !== 'face_verification');
-  user.verificationStatus = isApproved ? 'verified' : 'pending';
-  user.isVerifiedHost = isApproved;
+  // Never trust client autoApprove; enforce pending review unless already verified by admin
+  const isApproved = !!user.isVerifiedHost;
+  if (!isApproved) {
+    user.verificationStatus = 'pending';
+    user.isVerifiedHost = false;
+  }
   user.verifiedRealName = realName || user.fullName || user.username;
   user.verificationSubmittedDate = new Date();
   user.verificationRejectReason = undefined;
-  if (isApproved) {
-    user.verifiedDate = new Date();
-  }
 
+  const safeScore = Math.max(0, Math.min(100, Number(livenessScore) || 0));
   user.verificationDocuments = {
     idType,
     idNumber: idNumber || '',
     idFrontUrl: idFrontUrl || '',
     idBackUrl: idBackUrl || '',
     faceVideoUrl: faceVideoUrl || '',
-    livenessScore: Number(livenessScore) || 98.5,
+    livenessScore: safeScore,
     livenessPassedSteps: Array.isArray(livenessPassedSteps) ? livenessPassedSteps : [],
     verificationMethod: verificationMethod || 'active_biometric_liveness',
-    verifiedAt: new Date(),
+    verifiedAt: isApproved ? (user.verifiedDate || new Date()) : undefined,
   };
 
   await user.save();
@@ -1067,8 +1364,8 @@ export const submitHostVerification = asyncHandler(async (req: any, res: Respons
   return responses.ok(
     res,
     isApproved
-      ? 'International Active Liveness Biometric Verification Approved! Host badge active.'
-      : 'Verification submitted successfully! Our moderation team is reviewing your session.',
+      ? 'Your account is already verified.'
+      : 'Verification submitted successfully! Our moderation team is reviewing your documents.',
     {
       user: userObj,
       status: user.verificationStatus,
@@ -1215,26 +1512,34 @@ export const getReferralStats = asyncHandler(async (req: any, res: Response) => 
 export const claimReferralReward = asyncHandler(async (req: any, res: Response) => {
   const userId = req.user?.id;
 
-  const user = await User.findById(userId);
-  if (!user) {
+  const existing = await User.findById(userId).select('unclaimedReferralBonus');
+  if (!existing) {
     return responses.notFound(res, 'User not found');
   }
 
-  const unclaimed = user.unclaimedReferralBonus || 0;
+  const unclaimed = existing.unclaimedReferralBonus || 0;
   if (unclaimed <= 0) {
     return responses.badRequest(res, 'No unclaimed referral reward available to collect');
   }
 
-  user.coins = (user.coins || 0) + unclaimed;
-  user.referralEarnings = (user.referralEarnings || 0) + unclaimed;
-  user.unclaimedReferralBonus = 0;
+  // Atomic check-and-zero so concurrent requests cannot double-claim
+  const updatedUser = await User.findOneAndUpdate(
+    { _id: userId, unclaimedReferralBonus: unclaimed },
+    {
+      $inc: { coins: unclaimed, referralEarnings: unclaimed },
+      $set: { unclaimedReferralBonus: 0 },
+    },
+    { new: true }
+  );
 
-  await user.save();
+  if (!updatedUser) {
+    return responses.badRequest(res, 'Referral reward was already claimed or updated concurrently');
+  }
 
   return responses.ok(res, `Successfully claimed ${unclaimed} Coins! 🎁✨`, {
     claimedAmount: unclaimed,
-    coins: user.coins,
-    totalBonus: user.referralEarnings,
+    coins: updatedUser.coins,
+    totalBonus: updatedUser.referralEarnings,
     unclaimedReward: 0,
   });
 });
@@ -1278,22 +1583,33 @@ export const bindReferralCode = asyncHandler(async (req: any, res: Response) => 
     return responses.notFound(res, 'Invalid invitation code. User not found.');
   }
 
-  // Bind code
-  user.referredBy = inviter.referralCode || `WIN${inviter.userId}`;
-  // Welcome gift for user
   const welcomeGiftCoins = 300;
-  user.coins = (user.coins || 0) + welcomeGiftCoins;
-  await user.save();
+  const boundCode = inviter.referralCode || `WIN${inviter.userId}`;
+  // Atomic bind so concurrent calls cannot credit duplicate welcome/inviter bonuses
+  const updatedUser = await User.findOneAndUpdate(
+    {
+      _id: userId,
+      $or: [{ referredBy: null }, { referredBy: { $exists: false } }, { referredBy: '' }],
+    },
+    {
+      $set: { referredBy: boundCode },
+      $inc: { coins: welcomeGiftCoins },
+    },
+    { new: true }
+  );
 
-  // Credit inviter with invite bonus
+  if (!updatedUser) {
+    return responses.badRequest(res, 'You have already bound an invitation code');
+  }
+
   const inviterBonusCoins = 600;
-  inviter.invitedCount = (inviter.invitedCount || 0) + 1;
-  inviter.unclaimedReferralBonus = (inviter.unclaimedReferralBonus || 0) + inviterBonusCoins;
-  await inviter.save();
+  await User.findByIdAndUpdate(inviter._id, {
+    $inc: { invitedCount: 1, unclaimedReferralBonus: inviterBonusCoins },
+  });
 
   return responses.ok(res, `Invitation code bound! You received ${welcomeGiftCoins} Coins as welcome gift! 🎁`, {
-    referredBy: user.referredBy,
-    coins: user.coins,
+    referredBy: updatedUser.referredBy,
+    coins: updatedUser.coins,
     rewardGiven: welcomeGiftCoins,
   });
 });

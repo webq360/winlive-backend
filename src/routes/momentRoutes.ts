@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
 import {
   getMoments,
   createMoment,
@@ -20,19 +21,19 @@ const router = Router();
 router.get('/:id/preview', getMomentWebPreview);
 
 // Admin routes
-router.get('/admin/all', getAllMomentsAdmin);
-router.patch('/:id/status', updateMomentStatusAdmin);
-router.delete('/:id', deleteMomentAdmin);
+router.get('/admin/all', authMiddleware as any, adminOnly as any, getAllMomentsAdmin);
+router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateMomentStatusAdmin);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteMomentAdmin);
 
-// Public & user routes
-router.get('/', getMoments);
-router.post('/create', createMoment);
-router.post('/:id/like', toggleLikeMoment);
-router.get('/:id/comments', getMomentComments);
-router.post('/:id/comment', addMomentComment);
-router.post('/:id/gift', giftMoment);
-router.post('/:id/share', shareMoment);
-router.post('/:id/bookmark', toggleBookmarkMoment);
+// Public reads (with optional auth for privacy/follow state) & authenticated mutations
+router.get('/', optionalAuth as any, getMoments);
+router.post('/create', authMiddleware as any, createMoment);
+router.post('/:id/like', authMiddleware as any, toggleLikeMoment);
+router.get('/:id/comments', optionalAuth as any, getMomentComments);
+router.post('/:id/comment', authMiddleware as any, addMomentComment);
+router.post('/:id/gift', authMiddleware as any, giftMoment);
+router.post('/:id/share', authMiddleware as any, shareMoment);
+router.post('/:id/bookmark', authMiddleware as any, toggleBookmarkMoment);
 
 export default router;
 

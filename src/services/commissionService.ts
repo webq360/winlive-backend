@@ -61,25 +61,28 @@ export class CommissionService {
       const hostRate = 70;
       const hostEarnedBeans = Math.floor(giftCoins * (hostRate / 100));
 
-      // Credit Host Beans
-      host.beans = (host.beans || 0) + hostEarnedBeans;
-      await host.save();
+      // Credit Host Beans atomically
+      const updatedHost = await User.findByIdAndUpdate(
+        host._id,
+        { $inc: { beans: hostEarnedBeans } },
+        { new: true }
+      );
+      const hostAfter = updatedHost?.beans || ((host.beans || 0) + hostEarnedBeans);
 
-      // Log Host Transaction
+      // Log Host Transaction using valid WalletTransaction schema fields
       await WalletTransaction.create({
         userId: host._id,
         userNumericId: String(host.userId || host._id),
         userName: host.fullName || host.username || 'Host',
         walletType: 'bean',
-        transactionType: 'gift_income',
+        transactionType: 'gift_receive',
+        title: `Host gift receiving (${hostRate}%): ${description}`,
         amount: hostEarnedBeans,
-        isCredit: true,
-        balanceBefore: host.beans - hostEarnedBeans,
-        balanceAfter: host.beans,
+        isPositive: true,
+        balanceBefore: hostAfter - hostEarnedBeans,
+        balanceAfter: hostAfter,
         status: 'completed',
-        description: `Host gift receiving (${hostRate}%): ${description}`,
-        referenceModel: 'User',
-        referenceId: host._id,
+        referenceId: String(host._id),
       });
 
       const result: CommissionDistributionResult = {
@@ -104,29 +107,30 @@ export class CommissionService {
           const agencyCommissionBeans = Math.floor(giftCoins * (agencyRate / 100));
 
           if (agencyCommissionBeans > 0) {
-            const agencyOwner = await User.findById(agency.ownerId);
+            const agencyOwner = await User.findByIdAndUpdate(
+              agency.ownerId,
+              { $inc: { beans: agencyCommissionBeans } },
+              { new: true }
+            );
             if (agencyOwner) {
-              agencyOwner.beans = (agencyOwner.beans || 0) + agencyCommissionBeans;
-              await agencyOwner.save();
-
-              // Update Agency total earnings in DB
-              agency.totalEarnings = (agency.totalEarnings || 0) + agencyCommissionBeans;
-              await agency.save();
+              // Update Agency total earnings atomically in DB
+              await Agency.findByIdAndUpdate(agency._id, {
+                $inc: { totalEarnings: agencyCommissionBeans },
+              });
 
               await WalletTransaction.create({
                 userId: agencyOwner._id,
                 userNumericId: String(agencyOwner.userId || agencyOwner._id),
                 userName: agencyOwner.fullName || agencyOwner.username || 'Agency Owner',
                 walletType: 'bean',
-                transactionType: 'commission',
+                transactionType: 'earning',
+                title: `Agency Commission (${agencyRate}%) from host @${host.username} (${agency.agencyName})`,
                 amount: agencyCommissionBeans,
-                isCredit: true,
-                balanceBefore: agencyOwner.beans - agencyCommissionBeans,
-                balanceAfter: agencyOwner.beans,
+                isPositive: true,
+                balanceBefore: (agencyOwner.beans || 0) - agencyCommissionBeans,
+                balanceAfter: agencyOwner.beans || 0,
                 status: 'completed',
-                description: `Agency Commission (${agencyRate}%) from host @${host.username} (${agency.agencyName})`,
-                referenceModel: 'Agency',
-                referenceId: agency._id,
+                referenceId: String(agency._id),
               });
 
               result.agency = {
@@ -154,28 +158,29 @@ export class CommissionService {
                   const bdCommissionBeans = Math.floor(giftCoins * (bdRate / 100));
 
                   if (bdCommissionBeans > 0) {
-                    const bdUser = await User.findById(bd.userId);
+                    const bdUser = await User.findByIdAndUpdate(
+                      bd.userId,
+                      { $inc: { beans: bdCommissionBeans } },
+                      { new: true }
+                    );
                     if (bdUser) {
-                      bdUser.beans = (bdUser.beans || 0) + bdCommissionBeans;
-                      await bdUser.save();
-
-                      bd.monthlyRevenue = (bd.monthlyRevenue || 0) + bdCommissionBeans;
-                      await bd.save();
+                      await BD.findByIdAndUpdate(bd._id, {
+                        $inc: { monthlyRevenue: bdCommissionBeans },
+                      });
 
                       await WalletTransaction.create({
                         userId: bdUser._id,
                         userNumericId: String(bdUser.userId || bdUser._id),
                         userName: bdUser.fullName || bdUser.username || bd.name,
                         walletType: 'bean',
-                        transactionType: 'commission',
+                        transactionType: 'earning',
+                        title: `BD Commission (${bdRate}%) from Agency: ${agency.agencyName}`,
                         amount: bdCommissionBeans,
-                        isCredit: true,
-                        balanceBefore: bdUser.beans - bdCommissionBeans,
-                        balanceAfter: bdUser.beans,
+                        isPositive: true,
+                        balanceBefore: (bdUser.beans || 0) - bdCommissionBeans,
+                        balanceAfter: bdUser.beans || 0,
                         status: 'completed',
-                        description: `BD Commission (${bdRate}%) from Agency: ${agency.agencyName}`,
-                        referenceModel: 'BD',
-                        referenceId: bd._id,
+                        referenceId: String(bd._id),
                       });
 
                       result.bd = {
@@ -202,28 +207,29 @@ export class CommissionService {
                           const bdmCommissionBeans = Math.floor(giftCoins * (bdmRate / 100));
 
                           if (bdmCommissionBeans > 0) {
-                            const bdmUser = await User.findById(bdm.userId);
+                            const bdmUser = await User.findByIdAndUpdate(
+                              bdm.userId,
+                              { $inc: { beans: bdmCommissionBeans } },
+                              { new: true }
+                            );
                             if (bdmUser) {
-                              bdmUser.beans = (bdmUser.beans || 0) + bdmCommissionBeans;
-                              await bdmUser.save();
-
-                              bdm.totalRevenue = (bdm.totalRevenue || 0) + bdmCommissionBeans;
-                              await bdm.save();
+                              await BDM.findByIdAndUpdate(bdm._id, {
+                                $inc: { totalRevenue: bdmCommissionBeans },
+                              });
 
                               await WalletTransaction.create({
                                 userId: bdmUser._id,
                                 userNumericId: String(bdmUser.userId || bdmUser._id),
                                 userName: bdmUser.fullName || bdmUser.username || bdm.name,
                                 walletType: 'bean',
-                                transactionType: 'commission',
+                                transactionType: 'earning',
+                                title: `BDM Override Commission (${bdmRate}%) from BD: ${bd.name}`,
                                 amount: bdmCommissionBeans,
-                                isCredit: true,
-                                balanceBefore: bdmUser.beans - bdmCommissionBeans,
-                                balanceAfter: bdmUser.beans,
+                                isPositive: true,
+                                balanceBefore: (bdmUser.beans || 0) - bdmCommissionBeans,
+                                balanceAfter: bdmUser.beans || 0,
                                 status: 'completed',
-                                description: `BDM Override Commission (${bdmRate}%) from BD: ${bd.name}`,
-                                referenceModel: 'BDM',
-                                referenceId: bdm._id,
+                                referenceId: String(bdm._id),
                               });
 
                               result.bdm = {

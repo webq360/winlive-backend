@@ -85,6 +85,8 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
         // General
         appName: settings.appName,
         appVersion: settings.appVersion,
+        supportEmail: settings.supportEmail,
+        contactPhone: settings.contactPhone,
         maintenanceMode: settings.maintenanceMode,
       },
     });

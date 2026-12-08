@@ -13,29 +13,29 @@ import {
   getMyVipStatus,
 } from '../controllers/vipController';
 import { getRankings } from '../controllers/rankingController';
-import { optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
 
 const router = Router();
 
-// VIP Packages
+// VIP Packages (Public GET; Admin CRUD)
 router.get('/packages', getVipPackages);
 router.get('/packages/:id', getVipPackageById);
-router.post('/packages', createVipPackage);
-router.put('/packages/:id', updateVipPackage);
-router.delete('/packages/:id', deleteVipPackage);
+router.post('/packages', authMiddleware as any, adminOnly as any, createVipPackage);
+router.put('/packages/:id', authMiddleware as any, adminOnly as any, updateVipPackage);
+router.delete('/packages/:id', authMiddleware as any, adminOnly as any, deleteVipPackage);
 
-// VIP Members
-router.get('/members', getVipMembers);
-router.post('/members', grantVipMember);
-router.put('/members/:id', updateVipMember);
-router.delete('/members/:id', deleteVipMember);
+// VIP Members (Admin-only management)
+router.get('/members', authMiddleware as any, adminOnly as any, getVipMembers);
+router.post('/members', authMiddleware as any, adminOnly as any, grantVipMember);
+router.put('/members/:id', authMiddleware as any, adminOnly as any, updateVipMember);
+router.delete('/members/:id', authMiddleware as any, adminOnly as any, deleteVipMember);
 
 // VIP Purchase & Status
-router.post('/purchase', optionalAuth, purchaseVip);
-router.get('/my-status', optionalAuth, getMyVipStatus);
+router.post('/purchase', authMiddleware as any, purchaseVip);
+router.get('/my-status', authMiddleware as any, getMyVipStatus);
 
 // Rankings
-router.get('/rankings', getRankings);
+router.get('/rankings', optionalAuth as any, getRankings);
 
 export default router;
 

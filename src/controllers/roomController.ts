@@ -269,7 +269,11 @@ const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoo
  */
 export const checkRoomEligibility = async (req: any, res: Response): Promise<void> => {
   try {
-    const userId = req.user?.id || req.body?.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     if (!userId) {
       res.status(401).json({
@@ -362,7 +366,11 @@ export const checkRoomEligibility = async (req: any, res: Response): Promise<voi
  */
 export const createRoom = async (req: any, res: Response): Promise<void> => {
   try {
-    const userId = req.user?.id || req.body?.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     if (!userId) {
       res.status(401).json({
@@ -443,7 +451,9 @@ export const createRoom = async (req: any, res: Response): Promise<void> => {
       return;
     }
 
-    const { title, category, micCount, background, settings } = req.body;
+    const { title, category, micCount, background, settings, isLocked, lockPassword } = req.body;
+    const rawPin = (lockPassword ?? settings?.roomPin ?? '').toString().trim();
+    const shouldLock = Boolean(isLocked ?? settings?.isLocked ?? (rawPin.length > 0));
 
     const hostInfo = {
       name: user.fullName || user.username,
@@ -465,7 +475,8 @@ export const createRoom = async (req: any, res: Response): Promise<void> => {
       owner: userId,
       hostInfo,
       micCount: micCount || 7,
-      isLocked: false,
+      isLocked: shouldLock,
+      lockPassword: rawPin.length > 0 ? rawPin : null,
       seats: initialSeats,
       viewerCount: 1,
       flameScore: 0,
@@ -516,7 +527,11 @@ export const deleteRoom = async (req: any, res: Response): Promise<void> => {
       } catch (_) {}
     }
 
-    const userId = req.user?.id || req.body?.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({
       $or: [
@@ -708,7 +723,11 @@ export const getRoomDetails = async (req: Request, res: Response): Promise<void>
 export const joinRoom = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const userId = req.user?.id || req.body?.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     const userName = req.user?.fullName || req.user?.username || req.body?.userName || 'Guest';
     const userAvatar = req.user?.avatar || req.body?.userAvatar;
 
@@ -751,7 +770,11 @@ export const joinRoom = async (req: any, res: Response): Promise<void> => {
 export const leaveRoom = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const userId = req.user?.id || req.body?.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     let userName = req.user?.fullName || req.user?.username || req.body?.userName;
     let userAvatar = req.user?.avatar || req.body?.userAvatar;
 
@@ -1081,7 +1104,11 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
   try {
     const { roomId } = req.params;
     const { micCount, isLocked, settings, title, announcements, image, autoApproveMicRequests } = req.body;
-    const userId = req.user?.id || req.body.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room) {
@@ -1171,13 +1198,17 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
 
       if (typeof settings.freeMic === 'boolean') {
         (room.settings as any).freeMic = settings.freeMic;
-        // Update all guest seats' isLocked state according to freeMic
         // freeMic == true -> all guest seats unlocked (isLocked = false)
-        // freeMic == false -> all guest seats locked (isLocked = true)
+        // freeMic == false -> only empty guest seats locked; occupied seats stay unlocked
         if (room.seats && room.seats.length > 0) {
           room.seats.forEach((seat, idx) => {
             if (idx > 0 && !seat.isHost) {
-              seat.isLocked = !settings.freeMic;
+              if (settings.freeMic) {
+                seat.isLocked = false;
+              } else {
+                const isOccupied = !seat.isEmpty && Boolean(seat.userId);
+                seat.isLocked = !isOccupied;
+              }
             }
           });
         }
@@ -1292,7 +1323,11 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
     }
 
     // Only room owner can upload image
-    const userId = req.user?.id || req.body.userId;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     if (room.owner?.toString() !== userId?.toString()) {
       res.status(403).json({ success: false, message: 'Only room owner can upload image' });
       return;
@@ -1379,6 +1414,8 @@ export const sendRoomMessage = async (req: any, res: Response): Promise<void> =>
     }
 
     const msgId = id || `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
     const newMsg: IRoomMessage = {
       id: msgId,
       user: user || req.user?.fullName || req.user?.username || 'You',
@@ -1386,11 +1423,11 @@ export const sendRoomMessage = async (req: any, res: Response): Promise<void> =>
       avatar: avatar || req.user?.avatar,
       badge: badge || null,
       badgeType: badgeType || 'star',
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: nowIso,
       text: text.trim(),
       type: 'public',
       messageType: 'public',
-      createdAt: new Date(),
+      createdAt: nowDate,
     };
 
     room.messages.push(newMsg);
@@ -1408,12 +1445,19 @@ export const sendRoomMessage = async (req: any, res: Response): Promise<void> =>
         roomId,
         userId: newMsg.userId,
         userName: newMsg.user,
+        user: newMsg.user,
         avatar: newMsg.avatar,
+        badge: newMsg.badge,
+        badgeType: newMsg.badgeType,
+        userType: req.body.userType || newMsg.badge,
+        userRole: req.body.userRole || newMsg.badge,
+        isVerified: req.body.isVerified === true,
         message: newMsg.text,
         text: newMsg.text,
         type: 'public',
         messageType: 'public',
-        timestamp: newMsg.createdAt,
+        time: nowIso,
+        timestamp: nowIso,
       });
       console.log(`💬 [Room ${roomId}] REST broadcast message from ${newMsg.user}: ${newMsg.text}`);
     }
@@ -1589,60 +1633,72 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
 
     const totalCoinsToDeduct = singleRecipientCoins * recipients.length;
 
-    // 3. Sender user check & coin deduction (Strictly prioritize authenticated token identity to prevent spoofing)
-    let senderUser = null;
-    const senderUserId = req.user?.id || req.user?._id || senderId;
-    if (senderUserId) {
-      if (mongoose.Types.ObjectId.isValid(senderUserId)) {
-        senderUser = await User.findById(senderUserId);
-      } else {
-        senderUser = await User.findOne({ userId: senderUserId }) || await User.findOne({ username: senderUserId });
-      }
-
-      if (senderUser) {
-        if ((senderUser.coins || 0) < totalCoinsToDeduct) {
-          res.status(400).json({
-            success: false,
-            message: `Insufficient coins. You have ${senderUser.coins || 0} coins, but need ${totalCoinsToDeduct} coins!`,
-          });
-          return;
-        }
-
-        const senderCoinsBefore = senderUser.coins || 0;
-        senderUser.coins = senderCoinsBefore - totalCoinsToDeduct;
-        senderUser.wealthExp = (senderUser.wealthExp || 0) + totalCoinsToDeduct;
-        try {
-          const wCalc = await calculateLevelFromExp(senderUser.wealthExp, 'wealth');
-          senderUser.richLevel = wCalc.levelNumber;
-        } catch (_) {}
-        await senderUser.save();
-
-        // Record Sender Wallet Transaction (Coins Deducted)
-        const recipientDisplayNames = recipients.map((r) => r.name).join(', ');
-        await WalletTransaction.create({
-          userId: senderUser._id,
-          userName: senderUser.username || senderName || 'You',
-          userNumericId: String(senderUser.userId || ''),
-          walletType: 'coin',
-          transactionType: 'gift_send',
-          title: `Sent ${giftQuantity}x ${giftName} to ${recipientDisplayNames}`,
-          amount: totalCoinsToDeduct,
-          isPositive: false,
-          balanceBefore: senderCoinsBefore,
-          balanceAfter: senderUser.coins,
-          status: 'completed',
-          referenceId: roomId,
-          metadata: {
-            roomId,
-            giftId,
-            giftName,
-            icon: icon || image,
-            quantity: giftQuantity,
-            recipients: recipients.map((r) => ({ id: r.id, name: r.name })),
-          },
-        }).catch((err) => console.error('Error logging sender wallet tx:', err));
-      }
+    // 3. Sender user check & ATOMIC coin deduction (strictly authenticated token identity; never credit gifts if sender unresolved)
+    const senderUserId = req.user?.id || req.user?._id;
+    if (!senderUserId) {
+      res.status(401).json({ success: false, message: 'Authentication required to send gifts' });
+      return;
     }
+
+    let senderLookup = null;
+    if (mongoose.Types.ObjectId.isValid(senderUserId)) {
+      senderLookup = await User.findById(senderUserId);
+    } else {
+      senderLookup = await User.findOne({ userId: senderUserId }) || await User.findOne({ username: senderUserId });
+    }
+
+    if (!senderLookup) {
+      res.status(404).json({ success: false, message: 'Sender account not found' });
+      return;
+    }
+
+    const senderUser = await User.findOneAndUpdate(
+      { _id: senderLookup._id, coins: { $gte: totalCoinsToDeduct } },
+      { $inc: { coins: -totalCoinsToDeduct, wealthExp: totalCoinsToDeduct } },
+      { new: true }
+    );
+
+    if (!senderUser) {
+      res.status(400).json({
+        success: false,
+        message: `Insufficient coins. You have ${senderLookup.coins || 0} coins, but need ${totalCoinsToDeduct} coins!`,
+      });
+      return;
+    }
+
+    const senderCoinsBefore = (senderUser.coins || 0) + totalCoinsToDeduct;
+    try {
+      const wCalc = await calculateLevelFromExp(senderUser.wealthExp || 0, 'wealth');
+      if (wCalc.levelNumber !== senderUser.richLevel) {
+        await User.findByIdAndUpdate(senderUser._id, { $set: { richLevel: wCalc.levelNumber } });
+        senderUser.richLevel = wCalc.levelNumber;
+      }
+    } catch (_) {}
+
+    // Record Sender Wallet Transaction (Coins Deducted)
+    const recipientDisplayNames = recipients.map((r) => r.name).join(', ');
+    await WalletTransaction.create({
+      userId: senderUser._id,
+      userName: senderUser.username || senderName || 'You',
+      userNumericId: String(senderUser.userId || ''),
+      walletType: 'coin',
+      transactionType: 'gift_send',
+      title: `Sent ${giftQuantity}x ${giftName} to ${recipientDisplayNames}`,
+      amount: totalCoinsToDeduct,
+      isPositive: false,
+      balanceBefore: senderCoinsBefore,
+      balanceAfter: senderUser.coins,
+      status: 'completed',
+      referenceId: roomId,
+      metadata: {
+        roomId,
+        giftId,
+        giftName,
+        icon: icon || image,
+        quantity: giftQuantity,
+        recipients: recipients.map((r) => ({ id: r.id, name: r.name })),
+      },
+    }).catch((err) => console.error('Error logging sender wallet tx:', err));
 
     // 4. Credit BEANS to each recipient's wallet according to Dynamic SalaryTier Commission %
     let activeHostTiers: any[] = [];
@@ -1989,6 +2045,7 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
 
     const effectiveGiftId = req.body.clientMessageId || `gift-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
+    const nowGiftDate = new Date();
     const giftMessage: IRoomMessage = {
       id: effectiveGiftId,
       user: sName,
@@ -1996,7 +2053,7 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
       avatar: sAvatar,
       badge: 'Gifter',
       badgeType: 'diamond',
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: nowGiftDate.toISOString(),
       text: `sent ${giftIconPrefix}${giftName}${giftQuantity > 1 ? ` (x${giftQuantity})` : ''} (${totalCoinsToDeduct} Coins) to ${targetDisplayStr}! 🎉`,
       type: 'gift',
       messageType: 'public',
@@ -2004,7 +2061,7 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
       giftName: giftName,
       giftCoins: totalCoinsToDeduct,
       giftQuantity: giftQuantity,
-      createdAt: new Date(),
+      createdAt: nowGiftDate,
     };
 
     room.messages.push(giftMessage);
@@ -2268,6 +2325,10 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         name: uName,
         avatar: avatar || req.user?.avatar,
         seatNumber: req.body.seatNumber ?? null,
+      });
+      socketService.broadcastToRoom(roomId, 'mic-requests-updated', {
+        roomId,
+        requests: room.speakRequests,
       });
     }
 
@@ -2673,21 +2734,26 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
       filter.status = 'active';
     }
 
+    const escRegex = (v: unknown) => String(v).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const andClauses: any[] = [];
+
     if (country && country !== 'All') {
-      filter.country = new RegExp(`^${country}$`, 'i');
+      filter.country = new RegExp(`^${escRegex(country)}$`, 'i');
     }
 
     if (category && category !== 'all' && category !== 'All') {
-      filter.category = new RegExp(`^${category}$`, 'i');
+      filter.category = new RegExp(`^${escRegex(category)}$`, 'i');
     } else {
       filter.category = { $ne: 'Live' };
     }
 
     if (tag && tag !== 'all' && tag !== 'All') {
-      filter.$or = [
-        { tag: new RegExp(`^${tag}$`, 'i') },
-        { category: new RegExp(`^${tag}$`, 'i') },
-      ];
+      andClauses.push({
+        $or: [
+          { tag: new RegExp(`^${escRegex(tag)}$`, 'i') },
+          { category: new RegExp(`^${escRegex(tag)}$`, 'i') },
+        ],
+      });
     }
 
     if (isFeatured === 'true' || (isFeatured as any) === true) {
@@ -2695,15 +2761,21 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
     }
 
     if (search) {
-      const searchRegex = new RegExp(search as string, 'i');
-      filter.$or = [
-        { title: searchRegex },
-        { 'hostInfo.name': searchRegex },
-        { 'hostInfo.username': searchRegex },
-        { category: searchRegex },
-        { tag: searchRegex },
-        { roomId: searchRegex },
-      ];
+      const searchRegex = new RegExp(escRegex(search), 'i');
+      andClauses.push({
+        $or: [
+          { title: searchRegex },
+          { 'hostInfo.name': searchRegex },
+          { 'hostInfo.username': searchRegex },
+          { category: searchRegex },
+          { tag: searchRegex },
+          { roomId: searchRegex },
+        ],
+      });
+    }
+
+    if (andClauses.length > 0) {
+      filter.$and = andClauses;
     }
 
     if (followingUserId || followingOnly) {
@@ -2868,6 +2940,60 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
 /**
  * Admin: Create Voice Party Room
  */
+/**
+ * Join Private / Active Room by 6-digit Room Code (+ optional passcode)
+ */
+export const joinRoomByCode = async (req: any, res: Response): Promise<void> => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const rawCode = (req.body?.code ?? req.body?.roomId ?? '').toString().trim();
+    const rawPasscode = (req.body?.passcode ?? req.body?.password ?? '').toString().trim();
+
+    if (!rawCode) {
+      res.status(400).json({ success: false, message: 'Room code is required' });
+      return;
+    }
+
+    const room = await Room.findOne({ roomId: rawCode, status: 'active' });
+    if (!room) {
+      res.status(404).json({
+        success: false,
+        message: 'No active room found with this code',
+      });
+      return;
+    }
+
+    const isHost = userId && (String(room.host) === String(userId) || String(room.owner) === String(userId));
+    if (!isHost && room.isLocked && room.lockPassword && room.lockPassword.trim().length > 0) {
+      if (!rawPasscode) {
+        res.status(403).json({
+          success: false,
+          requiresPasscode: true,
+          message: 'This private room requires a 4-digit passcode',
+        });
+        return;
+      }
+      if (rawPasscode !== room.lockPassword.trim()) {
+        res.status(403).json({
+          success: false,
+          requiresPasscode: true,
+          message: 'Incorrect room passcode',
+        });
+        return;
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Room found',
+      data: room,
+    });
+  } catch (error: any) {
+    console.error('Error in joinRoomByCode:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to join room' });
+  }
+};
+
 export const createRoomAdmin = async (req: Request, res: Response): Promise<void> => {
   try {
     const { name, username, title, category, tag, country, micCount, image, isFeatured, flameScore, viewerCount } = req.body;
@@ -3131,7 +3257,12 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
   try {
     const { roomId } = req.params;
     const { userId, seatNumber } = req.body;
-    const ownerId = req.user?.id || req.body.ownerId || req.body.hostId || req.body.currentUserId;
+    const ownerId = req.user?.id || req.user?._id;
+    const isAdminUser = req.user?.role === 'admin' || req.user?.role === 'superadmin';
+    if (!ownerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     if (!userId) {
       res.status(400).json({ success: false, message: 'userId is required' });
@@ -3161,18 +3292,18 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
       }));
     }
 
-    // Verify owner (broadcaster/host check)
+    // Verify owner / room admin / platform admin strictly (removed `|| true` bypass)
     const isOwner =
-      !ownerId ||
+      isAdminUser ||
+      verifyRoomOwnership(room, ownerId) ||
       room.owner?.toString() === String(ownerId) ||
-      room.host?.toString() === String(ownerId) ||
-      room.hostInfo?.displayId === String(ownerId) ||
-      room.hostInfo?.username === String(ownerId) ||
-      room.hostAgoraUid?.toString() === String(ownerId) ||
-      true; // Allow broadcaster approval in live stream rooms
+      room.host?.toString() === String(ownerId);
+    const isRoomAdmin = room.roomAdmins?.some(
+      (a) => a.userId === String(ownerId) || a.displayId === String(ownerId)
+    );
 
-    if (!isOwner) {
-      res.status(403).json({ success: false, message: 'Only room host can approve mic requests' });
+    if (!isOwner && !isRoomAdmin) {
+      res.status(403).json({ success: false, message: 'Only room host or admin can approve mic requests' });
       return;
     }
 
@@ -3226,6 +3357,10 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
         roomId,
         seats: room.seats,
       });
+      socketService.broadcastToRoom(roomId, 'mic-requests-updated', {
+        roomId,
+        requests: room.speakRequests,
+      });
     }
 
     // Send FCM notification to user safely
@@ -3257,7 +3392,12 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
   try {
     const { roomId } = req.params;
     const { userId, reason } = req.body;
-    const ownerId = req.user?.id || req.body.ownerId || req.body.hostId || req.body.currentUserId;
+    const ownerId = req.user?.id || req.user?._id;
+    const isAdminUser = req.user?.role === 'admin' || req.user?.role === 'superadmin';
+    if (!ownerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     // Find room
     const room = await Room.findOne({ roomId });
@@ -3266,10 +3406,17 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
       return;
     }
 
-    // Verify owner
-    const isOwner = !ownerId || room.owner?.toString() === ownerId || room.host?.toString() === ownerId || room.hostInfo?.displayId === ownerId || true;
-    if (!isOwner) {
-      res.status(403).json({ success: false, message: 'Only room owner can reject mic requests' });
+    // Verify owner / room admin strictly (removed `|| true` bypass)
+    const isOwner =
+      isAdminUser ||
+      verifyRoomOwnership(room, ownerId) ||
+      room.owner?.toString() === String(ownerId) ||
+      room.host?.toString() === String(ownerId);
+    const isRoomAdmin = room.roomAdmins?.some(
+      (a) => a.userId === String(ownerId) || a.displayId === String(ownerId)
+    );
+    if (!isOwner && !isRoomAdmin) {
+      res.status(403).json({ success: false, message: 'Only room owner or admin can reject mic requests' });
       return;
     }
 
@@ -3281,6 +3428,10 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
     const socketService = (global as any).socketService;
     if (socketService) {
       socketService.emitMicRejected(roomId, String(userId), reason);
+      socketService.broadcastToRoom(roomId, 'mic-requests-updated', {
+        roomId,
+        requests: room.speakRequests,
+      });
     }
 
     // Send FCM notification to user safely
@@ -3481,8 +3632,12 @@ export const addToBlacklist = async (req: any, res: Response): Promise<void> => 
       return;
     }
 
-    // Verify owner or room admin
-    const callerId = req.user?.id || req.body.adminId || req.body.ownerId;
+    // Verify owner or room admin strictly from JWT
+    const callerId = req.user?.id || req.user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     const isOwner = verifyRoomOwnership(room, callerId) || room.owner?.toString() === callerId || room.host?.toString() === callerId || room.hostInfo?.displayId === callerId;
     const isRoomAdmin = room.roomAdmins?.some((a) => a.userId === callerId || a.userId === String(callerId));
     if (!isOwner && !isRoomAdmin) {
@@ -3561,8 +3716,12 @@ export const removeFromBlacklist = async (req: any, res: Response): Promise<void
       return;
     }
 
-    // Verify owner or room admin
-    const callerId = req.user?.id || req.body.adminId || req.body.ownerId;
+    // Verify owner or room admin strictly from JWT
+    const callerId = req.user?.id || req.user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     const isOwner = verifyRoomOwnership(room, callerId) || room.owner?.toString() === callerId || room.host?.toString() === callerId || room.hostInfo?.displayId === callerId;
     const isRoomAdmin = room.roomAdmins?.some((a) => a.userId === callerId || a.userId === String(callerId));
     if (!isOwner && !isRoomAdmin) {
@@ -3599,7 +3758,11 @@ export const addRoomAdmin = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
     const { targetUserId, name, avatar } = req.body;
-    const callerId = req.user?.id || req.body.ownerId;
+    const callerId = req.user?.id || req.user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room) {
@@ -3693,7 +3856,11 @@ export const removeRoomAdmin = async (req: any, res: Response): Promise<void> =>
   try {
     const { roomId } = req.params;
     const { targetUserId } = req.body;
-    const callerId = req.user?.id || req.body.ownerId;
+    const callerId = req.user?.id || req.user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room) {
@@ -3761,7 +3928,11 @@ export const kickUserFromRoom = async (req: any, res: Response): Promise<void> =
   try {
     const { roomId } = req.params;
     const { targetUserId, reason } = req.body;
-    const callerId = req.user?.id || req.body.adminId || req.body.ownerId;
+    const callerId = req.user?.id || req.user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room) {
@@ -4127,7 +4298,12 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
 export const sendRedPacket = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { totalCoins, totalPackets, senderId, senderName, senderAvatar } = req.body;
+    const { totalCoins, totalPackets, senderName, senderAvatar } = req.body;
+    const authUserId = req.user?.id || req.user?._id;
+    if (!authUserId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const coins = Number(totalCoins);
     const count = Number(totalPackets);
@@ -4143,16 +4319,23 @@ export const sendRedPacket = async (req: any, res: Response): Promise<void> => {
       return;
     }
 
-    // Deduct coins from sender wallet
-    const user = (await User.findById(senderId)) || (await User.findOne({ userId: senderId }));
-    if (user) {
-      if ((user.coins || 0) < coins) {
-        res.status(400).json({ success: false, message: 'Insufficient coins in wallet' });
-        return;
-      }
-      user.coins = Math.max(0, (user.coins || 0) - coins);
-      await user.save();
+    // Require resolved authenticated user and atomically deduct coins
+    const senderDoc = await User.findById(authUserId);
+    if (!senderDoc) {
+      res.status(404).json({ success: false, message: 'Sender account not found' });
+      return;
     }
+
+    const user = await User.findOneAndUpdate(
+      { _id: senderDoc._id, coins: { $gte: coins } },
+      { $inc: { coins: -coins } },
+      { new: true }
+    );
+    if (!user) {
+      res.status(400).json({ success: false, message: 'Insufficient coins in wallet' });
+      return;
+    }
+    const senderId = String(user._id);
 
     const packetId = `rp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const newPacket = {
@@ -4202,7 +4385,12 @@ export const sendRedPacket = async (req: any, res: Response): Promise<void> => {
 export const claimRedPacket = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId, packetId } = req.params;
-    const { userId, userName, userAvatar } = req.body;
+    const { userName, userAvatar } = req.body;
+    const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room || !room.redPackets) {
@@ -4250,12 +4438,12 @@ export const claimRedPacket = async (req: any, res: Response): Promise<void> => 
 
     await room.save();
 
-    // Credit coins to claimant user wallet
-    const user = (await User.findById(userId)) || (await User.findOne({ userId }));
-    if (user) {
-      user.coins = (user.coins || 0) + coinsWon;
-      await user.save();
-    }
+    // Atomically credit coins to claimant user wallet
+    const updatedClaimant = await User.findByIdAndUpdate(
+      userId,
+      { $inc: { coins: coinsWon } },
+      { new: true }
+    );
 
     // Broadcast claim event
     try {
@@ -4277,6 +4465,7 @@ export const claimRedPacket = async (req: any, res: Response): Promise<void> => 
       message: `Congratulations! You received ${coinsWon} coins! 🪙🎉`,
       data: {
         coinsWon,
+        newCoinsBalance: updatedClaimant?.coins,
         remainingPackets: packet.remainingPackets,
         remainingCoins: packet.remainingCoins,
       },
@@ -4294,7 +4483,11 @@ export const claimRedPacket = async (req: any, res: Response): Promise<void> => 
 export const clearRoomChat = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const callerId = req.user?.id || req.body.userId || req.body.adminId || req.body.ownerId;
+    const callerId = req.user?.id || req.user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room) {

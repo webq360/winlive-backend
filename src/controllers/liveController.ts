@@ -36,13 +36,21 @@ export const generateAgoraUid = (identifier?: string | null): number => {
  */
 export const startLive = async (req: any, res: Response): Promise<void> => {
   try {
-    const { roomId, userId, userName, title, description } = req.body;
+    const { roomId, userName, title, description } = req.body;
+    const userId = req.user?.id || req.body.userId;
 
     if (!roomId || !userId || !userName) {
       res.status(400).json({ 
         success: false, 
         message: 'Missing required fields',
       });
+      return;
+    }
+
+    const appId = process.env.AGORA_APP_ID || '';
+    const appCertificate = process.env.AGORA_APP_CERTIFICATE || '';
+    if (!appId || !appCertificate) {
+      res.status(500).json({ success: false, message: 'Agora configuration missing on server' });
       return;
     }
 
@@ -132,28 +140,19 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
     await room.save();
 
     // Generate real Agora RTC token
-    const appId = process.env.AGORA_APP_ID || '160e68bd6df842daae6bfd7a875302c1';
-    const appCertificate = process.env.AGORA_APP_CERTIFICATE || '64869863af7541b89fecf359c04db623';
-
     const expireTimeInSeconds = 86400;
     const currentTimestamp = Math.floor(Date.now() / 1000);
     const privilegeExpiredTs = currentTimestamp + expireTimeInSeconds;
 
-    let agoraToken = '';
-    try {
-      agoraToken = RtcTokenBuilder.buildTokenWithUid(
-        appId,
-        appCertificate,
-        roomId,
-        uid,
-        RtcRole.PUBLISHER,
-        privilegeExpiredTs,
-        privilegeExpiredTs
-      );
-    } catch (tokenErr) {
-      console.warn('Fallback Agora token:', tokenErr);
-      agoraToken = `agora_${roomId}_${uid}_${Date.now()}`;
-    }
+    const agoraToken = RtcTokenBuilder.buildTokenWithUid(
+      appId,
+      appCertificate,
+      roomId,
+      uid,
+      RtcRole.PUBLISHER,
+      privilegeExpiredTs,
+      privilegeExpiredTs
+    );
 
     // Broadcast live-stream-started event globally to home screen feeds
     const socketService = (global as any).socketService;
@@ -259,7 +258,8 @@ export const getLiveStreams = async (req: any, res: Response): Promise<void> => 
     const filter: any = { isLive: true };
     const { country } = req.query;
     if (country && country !== 'All') {
-      filter.country = new RegExp(`^${country}$`, 'i');
+      const escapedCountry = String(country).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.country = new RegExp(`^${escapedCountry}$`, 'i');
     }
 
     const streams = await Room.find(filter)
@@ -328,7 +328,8 @@ export const updateLiveStream = async (req: any, res: Response): Promise<void> =
       return;
     }
 
-    if (room.host?.toString() !== userId) {
+    const effectiveUserId = req.user?.id || userId;
+    if (room.host?.toString() !== effectiveUserId?.toString() && room.owner?.toString() !== effectiveUserId?.toString()) {
       res.status(403).json({ success: false, message: 'Only host can update' });
       return;
     }
@@ -354,7 +355,15 @@ export const updateLiveStream = async (req: any, res: Response): Promise<void> =
  */
 export const joinLiveStream = async (req: any, res: Response): Promise<void> => {
   try {
-    const { roomId, userId, userName } = req.body;
+    const { roomId, userName } = req.body;
+    const userId = req.user?.id || req.body.userId;
+
+    const appId = process.env.AGORA_APP_ID || '';
+    const appCertificate = process.env.AGORA_APP_CERTIFICATE || '';
+    if (!appId || !appCertificate) {
+      res.status(500).json({ success: false, message: 'Agora configuration missing on server' });
+      return;
+    }
 
     const room = await Room.findOne({ roomId });
     if (!room || !room.isLive) {
@@ -376,10 +385,6 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
         viewerCount: room.viewerCount,
       });
     }
-
-    // Generate viewer Agora token
-    const appId = process.env.AGORA_APP_ID || '160e68bd6df842daae6bfd7a875302c1';
-    const appCertificate = process.env.AGORA_APP_CERTIFICATE || '64869863af7541b89fecf359c04db623';
 
     // Look up viewer user safely
     let viewerUser = null;
@@ -408,21 +413,15 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
     const currentTimestamp = Math.floor(Date.now() / 1000);
     const privilegeExpiredTs = currentTimestamp + expireTimeInSeconds;
 
-    let agoraToken = '';
-    try {
-      agoraToken = RtcTokenBuilder.buildTokenWithUid(
-        appId,
-        appCertificate,
-        roomId,
-        uid,
-        RtcRole.PUBLISHER,
-        privilegeExpiredTs,
-        privilegeExpiredTs
-      );
-    } catch (tokenErr) {
-      console.warn('Fallback viewer Agora token:', tokenErr);
-      agoraToken = `agora_${roomId}_${uid}_${Date.now()}`;
-    }
+    const agoraToken = RtcTokenBuilder.buildTokenWithUid(
+      appId,
+      appCertificate,
+      roomId,
+      uid,
+      RtcRole.SUBSCRIBER,
+      privilegeExpiredTs,
+      privilegeExpiredTs
+    );
 
     res.json({
       success: true,

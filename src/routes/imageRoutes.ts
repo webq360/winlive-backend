@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { authMiddleware, adminOnly } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 import {
   isCloudinaryConfigured,
@@ -14,7 +15,7 @@ const router = Router();
  * Directly streamed to Cloudinary CDN with automatic WebP/AVIF auto-format & auto-quality optimization
  * POST /api/images/upload
  */
-router.post('/upload', uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
+router.post('/upload', authMiddleware as any, uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
   try {
     if (!req.file) {
       res.status(400).json({ success: false, message: 'No image file provided' });
@@ -67,7 +68,7 @@ router.post('/upload', uploadImage.single('image'), async (req: any, res: Respon
  * Upload multiple images at once to Cloudinary (up to 10 images)
  * POST /api/images/upload-multiple
  */
-router.post('/upload-multiple', uploadImage.array('images', 10), async (req: any, res: Response): Promise<void> => {
+router.post('/upload-multiple', authMiddleware as any, uploadImage.array('images', 10), async (req: any, res: Response): Promise<void> => {
   try {
     const files = req.files as Express.Multer.File[];
     if (!files || files.length === 0) {
@@ -110,7 +111,7 @@ router.post('/upload-multiple', uploadImage.array('images', 10), async (req: any
  * Upload Base64 image directly to Cloudinary
  * POST /api/images/upload-base64
  */
-router.post('/upload-base64', async (req: Request, res: Response): Promise<void> => {
+router.post('/upload-base64', authMiddleware as any, async (req: Request, res: Response): Promise<void> => {
   try {
     const { image, folder = 'general' } = req.body;
 
@@ -152,7 +153,7 @@ router.post('/upload-base64', async (req: Request, res: Response): Promise<void>
  * Upload room cover image directly to Cloudinary
  * POST /api/images/upload/room/:roomId
  */
-router.post('/upload/room/:roomId', uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
+router.post('/upload/room/:roomId', authMiddleware as any, uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
 
@@ -186,7 +187,7 @@ router.post('/upload/room/:roomId', uploadImage.single('image'), async (req: any
  * Upload user avatar/profile image directly to Cloudinary
  * POST /api/images/upload/user/:userId
  */
-router.post('/upload/user/:userId', uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
+router.post('/upload/user/:userId', authMiddleware as any, uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
   try {
     const { userId } = req.params;
 
@@ -222,7 +223,7 @@ router.post('/upload/user/:userId', uploadImage.single('image'), async (req: any
  * Upload agency logo directly to Cloudinary with 512x512 square crop & auto-format/auto-quality optimization
  * POST /api/images/upload/agency/:agencyId
  */
-router.post('/upload/agency/:agencyId', uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
+router.post('/upload/agency/:agencyId', authMiddleware as any, uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
   try {
     const { agencyId } = req.params;
 
@@ -267,7 +268,7 @@ router.post('/upload/agency/:agencyId', uploadImage.single('image'), async (req:
  * Delete image from Cloudinary
  * DELETE /api/images/:filename
  */
-router.delete('/:filename', async (req: Request, res: Response): Promise<void> => {
+router.delete('/:filename', authMiddleware as any, adminOnly as any, async (req: Request, res: Response): Promise<void> => {
   try {
     const { filename } = req.params;
 

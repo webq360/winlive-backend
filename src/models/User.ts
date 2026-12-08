@@ -13,6 +13,7 @@ interface IUserDocument extends Document {
   age?: number;
   googleId?: string;
   password?: string;
+  payPassword?: string;
   avatar?: string;
   coverImage?: string;
   bio?: string;
@@ -130,8 +131,11 @@ interface IUserDocument extends Document {
     entryEffect?: boolean;
     giftEffects?: boolean;
     luckyGiftSound?: boolean;
+    notificationSound?: boolean;
+    language?: string;
   };
   comparePassword(password: string): Promise<boolean>;
+  comparePayPassword(pin: string): Promise<boolean>;
 }
 
 const userSchema = new Schema<IUserDocument>(
@@ -198,6 +202,10 @@ const userSchema = new Schema<IUserDocument>(
       type: String,
       minlength: [6, 'Password must be at least 6 characters'],
       select: false, // Don't include password in queries by default
+    },
+    payPassword: {
+      type: String,
+      select: false, // 6-digit wallet & payment PIN hash
     },
     avatar: {
       type: String,
@@ -528,6 +536,8 @@ const userSchema = new Schema<IUserDocument>(
       entryEffect: { type: Boolean, default: true },
       giftEffects: { type: Boolean, default: true },
       luckyGiftSound: { type: Boolean, default: true },
+      notificationSound: { type: Boolean, default: true },
+      language: { type: String, default: 'English' },
     },
   },
   {
@@ -535,15 +545,17 @@ const userSchema = new Schema<IUserDocument>(
   }
 );
 
-// Hash password before saving
+// Hash password and payPassword before saving
 userSchema.pre<IUserDocument>('save', async function (next) {
-  if (!this.isModified('password') || !this.password) {
-    return next();
-  }
-
   try {
-    const salt = await bcrypt.genSalt(10);
-    this.password = await bcrypt.hash(this.password, salt);
+    if (this.isModified('password') && this.password) {
+      const salt = await bcrypt.genSalt(10);
+      this.password = await bcrypt.hash(this.password, salt);
+    }
+    if (this.isModified('payPassword') && this.payPassword) {
+      const salt = await bcrypt.genSalt(10);
+      this.payPassword = await bcrypt.hash(this.payPassword, salt);
+    }
     next();
   } catch (error) {
     next(error as Error);
@@ -556,10 +568,17 @@ userSchema.methods.comparePassword = async function (password: string): Promise<
   return await bcrypt.compare(password, this.password);
 };
 
-// Remove password from JSON response
+// Method to compare 6-digit pay password
+userSchema.methods.comparePayPassword = async function (pin: string): Promise<boolean> {
+  if (!this.payPassword) return false;
+  return await bcrypt.compare(pin, this.payPassword);
+};
+
+// Remove password & payPassword from JSON response
 userSchema.methods.toJSON = function () {
   const user = this.toObject();
   delete user.password;
+  delete user.payPassword;
   return user;
 };
 

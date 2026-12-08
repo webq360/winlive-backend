@@ -6,73 +6,20 @@ import { Report } from '../models/Report';
 import { SupportTicket } from '../models/SupportTicket';
 
 /**
- * Helper to get or seed default admin if needed
+ * Resolve the authenticated admin strictly from JWT identity (never fall back to another superadmin or seed credentials).
  */
-const getOrCreateAdmin = async (userId?: string, userEmail?: string): Promise<IAdminDocument | null> => {
-  let admin = null;
-
-  if (userId) {
-    admin = await Admin.findById(userId);
+const getAuthenticatedAdmin = async (user?: { id?: string; _id?: string; email?: string }): Promise<IAdminDocument | null> => {
+  const adminId = user?.id || user?._id;
+  if (adminId) {
+    const byId = await Admin.findById(adminId);
+    if (byId) return byId;
   }
 
-  if (!admin && userEmail) {
-    admin = await Admin.findOne({ email: userEmail.toLowerCase().trim() });
+  if (user?.email) {
+    return Admin.findOne({ email: user.email.toLowerCase().trim() });
   }
 
-  // If still not found, find any existing superadmin or create default
-  if (!admin) {
-    admin = await Admin.findOne({ role: 'superadmin' });
-  }
-
-  if (!admin) {
-    admin = new Admin({
-      name: 'Owner WinLive',
-      email: 'ownerwinlive@gmail.com',
-      password: 'mdraj143',
-      phone: '+880 1712-345678',
-      role: 'superadmin',
-      roleTitle: 'Chief System Administrator',
-      bio: 'Head of platform infrastructure, security, monetization & live operations at WinLive.',
-      permissions: ['all', 'users_manage', 'hosts_manage', 'finance_manage', 'settings_manage', 'moderation_manage'],
-      status: 'active',
-      lastLogin: new Date(),
-      lastLoginIp: '127.0.0.1',
-      twoFactorEnabled: false,
-      loginHistory: [
-        {
-          ip: '127.0.0.1',
-          device: 'Chrome 128 / Windows 11',
-          location: 'Dhaka, Bangladesh',
-          timestamp: new Date(),
-          status: 'success',
-        },
-        {
-          ip: '103.205.180.22',
-          device: 'Firefox 125 / macOS Sonoma',
-          location: 'Chattogram, Bangladesh',
-          timestamp: new Date(Date.now() - 86400000),
-          status: 'success',
-        },
-      ],
-      activityLogs: [
-        {
-          action: 'System Initialized',
-          details: 'Default administrative node configuration loaded',
-          timestamp: new Date(Date.now() - 172800000),
-          ip: '127.0.0.1',
-        },
-        {
-          action: 'Security Audit',
-          details: 'Permissions and JWT security policies verified',
-          timestamp: new Date(Date.now() - 43200000),
-          ip: '127.0.0.1',
-        },
-      ],
-    });
-    await admin.save();
-  }
-
-  return admin;
+  return null;
 };
 
 /**
@@ -82,7 +29,7 @@ const getOrCreateAdmin = async (userId?: string, userEmail?: string): Promise<IA
 export const getAdminProfile = async (req: Request, res: Response): Promise<void> => {
   try {
     const user = (req as any).user;
-    const admin = await getOrCreateAdmin(user?.id, user?.email);
+    const admin = await getAuthenticatedAdmin(user);
 
     if (!admin) {
       res.status(404).json({ success: false, message: 'Admin account not found' });
@@ -108,7 +55,7 @@ export const updateAdminProfile = async (req: Request, res: Response): Promise<v
   try {
     const { name, email, phone, avatar, bio, roleTitle } = req.body;
     const user = (req as any).user;
-    const admin = await getOrCreateAdmin(user?.id, user?.email);
+    const admin = await getAuthenticatedAdmin(user);
 
     if (!admin) {
       res.status(404).json({ success: false, message: 'Admin account not found' });
@@ -239,7 +186,7 @@ export const toggleAdmin2FA = async (req: Request, res: Response): Promise<void>
   try {
     const { enabled } = req.body;
     const user = (req as any).user;
-    const admin = await getOrCreateAdmin(user?.id, user?.email);
+    const admin = await getAuthenticatedAdmin(user);
 
     if (!admin) {
       res.status(404).json({ success: false, message: 'Admin account not found' });
@@ -278,7 +225,11 @@ export const toggleAdmin2FA = async (req: Request, res: Response): Promise<void>
 export const getTopbarSummary = async (req: Request, res: Response): Promise<void> => {
   try {
     const user = (req as any).user;
-    const admin = await getOrCreateAdmin(user?.id, user?.email);
+    const admin = await getAuthenticatedAdmin(user);
+    if (!admin) {
+      res.status(404).json({ success: false, message: 'Admin account not found' });
+      return;
+    }
 
     // Fetch counts and latest pending items in parallel
     const [

@@ -11,6 +11,11 @@ import {
   getCurrentAdmin,
   requestUserPasswordReset,
   resetUserPassword,
+  setUserPassword,
+  setUserPayPassword,
+  verifyUserPayPassword,
+  requestBindEmailOtp,
+  confirmBindEmail,
   verifyUserEmail,
   requestAdminPasswordReset,
   resetAdminPassword,
@@ -44,7 +49,7 @@ import {
   validateEmailVerification,
   validate,
 } from '../utils/validators';
-import { authMiddleware, userOnly, adminOnly, optionalAuth } from '../middleware/auth';
+import { authMiddleware, userOnly, adminOnly } from '../middleware/auth';
 
 const router = Router();
 
@@ -100,6 +105,26 @@ router.get('/user/me', authMiddleware as any, userOnly as any, getCurrentUser);
  * Update current user's profile
  */
 router.put('/user/profile', authMiddleware as any, userOnly as any, updateUserProfile);
+
+/**
+ * POST /api/auth/user/set-password
+ * Set or update authenticated user's login password
+ */
+router.post('/user/set-password', authMiddleware as any, userOnly as any, setUserPassword);
+
+/**
+ * POST /api/auth/user/set-pay-password & /api/auth/user/verify-pay-password
+ * Set, update, or verify 6-digit Pay PIN
+ */
+router.post('/user/set-pay-password', authMiddleware as any, userOnly as any, setUserPayPassword);
+router.post('/user/verify-pay-password', authMiddleware as any, userOnly as any, verifyUserPayPassword);
+
+/**
+ * POST /api/auth/user/bind-email/request-otp & /api/auth/user/bind-email/confirm
+ * Request OTP and confirm email binding/verification
+ */
+router.post('/user/bind-email/request-otp', authMiddleware as any, userOnly as any, requestBindEmailOtp);
+router.post('/user/bind-email/confirm', authMiddleware as any, userOnly as any, confirmBindEmail);
 
 /**
  * POST /api/auth/user/verify-host
@@ -215,6 +240,8 @@ router.post('/user/logout', authMiddleware as any, userOnly as any, logout);
  */
 router.post(
   '/admin/register',
+  authMiddleware as any,
+  adminOnly as any,
   validateAdminRegistration(),
   validate,
   adminRegister
@@ -306,30 +333,25 @@ router.post(
  */
 router.post(
   '/user/save-fcm-token',
-  optionalAuth as any,
+  authMiddleware as any,
+  userOnly as any,
   async (req: any, res: any) => {
     try {
-      const { fcmToken, userId } = req.body;
-      const targetUserId = req.user?.id || userId;
-      
+      const { fcmToken } = req.body;
+      const targetUserId = req.user?.id;
+
       if (!fcmToken) {
         return res.status(400).json({ success: false, message: 'FCM token is required' });
       }
 
       if (!targetUserId) {
-        return res.status(400).json({ success: false, message: 'userId is required' });
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
       }
 
-      const mongoose = require('mongoose');
-      const User = (require('../models/User').User);
-      let query: any = { _id: targetUserId };
-      if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
-        query = { $or: [{ userId: Number(targetUserId) || 0 }, { username: targetUserId }] };
-      }
-
-      const user = await User.findOneAndUpdate(
-        query,
-        { fcmToken },
+      const { User } = require('../models/User');
+      const user = await User.findByIdAndUpdate(
+        targetUserId,
+        { fcmToken: String(fcmToken) },
         { new: true }
       );
 

@@ -1,6 +1,6 @@
+import 'dotenv/config';
 import express, { Application } from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import path from 'path';
 import http from 'http';
 import { connectDB } from './config/database';
@@ -36,6 +36,8 @@ import walletRoutes from './routes/walletRoutes';
 import paymentMethodRoutes from './routes/paymentMethodRoutes';
 import hashtagRoutes from './routes/hashtagRoutes';
 import countryRoutes from './routes/countryRoutes';
+import languageRoutes from './routes/languageRoutes';
+import aboutUsRoutes from './routes/aboutUsRoutes';
 import dailyTaskRoutes from './routes/dailyTaskRoutes';
 import rankingRoutes from './routes/rankingRoutes';
 import employeeRoutes from './routes/employeeRoutes';
@@ -44,18 +46,17 @@ import settingRoutes from './routes/settingRoutes';
 import salaryRoutes from './routes/salaryRoutes';
 import { getMomentWebPreview } from './controllers/momentController';
 
-// Load environment variables
-dotenv.config();
-
 // Ensure critical environment variables exist
 if (!process.env.MONGODB_URI && !process.env.MONGO_URI) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: MONGODB_URI must be configured in production.');
+  }
   console.warn('⚠️  MONGODB_URI not found in environment. Using local development database.');
-  process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/winlive';
+  process.env.MONGODB_URI = 'mongodb://localhost:27017/winlive';
 }
 
-if (!process.env.JWT_SECRET) {
-  console.warn('⚠️  JWT_SECRET not configured. Using default development secret.');
-  process.env.JWT_SECRET = 'winlive_super_secret_jwt_key_2024_development';
+if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
+  throw new Error('FATAL: JWT_SECRET must be configured in production.');
 }
 
 // Create Express app
@@ -129,17 +130,13 @@ app.use(
       'http://localhost:8080',
       
       // Local network access
-      'http://192.168.0.109:5000',
-      'http://192.168.0.109:3000',
-      'http://192.168.0.104:5000',
-      'http://192.168.0.109:3000',
-      'http://192.168.0.109:5000',
       'http://10.0.2.2:5000',
       'http://10.0.2.2:3000',
       
-      // Allow any local IP pattern (192.168.x.x and 10.0.2.x)
-      /^http:\/\/192\.168\.\d+\.\d+:\d+$/,
-      /^http:\/\/10\.0\.2\.\d+:\d+$/,
+      // Allow local LAN IP patterns only in non-production environments
+      ...(process.env.NODE_ENV !== 'production'
+        ? [/^http:\/\/192\.168\.\d+\.\d+:\d+$/, /^http:\/\/10\.0\.2\.\d+:\d+$/]
+        : []),
     ],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -207,6 +204,10 @@ app.use('/api/content/hashtags', hashtagRoutes);
 app.use('/api/hashtags', hashtagRoutes);
 app.use('/api/countries', countryRoutes);
 app.use('/api/app-management/countries', countryRoutes);
+app.use('/api/languages', languageRoutes);
+app.use('/api/app-management/languages', languageRoutes);
+app.use('/api/about-us', aboutUsRoutes);
+app.use('/api/app-management/about-us', aboutUsRoutes);
 app.use('/api/daily-tasks', dailyTaskRoutes);
 app.use('/api/app-management/daily-tasks', dailyTaskRoutes);
 app.use('/api/rankings', rankingRoutes);
@@ -228,18 +229,22 @@ app.use(notFoundHandler);
 // Error Handler
 app.use(errorHandler);
 
-// Initialize default admin user on startup
+// Initialize default admin user on startup only when explicitly configured via env
 async function initializeDefaultAdmin() {
   try {
-    const adminEmail = 'ownerwinlive@gmail.com';
+    const adminEmail = process.env.DEFAULT_ADMIN_EMAIL?.trim().toLowerCase();
+    const adminPassword = process.env.DEFAULT_ADMIN_PASSWORD?.trim();
+    if (!adminEmail || !adminPassword) {
+      return;
+    }
     const existingAdmin = await Admin.findOne({ email: adminEmail });
 
     if (!existingAdmin) {
       const newAdmin = new Admin({
-        name: 'Owner WinLive',
+        name: process.env.DEFAULT_ADMIN_NAME?.trim() || 'Platform Owner',
         email: adminEmail,
-        password: 'mdraj143',
-        phone: '+880 1712-345678',
+        password: adminPassword,
+        phone: process.env.DEFAULT_ADMIN_PHONE?.trim() || '',
         role: 'superadmin',
         roleTitle: 'Chief Executive & System Owner',
         bio: 'Platform Owner & Super Administrator at WinLive.',
@@ -248,12 +253,9 @@ async function initializeDefaultAdmin() {
       });
       await newAdmin.save();
       console.log('✅ Created default superadmin:', adminEmail);
-    } else {
-      console.log('✅ Superadmin already exists:', adminEmail);
     }
   } catch (error) {
     console.error('⚠️ Failed to initialize admin user:', error);
-    // Don't fail server startup if admin initialization fails
   }
 }
 

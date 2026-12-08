@@ -5,7 +5,7 @@ import {
   toggleExcludeUser,
   sendWinnerReward,
 } from '../controllers/rankingController';
-import { optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
 
 const router = Router();
 
@@ -14,8 +14,8 @@ router.get('/', optionalAuth as any, getRankings);
 router.get('/preview', getRankingsPreview);
 
 // Admin endpoints
-router.patch('/admin/exclude/:userId', optionalAuth as any, toggleExcludeUser);
-router.post('/admin/reward', optionalAuth as any, sendWinnerReward);
+router.patch('/admin/exclude/:userId', authMiddleware as any, adminOnly as any, toggleExcludeUser);
+router.post('/admin/reward', authMiddleware as any, adminOnly as any, sendWinnerReward);
 
 export default router;
 

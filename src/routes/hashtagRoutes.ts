@@ -8,16 +8,18 @@ import {
   deleteHashtag,
 } from '../controllers/hashtagController';
 
+import { authMiddleware, adminOnly } from '../middleware/auth';
+
 const router = Router();
 
 // Public & App routes
 router.get('/', getHashtags);
 
 // Admin routes
-router.get('/admin', getAllHashtagsAdmin);
-router.post('/', createHashtag);
-router.put('/:id', updateHashtag);
-router.patch('/:id/status', toggleHashtagStatus);
-router.delete('/:id', deleteHashtag);
+router.get('/admin', authMiddleware as any, adminOnly as any, getAllHashtagsAdmin);
+router.post('/', authMiddleware as any, adminOnly as any, createHashtag);
+router.put('/:id', authMiddleware as any, adminOnly as any, updateHashtag);
+router.patch('/:id/status', authMiddleware as any, adminOnly as any, toggleHashtagStatus);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteHashtag);
 
 export default router;

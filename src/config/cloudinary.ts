@@ -3,19 +3,25 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-// Configure Cloudinary with fallbacks to ensure upload works in all environments
-const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME || 'kg5zedhc';
-const apiKey = process.env.CLOUDINARY_API_KEY || '282628627144382';
-const apiSecret = process.env.CLOUDINARY_API_SECRET || 'tDwWi-Pj7qzqGUph2wW0Cv0ge_4';
-
-cloudinary.config({
-  cloud_name: cloudName,
-  api_key: apiKey,
-  api_secret: apiSecret,
-  secure: true,
+// Configure Cloudinary from environment variables only (no hardcoded fallback credentials)
+const getCloudinaryCreds = () => ({
+  cloudName: process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME || '',
+  apiKey: process.env.CLOUDINARY_API_KEY || '',
+  apiSecret: process.env.CLOUDINARY_API_SECRET || '',
 });
 
+const initialCreds = getCloudinaryCreds();
+if (initialCreds.cloudName && initialCreds.apiKey && initialCreds.apiSecret) {
+  cloudinary.config({
+    cloud_name: initialCreds.cloudName,
+    api_key: initialCreds.apiKey,
+    api_secret: initialCreds.apiSecret,
+    secure: true,
+  });
+}
+
 export const isCloudinaryConfigured = (): boolean => {
+  const { cloudName, apiKey, apiSecret } = getCloudinaryCreds();
   return !!(cloudName && apiKey && apiSecret);
 };
 

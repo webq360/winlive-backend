@@ -25,6 +25,7 @@ import {
   getBuyingHistory,
   getCoinSellerSaleRate,
   updateCoinSellerSaleRate,
+  getPublicCoinSellers,
 } from '../controllers/coinSellerController';
 import { authMiddleware, adminOnly } from '../middleware/auth';
 
@@ -32,6 +33,7 @@ const router = Router();
 
 // ========== USER ROUTES (Require Authentication) ==========
 router.get('/packages', getCoinSellerPackages);
+router.get('/public', getPublicCoinSellers);
 router.get('/sale-rate', getCoinSellerSaleRate);
 router.put('/sale-rate', authMiddleware as any, adminOnly as any, updateCoinSellerSaleRate);
 router.post('/deposit-request', authMiddleware, submitCoinSellerDepositRequest);

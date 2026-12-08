@@ -1,12 +1,10 @@
 import { Server as HTTPServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
-import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { Room } from '../models/Room';
 import { User } from '../models/User';
 import { CommissionService } from './commissionService';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
+import { verifyAccessToken } from '../utils/jwt';
 
 // Store active socket connections
 const userSockets = new Map<string, string>(); // userId -> socketId
@@ -28,11 +26,27 @@ export class SocketService {
   }
 
   constructor(server: HTTPServer) {
+    const allowedOrigins: (string | RegExp)[] = [
+      'https://winlive-admin.vercel.app',
+      'https://winlive-backend.vercel.app',
+      process.env.ADMIN_DASHBOARD_URL || 'http://localhost:3000',
+      process.env.MOBILE_APP_URL || 'http://localhost:8081',
+      'http://localhost:3000',
+      'http://localhost:5000',
+      ...(process.env.NODE_ENV !== 'production'
+        ? [/^http:\/\/192\.168\.\d+\.\d+:\d+$/, /^http:\/\/10\.0\.2\.\d+:\d+$/, /^http:\/\/localhost:\d+$/]
+        : []),
+    ];
+
     this.io = new SocketIOServer(server, {
       cors: {
-        origin: (_origin: any, callback: any) => {
-          // Allow all origins (mobile apps, web apps, emulators, etc.)
-          callback(null, true);
+        origin: (origin: any, callback: any) => {
+          // Native mobile apps omit Origin header; web clients must match allowlist
+          if (!origin) return callback(null, true);
+          const allowed = allowedOrigins.some((pattern) =>
+            pattern instanceof RegExp ? pattern.test(origin) : pattern === origin
+          );
+          return callback(allowed ? null : new Error('Origin not allowed by CORS'), allowed);
         },
         credentials: true,
       },
@@ -48,24 +62,39 @@ export class SocketService {
   }
 
   private setupMiddleware() {
-    // Authentication middleware (gracefully handles guest / fallback users)
-    this.io.use((socket, next) => {
+    // Authentication middleware (tags verified JWT sockets; guests remain unprivileged)
+    this.io.use(async (socket, next) => {
       const token = socket.handshake.auth?.token;
-      
-      if (token) {
+
+      if (token && typeof token === 'string') {
         try {
-          const decoded: any = jwt.verify(token, JWT_SECRET);
-          socket.data.userId = decoded.id || decoded.userId || decoded._id;
-          socket.data.userName = decoded.username || decoded.name || decoded.fullName || 'User';
-          return next();
+          const decoded: any = verifyAccessToken(token);
+          const resolvedId = String(decoded.id || decoded.userId || decoded._id || '');
+          if (resolvedId) {
+            socket.data.isAuthenticated = true;
+            socket.data.role = decoded.role || 'user';
+            socket.data.userId = resolvedId;
+            // Enrich display name from DB if available
+            const userDoc = await User.findById(resolvedId).select('username fullName userId').lean().catch(() => null);
+            socket.data.userName =
+              userDoc?.fullName ||
+              userDoc?.username ||
+              decoded.username ||
+              decoded.name ||
+              'User';
+            socket.data.numericUserId = userDoc?.userId ? String(userDoc.userId) : undefined;
+            return next();
+          }
         } catch (error) {
-          console.warn('Socket token verification failed, falling back to handshake auth:', error);
+          console.warn('Socket token verification failed:', error);
         }
       }
 
-      // Guest / Direct fallback identification
-      socket.data.userId = socket.handshake.auth?.userId || `user_${socket.id.substring(0, 6)}`;
-      socket.data.userName = socket.handshake.auth?.userName || socket.handshake.auth?.name || 'Guest User';
+      // Unauthenticated / read-only fallback (cannot send gifts, DMs, or host/admin commands)
+      socket.data.isAuthenticated = false;
+      socket.data.role = 'guest';
+      socket.data.userId = `guest_${socket.id.substring(0, 8)}`;
+      socket.data.userName = 'Guest User';
       next();
     });
   }
@@ -85,25 +114,26 @@ export class SocketService {
         const roomId = typeof data === 'string' ? data : data?.roomId;
         if (!roomId) return;
 
-        const effectiveUserId = data?.userId || userId;
-        const effectiveUserName = data?.userName || userName;
+        // Authenticated sockets bind only their verified user IDs; prevent spoofing another user's or host's socket
+        const effectiveUserId = socket.data.isAuthenticated ? String(socket.data.userId) : String(userId);
+        const effectiveUserName = socket.data.isAuthenticated ? userName : (data?.userName || userName);
 
         if (effectiveUserId) {
-          userSockets.set(String(effectiveUserId), socket.id);
+          userSockets.set(effectiveUserId, socket.id);
         }
-        if (data?.displayId) {
-          userSockets.set(String(data.displayId), socket.id);
+        if (socket.data.isAuthenticated && socket.data.numericUserId) {
+          userSockets.set(String(socket.data.numericUserId), socket.id);
         }
-        if (data?.hostId) {
-          userSockets.set(String(data.hostId), socket.id);
-        }
-        if (data?.isBroadcaster) {
-          broadcasterSockets.set(roomId, socket.id);
+        if (data?.isBroadcaster && socket.data.isAuthenticated) {
           try {
-            const roomDoc = await Room.findOne({ roomId });
-            if (roomDoc) {
-              if (roomDoc.owner) userSockets.set(String(roomDoc.owner), socket.id);
-              if (roomDoc.host) userSockets.set(String(roomDoc.host), socket.id);
+            const roomDoc = await Room.findOne({ roomId }).select('owner host');
+            const isVerifiedHost =
+              roomDoc &&
+              (String(roomDoc.owner) === effectiveUserId || String(roomDoc.host) === effectiveUserId);
+            if (isVerifiedHost) {
+              broadcasterSockets.set(roomId, socket.id);
+              if (roomDoc?.owner) userSockets.set(String(roomDoc.owner), socket.id);
+              if (roomDoc?.host) userSockets.set(String(roomDoc.host), socket.id);
             }
           } catch (_) {}
         }
@@ -277,7 +307,7 @@ export class SocketService {
           const effectiveUser = data?.userName || data?.user || userName || 'User';
           const effectiveId = data?.userId || userId;
           const msgText = String(message).trim();
-          const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const nowIso = new Date().toISOString();
 
           const chatPayload = {
             id: msgId,
@@ -296,8 +326,9 @@ export class SocketService {
             userType: data?.userType || data?.userRole || data?.badge || null,
             userRole: data?.userRole || data?.userType || null,
             badge: data?.badge || null,
-            time: timeStr,
-            timestamp: new Date(),
+            badgeType: data?.badgeType || 'star',
+            time: nowIso,
+            timestamp: nowIso,
           };
 
           this.io.to(roomId).emit('chat-message', chatPayload);
@@ -318,7 +349,8 @@ export class SocketService {
                     userType: chatPayload.userType,
                     userRole: chatPayload.userRole,
                     badge: chatPayload.badge,
-                    time: timeStr,
+                    badgeType: chatPayload.badgeType,
+                    time: nowIso,
                     text: msgText,
                     type: 'public',
                     messageType: 'public',
@@ -336,44 +368,45 @@ export class SocketService {
 
       socket.on('send-chat-message', handleChatMessage);
 
-      // Real-time Virtual Gifts (Strict coin check & atomic deduction)
+      // Real-time Virtual Gifts (Strict JWT + coin check & atomic deduction — zero guest bypass)
       socket.on('send-gift', async (data: any) => {
         const roomId = data?.roomId;
         if (!roomId) return;
 
-        const effectiveSenderId = socket.data.userId || data?.senderId || userId;
+        if (!socket.data.isAuthenticated || !socket.data.userId) {
+          socket.emit('gift-error', {
+            code: 'UNAUTHORIZED',
+            message: 'Authentication required to send gifts',
+          });
+          return;
+        }
+
+        const effectiveSenderId = String(socket.data.userId);
         const count = Math.max(1, parseInt(data?.count || data?.quantity || 1, 10) || 1);
-        const unitCoins = Math.max(0, parseInt(data?.coins, 10) || 10);
+        const unitCoins = Math.max(1, parseInt(data?.coins, 10) || 10);
         const totalCoins = unitCoins * count;
 
         try {
-          // If sender is a registered user, enforce balance and atomically deduct coins
-          if (effectiveSenderId && effectiveSenderId !== 'guest' && !String(effectiveSenderId).startsWith('user_')) {
-            const sender = await User.findOneAndUpdate(
-              {
-                $or: [
-                  mongoose.Types.ObjectId.isValid(effectiveSenderId) ? { _id: effectiveSenderId } : null,
-                  { userId: !isNaN(Number(effectiveSenderId)) ? Number(effectiveSenderId) : -1 },
-                  { username: String(effectiveSenderId) },
-                ].filter(Boolean) as any[],
-                coins: { $gte: totalCoins },
-              },
-              { $inc: { coins: -totalCoins } },
-              { new: true }
-            );
+          const sender = await User.findOneAndUpdate(
+            {
+              _id: mongoose.Types.ObjectId.isValid(effectiveSenderId) ? effectiveSenderId : undefined,
+              coins: { $gte: totalCoins },
+            },
+            { $inc: { coins: -totalCoins, wealthExp: totalCoins } },
+            { new: true }
+          );
 
-            if (!sender) {
-              socket.emit('gift-error', {
-                code: 'INSUFFICIENT_COINS',
-                message: 'Insufficient coins to send this gift',
-                requiredCoins: totalCoins,
-              });
-              return;
-            }
-
-            // Sync updated coin balance back to sender
-            socket.emit('balance-updated', { coins: sender.coins });
+          if (!sender) {
+            socket.emit('gift-error', {
+              code: 'INSUFFICIENT_COINS',
+              message: 'Insufficient coins to send this gift',
+              requiredCoins: totalCoins,
+            });
+            return;
           }
+
+          // Sync updated coin balance back to sender
+          socket.emit('balance-updated', { coins: sender.coins });
 
           const giftIdMsg = data?.id || data?.clientMessageId || `gift-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
           const giftPayload = {
@@ -428,14 +461,21 @@ export class SocketService {
         }
       });
 
-      // Broadcaster End Stream Event
+      // Broadcaster End Stream Event (Host/Owner/Admin only)
       socket.on('end-stream', async (data: any) => {
         const roomId = typeof data === 'string' ? data : data?.roomId;
-        if (!roomId) return;
-
-        broadcasterSockets.delete(roomId);
+        if (!roomId || !socket.data.isAuthenticated) return;
 
         try {
+          const roomDoc = await Room.findOne({ roomId }).select('owner host');
+          const callerId = String(socket.data.userId || '');
+          const isHostOrAdmin =
+            socket.data.role === 'admin' ||
+            socket.data.role === 'superadmin' ||
+            (roomDoc && (String(roomDoc.owner) === callerId || String(roomDoc.host) === callerId));
+          if (!isHostOrAdmin) return;
+
+          broadcasterSockets.delete(roomId);
           await Room.updateOne(
             { roomId },
             {
@@ -572,18 +612,19 @@ export class SocketService {
       socket.on('mic-request', handleMicRequest);
       socket.on('request-mic', handleMicRequest);
 
-      // Leave seat event from user
+      // Leave seat event from user (only seated occupant or room host)
       socket.on('leave-seat', async (data: any) => {
         try {
           const roomId = data?.roomId;
           const seatNumber = Number(data?.seatNumber);
-          const leaveUserId = String(data?.userId || socket.data.userId || userId);
-          if (!roomId || isNaN(seatNumber)) return;
+          if (!roomId || isNaN(seatNumber) || !socket.data.isAuthenticated) return;
+          const callerId = String(socket.data.userId || '');
 
           const room = await Room.findOne({ roomId });
           if (room && room.seats) {
+            const isRoomHost = String(room.owner) === callerId || String(room.host) === callerId;
             const seat = room.seats.find((s: any) => s.seatNumber === seatNumber);
-            if (seat && (String(seat.userId) === leaveUserId || !seat.userId)) {
+            if (seat && (String(seat.userId) === callerId || (isRoomHost && seat.userId))) {
               seat.isEmpty = true;
               seat.userId = null;
               seat.name = `Seat ${seatNumber}`;
@@ -595,7 +636,7 @@ export class SocketService {
                 roomId,
                 seats: room.seats,
               });
-              console.log(`🪑 User ${leaveUserId} left seat ${seatNumber} in room ${roomId}`);
+              console.log(`🪑 User ${seat.userId || callerId} left seat ${seatNumber} in room ${roomId}`);
             }
           }
         } catch (err) {
@@ -618,11 +659,21 @@ export class SocketService {
         console.log(`❌ User ${userName} acknowledged mic rejection`);
       });
 
-      // Update room settings event from host for instant real-time sync & MongoDB persistence
+      // Update room settings event from host/admin only
       socket.on('update-room-settings', async (data: any) => {
         try {
           const roomId = data?.roomId;
-          if (!roomId) return;
+          if (!roomId || !socket.data.isAuthenticated) return;
+          const callerId = String(socket.data.userId || '');
+          const roomDoc = await Room.findOne({ roomId }).select('owner host roomAdmins');
+          if (!roomDoc) return;
+          const isHostOrRoomAdmin =
+            socket.data.role === 'admin' ||
+            socket.data.role === 'superadmin' ||
+            String(roomDoc.owner) === callerId ||
+            String(roomDoc.host) === callerId ||
+            (Array.isArray(roomDoc.roomAdmins) && roomDoc.roomAdmins.some((a: any) => String(a.userId) === callerId));
+          if (!isHostOrRoomAdmin) return;
 
           console.log(`⚙️ [Socket] Received update-room-settings for room ${roomId}:`, data);
 
@@ -656,13 +707,23 @@ export class SocketService {
         }
       });
 
-      // [TASK] Invite user to specific seat from Host / Admin
-      socket.on('invite-to-seat', (data: any) => {
+      // [TASK] Invite user to specific seat from Host / Admin only
+      socket.on('invite-to-seat', async (data: any) => {
         try {
           const roomId = data?.roomId;
           const targetUserId = String(data?.targetUserId || '');
           const seatNumber = Number(data?.seatNumber ?? 1);
-          if (!roomId || !targetUserId) return;
+          if (!roomId || !targetUserId || !socket.data.isAuthenticated) return;
+          const callerId = String(socket.data.userId || '');
+          const roomDoc = await Room.findOne({ roomId }).select('owner host roomAdmins');
+          if (!roomDoc) return;
+          const isHostOrRoomAdmin =
+            socket.data.role === 'admin' ||
+            socket.data.role === 'superadmin' ||
+            String(roomDoc.owner) === callerId ||
+            String(roomDoc.host) === callerId ||
+            (Array.isArray(roomDoc.roomAdmins) && roomDoc.roomAdmins.some((a: any) => String(a.userId) === callerId));
+          if (!isHostOrRoomAdmin) return;
 
           console.log(`✉️ [Socket] Invite to seat #${seatNumber} sent to user ${targetUserId} in room ${roomId}`);
 
@@ -829,16 +890,21 @@ export class SocketService {
             console.log(`🛑 [Room ${rId}] Broadcaster disconnected, live stream ended in DB`);
           }
         }
-      // Direct 1-on-1 Conversation Handlers
+      // Direct 1-on-1 Conversation Handlers (authenticated participants only)
       socket.on('join-conversation', (data: any) => {
+        if (!socket.data.isAuthenticated) return;
         const conversationId = typeof data === 'string' ? data : data?.conversationId;
-        const myUserId = typeof data === 'object' ? data?.userId : null;
+        const myUserId = String(socket.data.userId);
         if (myUserId) {
-          userSockets.set(String(myUserId), socket.id);
+          userSockets.set(myUserId, socket.id);
         }
         if (conversationId) {
-          socket.join(conversationId);
-          console.log(`💬 Socket ${socket.id} (${userName}) joined conversation: ${conversationId}`);
+          const parts = String(conversationId).split('_');
+          const matchesConv = parts.length < 3 || parts.includes(myUserId) || (socket.data.numericUserId && parts.includes(String(socket.data.numericUserId)));
+          if (matchesConv) {
+            socket.join(conversationId);
+            console.log(`💬 Socket ${socket.id} (${userName}) joined conversation: ${conversationId}`);
+          }
         }
       });
 

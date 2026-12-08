@@ -927,17 +927,26 @@ export const getPendingAgencies = asyncHandler(async (req: Request, res: Respons
 export const approveAgencyJoinRequest = asyncHandler(async (req: Request, res: Response) => {
   const { agencyId } = req.params;
   const userId = (req as any).user?.id || (req as any).user?._id;
+  const isAdmin = (req as any).user?.role === 'admin' || (req as any).user?.role === 'superadmin';
 
   const agency = await Agency.findById(agencyId);
   if (!agency) {
     return responses.notFound(res, 'Agency not found');
   }
 
+  const bd = await BD.findOne({ userId });
+  const ownsAgency =
+    bd &&
+    ((agency.bdId && agency.bdId.toString() === bd._id.toString()) ||
+      (agency.bdCode && (agency.bdCode === bd.bdId || agency.bdCode === bd.code)));
+  if (!isAdmin && !ownsAgency) {
+    return responses.forbidden(res, 'You are not authorized to approve this agency request');
+  }
+
   agency.bdJoinStatus = 'approved';
   await agency.save();
 
   // Increment total agencies count for BD
-  const bd = await BD.findOne({ userId });
   if (bd) {
     const liveAgenciesCount = await Agency.countDocuments({
       $or: [{ bdId: bd._id }, { bdCode: bd.bdId }],
@@ -956,10 +965,21 @@ export const approveAgencyJoinRequest = asyncHandler(async (req: Request, res: R
  */
 export const rejectAgencyJoinRequest = asyncHandler(async (req: Request, res: Response) => {
   const { agencyId } = req.params;
+  const userId = (req as any).user?.id || (req as any).user?._id;
+  const isAdmin = (req as any).user?.role === 'admin' || (req as any).user?.role === 'superadmin';
 
   const agency = await Agency.findById(agencyId);
   if (!agency) {
     return responses.notFound(res, 'Agency not found');
+  }
+
+  const bd = await BD.findOne({ userId });
+  const ownsAgency =
+    bd &&
+    ((agency.bdId && agency.bdId.toString() === bd._id.toString()) ||
+      (agency.bdCode && (agency.bdCode === bd.bdId || agency.bdCode === bd.code)));
+  if (!isAdmin && !ownsAgency) {
+    return responses.forbidden(res, 'You are not authorized to reject this agency request');
   }
 
   agency.bdJoinStatus = 'rejected';

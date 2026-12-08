@@ -1,12 +1,15 @@
 import { Router } from 'express';
 import { getSettings, getEconomySettings, updateSettings } from '../controllers/settingController';
 
+import { authMiddleware, adminOnly } from '../middleware/auth';
+
 const router = Router();
 
-// Public endpoints for apps & frontend
+// Public GET endpoints for apps & frontend
 router.get('/economy', getEconomySettings);
 router.get('/', getSettings);
-router.put('/', updateSettings);
-router.post('/', updateSettings);
+// Admin-only settings mutations
+router.put('/', authMiddleware as any, adminOnly as any, updateSettings);
+router.post('/', authMiddleware as any, adminOnly as any, updateSettings);
 
 export default router;

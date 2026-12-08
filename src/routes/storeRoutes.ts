@@ -10,23 +10,23 @@ import {
   getMyItems,
   equipStoreItem,
 } from '../controllers/storeController';
-import { optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
 
 const router = Router();
 
 // Store CRUD Endpoints
 router.get('/items', optionalAuth, getStoreItems);
 router.get('/items/:id', optionalAuth, getStoreItemById);
-router.post('/items', createStoreItem);
-router.put('/items/:id', updateStoreItem);
-router.delete('/items/:id', deleteStoreItem);
-router.patch('/items/:id/status', toggleStoreItemStatus);
+router.post('/items', authMiddleware as any, adminOnly as any, createStoreItem);
+router.put('/items/:id', authMiddleware as any, adminOnly as any, updateStoreItem);
+router.delete('/items/:id', authMiddleware as any, adminOnly as any, deleteStoreItem);
+router.patch('/items/:id/status', authMiddleware as any, adminOnly as any, toggleStoreItemStatus);
 
 // Purchase Endpoint
-router.post('/purchase', optionalAuth, purchaseStoreItem);
+router.post('/purchase', authMiddleware as any, purchaseStoreItem);
 
 // My Items / Inventory & Equip Endpoints
-router.get('/my-items', optionalAuth, getMyItems);
-router.post('/equip', optionalAuth, equipStoreItem);
+router.get('/my-items', authMiddleware as any, getMyItems);
+router.post('/equip', authMiddleware as any, equipStoreItem);
 
 export default router;

@@ -453,7 +453,12 @@ export const purchaseVip = async (req: Request, res: Response): Promise<void> =>
     }
 
     const price = pkg.price || 0;
-    if ((user.coins || 0) < price) {
+    const chargedUser = await User.findOneAndUpdate(
+      { _id: user._id, coins: { $gte: price } },
+      { $inc: { coins: -price } },
+      { new: true }
+    );
+    if (!chargedUser) {
       res.status(400).json({
         success: false,
         message: `Insufficient coins. You have ${user.coins || 0} coins, but ${price} coins are required.`,
@@ -461,8 +466,7 @@ export const purchaseVip = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    // Deduct coins
-    user.coins = (user.coins || 0) - price;
+    user.coins = chargedUser.coins;
 
     const days = durationDays ? Number(durationDays) : (pkg.duration || 30);
     const now = new Date();

@@ -9,17 +9,17 @@ import {
   deleteWithdrawal,
   getMyWithdrawals,
 } from '../controllers/withdrawalController';
-import { authMiddleware, optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly } from '../middleware/auth';
 
 const router = Router();
 
-router.get('/stats', getWithdrawalStats);
+router.get('/stats', authMiddleware as any, adminOnly as any, getWithdrawalStats);
 router.get('/my', authMiddleware as any, getMyWithdrawals);
-router.get('/', getAllWithdrawals);
-router.get('/:id', getWithdrawalById);
-router.post('/', optionalAuth as any, createWithdrawal);
-router.patch('/:id/accept', acceptWithdrawal);
-router.patch('/:id/reject', rejectWithdrawal);
-router.delete('/:id', deleteWithdrawal);
+router.get('/', authMiddleware as any, adminOnly as any, getAllWithdrawals);
+router.get('/:id', authMiddleware as any, adminOnly as any, getWithdrawalById);
+router.post('/', authMiddleware as any, createWithdrawal);
+router.patch('/:id/accept', authMiddleware as any, adminOnly as any, acceptWithdrawal);
+router.patch('/:id/reject', authMiddleware as any, adminOnly as any, rejectWithdrawal);
+router.delete('/:id', authMiddleware as any, adminOnly as any, deleteWithdrawal);
 
 export default router;

@@ -32,25 +32,22 @@ export const getUsers = async (req: Request, res: Response) => {
       filter.vipStatus = vipStatus;
     }
 
-    // Search query
+    // Search query (escaped against regex injection)
     if (search) {
-      const searchRegex = new RegExp(search, 'i');
+      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escapedSearch, 'i');
       const isNumeric = !isNaN(Number(search));
 
       if (isNumeric) {
         filter.$or = [
           { userId: Number(search) },
           { username: searchRegex },
-          { email: searchRegex },
           { fullName: searchRegex },
-          { phone: searchRegex },
         ];
       } else {
         filter.$or = [
           { username: searchRegex },
-          { email: searchRegex },
           { fullName: searchRegex },
-          { phone: searchRegex },
         ];
       }
     }
@@ -77,6 +74,8 @@ export const getUsers = async (req: Request, res: Response) => {
       User.countDocuments(filter),
     ]);
 
+    const requesterRole = (req as any).user?.role;
+    const isAdminRequester = requesterRole === 'admin' || requesterRole === 'superadmin';
     const totalPages = Math.ceil(total / limit) || 1;
 
     return responses.ok(
@@ -89,24 +88,28 @@ export const getUsers = async (req: Request, res: Response) => {
           userId: u.userId,
           username: u.username,
           fullName: u.fullName || u.username,
-          email: u.email,
-          phone: u.phone || 'N/A',
+          ...(isAdminRequester
+            ? {
+                email: u.email,
+                phone: u.phone || 'N/A',
+                dateOfBirth: u.dateOfBirth || null,
+                coins: u.coins || 0,
+                beans: u.beans || 0,
+                suspendedUntil: u.suspendedUntil || null,
+                suspensionReason: u.suspensionReason || null,
+                isEmailVerified: u.isEmailVerified || false,
+                isPhoneVerified: u.isPhoneVerified || false,
+              }
+            : {}),
           gender: u.gender || 'Not specified',
           country: u.country || 'Bangladesh',
-          dateOfBirth: u.dateOfBirth || null,
           age: u.age || null,
           avatar: u.avatar || null,
           level: u.level || 1,
-          coins: u.coins || 0,
-          beans: u.beans || 0,
           followers: u.followers || 0,
           following: u.following || 0,
           vipStatus: u.vipStatus || 'none',
           status: u.status || 'active',
-          suspendedUntil: u.suspendedUntil || null,
-          suspensionReason: u.suspensionReason || null,
-          isEmailVerified: u.isEmailVerified || false,
-          isPhoneVerified: u.isPhoneVerified || false,
           joinedDate: u.joinedDate || u.createdAt || new Date(),
           lastActive: u.lastActive || u.updatedAt || new Date(),
         })),
@@ -1285,7 +1288,9 @@ export const getUserContributors = async (req: Request, res: Response) => {
 export const toggleBlockUser = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const effectiveCurrentUserId = req.body.currentUserId || (req as any).user?.id || (req as any).user?._id;
+    const authUser = (req as any).user;
+    const effectiveCurrentUserId =
+      authUser?.userId || authUser?.id || authUser?._id || req.body.currentUserId;
     const { currentlyBlocked } = req.body;
 
     const targetUserIdStr = id.toString();
@@ -1422,6 +1427,69 @@ export const checkBlockStatus = async (req: Request, res: Response) => {
 };
 
 /**
+ * Get authenticated user's full blocked users (blacklist) with profile info
+ * GET /api/users/me/blocked
+ */
+export const getMyBlockedUsers = async (req: Request, res: Response) => {
+  try {
+    const authUser = (req as any).user;
+    const currentUserId = authUser?.userId || authUser?.id || authUser?._id;
+    if (!currentUserId) {
+      return responses.unauthorized(res, 'Authentication required');
+    }
+
+    const me = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(currentUserId) ? { _id: currentUserId } : null,
+        { userId: !isNaN(Number(currentUserId)) ? Number(currentUserId) : -1 },
+      ].filter(Boolean) as any[],
+    }).select('blockedUsers');
+
+    const rawBlockedIds = Array.isArray(me?.blockedUsers)
+      ? me!.blockedUsers.map((x: any) => x?.toString().trim()).filter(Boolean)
+      : [];
+
+    if (rawBlockedIds.length === 0) {
+      return responses.ok(res, 'Blocked users retrieved', { users: [], total: 0 });
+    }
+
+    const objectIds = rawBlockedIds.filter((v: string) => mongoose.Types.ObjectId.isValid(v));
+    const numericIds = rawBlockedIds
+      .map((v: string) => Number(v))
+      .filter((n: number) => !Number.isNaN(n) && n >= 0);
+
+    const matchedUsers = await User.find({
+      $or: [
+        objectIds.length > 0 ? { _id: { $in: objectIds } } : null,
+        numericIds.length > 0 ? { userId: { $in: numericIds } } : null,
+        { username: { $in: rawBlockedIds } },
+      ].filter(Boolean) as any[],
+    })
+      .select('_id userId username fullName avatar gender country vipStatus wealthLevel charmLevel equippedFrame')
+      .lean();
+
+    const uniqueById = new Map<string, any>();
+    for (const u of matchedUsers) {
+      const uid = u._id.toString();
+      if (!uniqueById.has(uid)) {
+        uniqueById.set(uid, {
+          ...u,
+          id: uid,
+        });
+      }
+    }
+
+    const users = Array.from(uniqueById.values());
+    return responses.ok(res, 'Blocked users retrieved', {
+      users,
+      total: users.length,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to fetch blocked users');
+  }
+};
+
+/**
  * Submit user report
  * POST /api/users/:id/report
  */
@@ -1488,6 +1556,8 @@ export const getUserPreferences = async (req: Request, res: Response) => {
       entryEffect: true,
       giftEffects: true,
       luckyGiftSound: true,
+      notificationSound: true,
+      language: 'English',
     };
 
     return responses.ok(res, 'User preferences retrieved', {
@@ -1504,7 +1574,15 @@ export const getUserPreferences = async (req: Request, res: Response) => {
 export const updateUserPreferences = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { voiceOn, gameEntry, entryEffect, giftEffects, luckyGiftSound } = req.body;
+    const {
+      voiceOn,
+      gameEntry,
+      entryEffect,
+      giftEffects,
+      luckyGiftSound,
+      notificationSound,
+      language,
+    } = req.body;
 
     const user = await User.findOne({
       $or: [
@@ -1524,6 +1602,14 @@ export const updateUserPreferences = async (req: Request, res: Response) => {
       entryEffect: typeof entryEffect === 'boolean' ? entryEffect : user.preferences?.entryEffect ?? true,
       giftEffects: typeof giftEffects === 'boolean' ? giftEffects : user.preferences?.giftEffects ?? true,
       luckyGiftSound: typeof luckyGiftSound === 'boolean' ? luckyGiftSound : user.preferences?.luckyGiftSound ?? true,
+      notificationSound:
+        typeof notificationSound === 'boolean'
+          ? notificationSound
+          : user.preferences?.notificationSound ?? true,
+      language:
+        typeof language === 'string' && language.trim().length > 0
+          ? language.trim()
+          : user.preferences?.language ?? 'English',
     };
 
     await user.save();

@@ -275,7 +275,7 @@ const RoomSchema = new Schema<IRoom>(
     },
     micCount: {
       type: Number,
-      enum: [2, 7, 9, 12, 15, 20, 25],
+      enum: [2, 7, 9, 12, 15, 16, 20, 25],
       default: 7,
     },
     isLocked: {

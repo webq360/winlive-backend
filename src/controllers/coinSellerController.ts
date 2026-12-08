@@ -461,10 +461,10 @@ export const getCoinSellerDashboard = asyncHandler(async (req: Request, res: Res
   // Get coin seller data if exists
   const seller = await CoinSeller.findOne({ userId });
 
-  // Calculate buy stats from Recharge records
+  // Calculate confirmed buy stats ONLY from approved/completed Recharge records (never pending)
   const recharges = await Recharge.find({
     userId,
-    status: { $in: ['completed', 'approved', 'pending'] },
+    status: { $in: ['completed', 'approved'] },
   });
 
   let totalBuyCoins = 0;
@@ -940,22 +940,40 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
     return responses.badRequest(res, 'You cannot transfer coins to your own account');
   }
 
-  // 3. Deduct from Coin Seller & add to recipient User using Admin-configured Sale Rate
+  // 3. Atomically deduct from Coin Seller balance (prevents concurrent double-spend)
   const setting = await Setting.findOne().lean();
   const effectiveRate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
-  seller.coinBalance = Math.max(0, currentBalance - numCoins);
-  seller.totalCoinsSold = (seller.totalCoinsSold || 0) + numCoins;
   const saleRevenue = Math.round(numCoins * effectiveRate * 100) / 100;
-  seller.totalRevenue = (seller.totalRevenue || 0) + saleRevenue;
-  await seller.save();
 
-  recipientUser.coins = (recipientUser.coins || 0) + numCoins;
-  await recipientUser.save();
+  const updatedSeller = await CoinSeller.findOneAndUpdate(
+    { _id: seller._id, status: 'active', coinBalance: { $gte: numCoins } },
+    {
+      $inc: {
+        coinBalance: -numCoins,
+        totalCoinsSold: numCoins,
+        totalRevenue: saleRevenue,
+      },
+    },
+    { new: true }
+  );
+
+  if (!updatedSeller) {
+    return responses.badRequest(
+      res,
+      `Insufficient coin stock! Unable to transfer ${numCoins.toLocaleString()} Coins.`
+    );
+  }
+
+  const updatedRecipient = await User.findByIdAndUpdate(
+    recipientUser._id,
+    { $inc: { coins: numCoins } },
+    { new: true }
+  );
 
   // 4. Record permanent CoinSellerSale history record
   const saleRecord = new CoinSellerSale({
     sellerUserId,
-    sellerMerchantId: seller.merchantId,
+    sellerMerchantId: updatedSeller.merchantId,
     recipientUserId: recipientUser._id,
     recipientNumericId: recipientUser.userId ? String(recipientUser.userId) : '',
     recipientName: recipientUser.fullName || recipientUser.username,
@@ -973,10 +991,10 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
       username: recipientUser.username,
       fullName: recipientUser.fullName || recipientUser.username,
       avatar: recipientUser.avatar,
-      newCoinsBalance: recipientUser.coins,
+      newCoinsBalance: updatedRecipient?.coins ?? ((recipientUser.coins || 0) + numCoins),
     },
-    sellerRemainingBalance: seller.coinBalance,
-    totalCoinsSold: seller.totalCoinsSold,
+    sellerRemainingBalance: updatedSeller.coinBalance,
+    totalCoinsSold: updatedSeller.totalCoinsSold,
     transferredAmount: numCoins,
     paymentMethod: paymentMethod || 'Direct Cash',
     transactionId: transactionId || `TXN-SALE-${Date.now()}`,
@@ -1050,4 +1068,28 @@ export const getBuyingHistory = asyncHandler(async (req: Request, res: Response)
       totalPages: Math.ceil(total / limitNum) || 1,
     },
   });
+});
+
+/**
+ * PUBLIC: Get Approved / Active Coin Sellers Directory
+ * GET /api/coin-sellers/public
+ */
+export const getPublicCoinSellers = asyncHandler(async (_req: Request, res: Response) => {
+  const sellers = await CoinSeller.find({ status: 'active' })
+    .select('merchantId merchantName ownerName phone whatsapp country rating status')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const formatted = sellers.map((s: any) => ({
+    id: s._id?.toString(),
+    merchantId: s.merchantId || '',
+    name: s.merchantName || s.ownerName || 'Official Seller',
+    ownerName: s.ownerName || '',
+    phone: s.phone || '',
+    whatsapp: s.whatsapp || s.phone || '',
+    country: s.country || 'Bangladesh',
+    rating: s.rating || 4.9,
+  }));
+
+  return responses.ok(res, 'Active coin sellers retrieved', formatted);
 });

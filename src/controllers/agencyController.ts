@@ -898,6 +898,8 @@ export const getMyAgencyDashboard = asyncHandler(async (req: any, res: Response)
   });
 });
 
+const agencyRewardLocks = new Set<string>();
+
 /**
  * USER (AGENCY OWNER): Collect Host Invitation Reward or Active Agent Reward (Credits Beans directly to Agency Owner Wallet)
  * POST /api/agencies/rewards/collect
@@ -930,6 +932,12 @@ export const collectAgencyReward = asyncHandler(async (req: any, res: Response) 
     return responses.notFound(res, 'Approved agency not found for this account');
   }
 
+  const lockKey = `${agency._id}_${rewardType}`;
+  if (agencyRewardLocks.has(lockKey)) {
+    return responses.badRequest(res, 'Reward claim already in progress. Please retry.');
+  }
+  agencyRewardLocks.add(lockKey);
+  try {
   const requestedMonth = typeof req.query?.month === 'string' ? req.query.month : undefined;
   const dashboard = await computeAgencyDashboardData(agency, requestedMonth);
 
@@ -998,17 +1006,20 @@ export const collectAgencyReward = asyncHandler(async (req: any, res: Response) 
     };
   }
 
-  // Credit real Beans to Agency Owner's Bean Wallet & Agency totals
-  const balanceBefore = Number(owner.beans) || 0;
-  const balanceAfter = balanceBefore + claimedBeans;
-  owner.beans = balanceAfter;
+  // Credit real Beans atomically to Agency Owner's Bean Wallet & Agency totals
+  const updatedOwner = await User.findByIdAndUpdate(
+    owner._id,
+    { $inc: { beans: claimedBeans } },
+    { new: true }
+  );
+  const balanceAfter = updatedOwner?.beans ?? ((Number(owner.beans) || 0) + claimedBeans);
+  const balanceBefore = balanceAfter - claimedBeans;
 
   agency.totalBeans = (Number(agency.totalBeans) || 0) + claimedBeans;
   agency.monthlyBeans = (Number(agency.monthlyBeans) || 0) + claimedBeans;
   agency.totalEarnings = (Number(agency.totalEarnings) || 0) + claimedBeans;
 
   await Promise.all([
-    owner.save(),
     agency.save(),
     WalletTransaction.create({
       userId: owner._id,
@@ -1040,6 +1051,9 @@ export const collectAgencyReward = asyncHandler(async (req: any, res: Response) 
       ...refreshedDashboard,
     }
   );
+  } finally {
+    agencyRewardLocks.delete(lockKey);
+  }
 });
 
 /**
@@ -1499,6 +1513,8 @@ export const getAgencyPendingHosts = asyncHandler(async (req: any, res: Response
  */
 export const approveHostJoinRequest = asyncHandler(async (req: any, res: Response) => {
   const { hostUserId } = req.params;
+  const callerId = req.user?.id || req.user?._id;
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'superadmin';
 
   const user = await User.findOne({
     $or: [
@@ -1510,6 +1526,17 @@ export const approveHostJoinRequest = asyncHandler(async (req: any, res: Respons
 
   if (!user) {
     return responses.notFound(res, 'Host user not found');
+  }
+
+  if (!isAdmin) {
+    const callerAgency = await Agency.findOne({
+      status: 'approved',
+      agencyCode: user.agencyCode,
+      $or: [{ ownerId: callerId }, ...(req.user?.userId ? [{ ownerUserId: String(req.user.userId) }] : [])],
+    });
+    if (!callerAgency) {
+      return responses.forbidden(res, 'Only the owning agency or an admin can approve this host');
+    }
   }
 
   user.agencyJoinStatus = 'approved';
@@ -1537,6 +1564,8 @@ export const approveHostJoinRequest = asyncHandler(async (req: any, res: Respons
  */
 export const rejectHostJoinRequest = asyncHandler(async (req: any, res: Response) => {
   const { hostUserId } = req.params;
+  const callerId = req.user?.id || req.user?._id;
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'superadmin';
 
   const user = await User.findOne({
     $or: [
@@ -1548,6 +1577,17 @@ export const rejectHostJoinRequest = asyncHandler(async (req: any, res: Response
 
   if (!user) {
     return responses.notFound(res, 'Host user not found');
+  }
+
+  if (!isAdmin) {
+    const callerAgency = await Agency.findOne({
+      status: 'approved',
+      agencyCode: user.agencyCode,
+      $or: [{ ownerId: callerId }, ...(req.user?.userId ? [{ ownerUserId: String(req.user.userId) }] : [])],
+    });
+    if (!callerAgency) {
+      return responses.forbidden(res, 'Only the owning agency or an admin can reject this host');
+    }
   }
 
   user.agencyJoinStatus = 'rejected';
@@ -1565,6 +1605,8 @@ export const rejectHostJoinRequest = asyncHandler(async (req: any, res: Response
  */
 export const removeHostFromAgency = asyncHandler(async (req: any, res: Response) => {
   const { hostUserId } = req.params;
+  const callerId = req.user?.id || req.user?._id;
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'superadmin';
 
   const user = await User.findOne({
     $or: [
@@ -1576,6 +1618,17 @@ export const removeHostFromAgency = asyncHandler(async (req: any, res: Response)
 
   if (!user) {
     return responses.notFound(res, 'Host user not found');
+  }
+
+  if (!isAdmin) {
+    const callerAgency = await Agency.findOne({
+      status: 'approved',
+      agencyCode: user.agencyCode,
+      $or: [{ ownerId: callerId }, ...(req.user?.userId ? [{ ownerUserId: String(req.user.userId) }] : [])],
+    });
+    if (!callerAgency) {
+      return responses.forbidden(res, 'Only the owning agency or an admin can remove this host');
+    }
   }
 
   const previousAgencyCode = user.agencyCode;
