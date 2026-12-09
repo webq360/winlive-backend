@@ -88,6 +88,11 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
         supportEmail: settings.supportEmail,
         contactPhone: settings.contactPhone,
         maintenanceMode: settings.maintenanceMode,
+        pkBattleDefaultDurationSeconds: settings.pkBattleDefaultDurationSeconds ?? 180,
+        pkBattleDurationsSeconds:
+          Array.isArray(settings.pkBattleDurationsSeconds) && settings.pkBattleDurationsSeconds.length > 0
+            ? settings.pkBattleDurationsSeconds
+            : [180, 300, 600],
       },
     });
   } catch (error: any) {
@@ -184,6 +189,20 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
         (setting as any)[field] = updates[field];
       }
     });
+
+    if (updates.pkBattleDefaultDurationSeconds !== undefined) {
+      const defSec = Math.min(3600, Math.max(30, Math.round(Number(updates.pkBattleDefaultDurationSeconds) || 180)));
+      setting.pkBattleDefaultDurationSeconds = defSec;
+    }
+
+    if (Array.isArray(updates.pkBattleDurationsSeconds)) {
+      const cleaned: number[] = updates.pkBattleDurationsSeconds
+        .map((n: any) => Math.round(Number(n)))
+        .filter((n: number) => Number.isFinite(n) && n >= 30 && n <= 3600);
+      if (cleaned.length > 0) {
+        setting.pkBattleDurationsSeconds = Array.from(new Set<number>(cleaned)).sort((a: number, b: number) => a - b);
+      }
+    }
 
     await setting.save();
 

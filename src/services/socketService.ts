@@ -5,6 +5,7 @@ import { Room } from '../models/Room';
 import { User } from '../models/User';
 import { CommissionService } from './commissionService';
 import { verifyAccessToken } from '../utils/jwt';
+import { RtcTokenBuilder, RtcRole } from 'agora-token';
 
 // Store active socket connections
 const userSockets = new Map<string, string>(); // userId -> socketId
@@ -12,6 +13,28 @@ const roomSockets = new Map<string, Set<string>>(); // roomId -> Set of socketId
 const broadcasterSockets = new Map<string, string>(); // roomId -> broadcaster socketId
 const userRoomState = new Map<string, 'joined' | 'left'>(); // roomId_userId -> 'joined' | 'left'
 const roomActiveViewers = new Map<string, Map<string, any>>(); // roomId -> Map<userId/socketId, viewerData>
+const activePkSessions = new Map<string, any>(); // pkId -> { pkId, hostA, hostB, durationSeconds, startedAt }
+const pkRandomQueue = new Map<string, any>(); // userId -> { userId, roomId, name, avatar, frameUrl, agoraUid, durationSeconds, socketId }
+
+const buildPkToken = (channelName: string, uid: number): string => {
+  const appId = process.env.AGORA_APP_ID || '';
+  const appCertificate = process.env.AGORA_APP_CERTIFICATE || '';
+  if (!appId || !appCertificate || !channelName) return '';
+  try {
+    const privilegeExpiredTs = Math.floor(Date.now() / 1000) + 3600;
+    return RtcTokenBuilder.buildTokenWithUid(
+      appId,
+      appCertificate,
+      channelName,
+      uid,
+      RtcRole.PUBLISHER,
+      privilegeExpiredTs,
+      privilegeExpiredTs
+    );
+  } catch {
+    return '';
+  }
+};
 
 export class SocketService {
   private io: SocketIOServer;
@@ -156,6 +179,14 @@ export class SocketService {
         // Register in active viewers map
         if (!roomActiveViewers.has(roomId)) {
           roomActiveViewers.set(roomId, new Map());
+        }
+
+        // Sync active PK session to late-joining viewers/sockets
+        for (const session of activePkSessions.values()) {
+          if (session?.hostA?.roomId === roomId || session?.hostB?.roomId === roomId) {
+            socket.emit('pk-session-started', session);
+            break;
+          }
         }
         const viewerKey = String(effectiveUserId || socket.id);
         roomActiveViewers.get(roomId)?.set(viewerKey, {
@@ -557,6 +588,223 @@ export class SocketService {
         });
       });
 
+      // Cross-Room 1v1 Video PK Battle Events
+      socket.on('pk-invite-send', (data: any) => {
+        const targetUserId = String(data?.targetUserId || '');
+        const targetRoomId = String(data?.targetRoomId || '');
+        const inviteId = String(data?.inviteId || `pk_inv_${Date.now()}`);
+        const payload = {
+          inviteId,
+          senderUserId: String(data?.senderUserId || userId),
+          senderRoomId: String(data?.senderRoomId || ''),
+          senderName: data?.senderName || userName || 'Host',
+          senderAvatar: data?.senderAvatar || null,
+          senderFrameUrl: data?.senderFrameUrl || null,
+          senderAgoraUid: Number(data?.senderAgoraUid) || 0,
+          targetUserId,
+          targetRoomId,
+          durationSeconds: Number(data?.durationSeconds) || 180,
+        };
+        const targetSocketId =
+          (targetUserId ? userSockets.get(targetUserId) : undefined) ||
+          (targetRoomId ? broadcasterSockets.get(targetRoomId) : undefined);
+        if (targetSocketId) {
+          this.io.to(targetSocketId).emit('pk-invite-received', payload);
+        } else if (targetRoomId) {
+          this.io.to(targetRoomId).emit('pk-invite-received', payload);
+        }
+      });
+
+      socket.on('pk-invite-cancel', (data: any) => {
+        const targetUserId = String(data?.targetUserId || '');
+        const targetRoomId = String(data?.targetRoomId || '');
+        const payload = { inviteId: data?.inviteId, targetUserId };
+        const targetSocketId =
+          (targetUserId ? userSockets.get(targetUserId) : undefined) ||
+          (targetRoomId ? broadcasterSockets.get(targetRoomId) : undefined);
+        if (targetSocketId) {
+          this.io.to(targetSocketId).emit('pk-invite-cancelled', payload);
+        } else if (targetRoomId) {
+          this.io.to(targetRoomId).emit('pk-invite-cancelled', payload);
+        }
+      });
+
+      socket.on('pk-invite-respond', (data: any) => {
+        const accepted = data?.accepted === true;
+        const senderUserId = String(data?.senderUserId || '');
+        const senderRoomId = String(data?.senderRoomId || '');
+        const responderRoomId = String(data?.responderRoomId || '');
+
+        if (!accepted) {
+          const senderSocketId = senderUserId ? userSockets.get(senderUserId) : undefined;
+          const declinePayload = {
+            inviteId: data?.inviteId,
+            responderName: data?.responderName || userName || 'Host',
+          };
+          if (senderSocketId) {
+            this.io.to(senderSocketId).emit('pk-invite-declined', declinePayload);
+          } else if (senderRoomId) {
+            this.io.to(senderRoomId).emit('pk-invite-declined', declinePayload);
+          }
+          return;
+        }
+
+        const pkId = `pk_${Date.now()}`;
+        const durationSeconds = Number(data?.durationSeconds) || 180;
+        const agoraUidA = Number(data?.senderAgoraUid) || 0;
+        const agoraUidB = Number(data?.responderAgoraUid) || 0;
+        const session = {
+          pkId,
+          durationSeconds,
+          startedAt: new Date().toISOString(),
+          hostA: {
+            userId: senderUserId,
+            roomId: senderRoomId,
+            name: data?.senderName || 'Host A',
+            avatar: data?.senderAvatar || null,
+            frameUrl: data?.senderFrameUrl || null,
+            agoraUid: agoraUidA,
+            relaySrcToken: buildPkToken(senderRoomId, agoraUidA),
+            relayDestToken: buildPkToken(responderRoomId, 0),
+            score: 0,
+          },
+          hostB: {
+            userId: String(data?.responderUserId || userId),
+            roomId: responderRoomId,
+            name: data?.responderName || userName || 'Host B',
+            avatar: data?.responderAvatar || null,
+            frameUrl: data?.responderFrameUrl || null,
+            agoraUid: agoraUidB,
+            relaySrcToken: buildPkToken(responderRoomId, agoraUidB),
+            relayDestToken: buildPkToken(senderRoomId, 0),
+            score: 0,
+          },
+        };
+        activePkSessions.set(pkId, session);
+        if (senderRoomId) this.io.to(senderRoomId).emit('pk-session-started', session);
+        if (responderRoomId && responderRoomId !== senderRoomId) {
+          this.io.to(responderRoomId).emit('pk-session-started', session);
+        }
+      });
+
+      socket.on('pk-random-join', (data: any) => {
+        const myId = String(data?.userId || userId);
+        const myRoomId = String(data?.roomId || '');
+        if (!myRoomId) return;
+
+        let matched: any = null;
+        for (const [qId, qEntry] of pkRandomQueue.entries()) {
+          if (qId !== myId && qEntry.roomId !== myRoomId) {
+            matched = qEntry;
+            pkRandomQueue.delete(qId);
+            break;
+          }
+        }
+
+        if (matched) {
+          const pkId = `pk_${Date.now()}`;
+          const durationSeconds = Number(data?.durationSeconds) || matched.durationSeconds || 180;
+          const agoraUidA = Number(matched.agoraUid) || 0;
+          const agoraUidB = Number(data?.agoraUid) || 0;
+          const session = {
+            pkId,
+            durationSeconds,
+            startedAt: new Date().toISOString(),
+            hostA: {
+              userId: matched.userId,
+              roomId: matched.roomId,
+              name: matched.name,
+              avatar: matched.avatar,
+              frameUrl: matched.frameUrl,
+              agoraUid: agoraUidA,
+              relaySrcToken: buildPkToken(matched.roomId, agoraUidA),
+              relayDestToken: buildPkToken(myRoomId, 0),
+              score: 0,
+            },
+            hostB: {
+              userId: myId,
+              roomId: myRoomId,
+              name: data?.name || userName || 'Host',
+              avatar: data?.avatar || null,
+              frameUrl: data?.frameUrl || null,
+              agoraUid: agoraUidB,
+              relaySrcToken: buildPkToken(myRoomId, agoraUidB),
+              relayDestToken: buildPkToken(matched.roomId, 0),
+              score: 0,
+            },
+          };
+          activePkSessions.set(pkId, session);
+          this.io.to(matched.roomId).emit('pk-session-started', session);
+          this.io.to(myRoomId).emit('pk-session-started', session);
+        } else {
+          pkRandomQueue.set(myId, {
+            userId: myId,
+            roomId: myRoomId,
+            name: data?.name || userName || 'Host',
+            avatar: data?.avatar || null,
+            frameUrl: data?.frameUrl || null,
+            agoraUid: Number(data?.agoraUid) || 0,
+            durationSeconds: Number(data?.durationSeconds) || 180,
+            socketId: socket.id,
+          });
+          socket.emit('pk-random-waiting', { roomId: myRoomId });
+        }
+      });
+
+      socket.on('pk-random-leave', (data: any) => {
+        const myId = String(data?.userId || userId);
+        pkRandomQueue.delete(myId);
+      });
+
+      socket.on('pk-score-update', (data: any) => {
+        const pkId = String(data?.pkId || '');
+        const session = activePkSessions.get(pkId);
+        if (!session) return;
+        const delta = Math.max(0, Number(data?.deltaCoins) || 0);
+        const side = data?.targetSide === 'B' ? 'B' : 'A';
+        if (side === 'A') {
+          session.hostA.score += delta;
+        } else {
+          session.hostB.score += delta;
+        }
+        const updatePayload = {
+          pkId,
+          scoreA: session.hostA.score,
+          scoreB: session.hostB.score,
+          deltaCoins: delta,
+          targetSide: side,
+          senderName: data?.senderName || 'Viewer',
+        };
+        if (session.hostA.roomId) this.io.to(session.hostA.roomId).emit('pk-score-updated', updatePayload);
+        if (session.hostB.roomId && session.hostB.roomId !== session.hostA.roomId) {
+          this.io.to(session.hostB.roomId).emit('pk-score-updated', updatePayload);
+        }
+      });
+
+      socket.on('pk-end', (data: any) => {
+        const pkId = String(data?.pkId || '');
+        const session = pkId ? activePkSessions.get(pkId) : undefined;
+        if (session) {
+          activePkSessions.delete(pkId);
+        }
+        const scoreA = Number(session?.hostA?.score ?? data?.scoreA) || 0;
+        const scoreB = Number(session?.hostB?.score ?? data?.scoreB) || 0;
+        const winnerSide = scoreA > scoreB ? 'A' : (scoreB > scoreA ? 'B' : 'draw');
+        const endPayload = {
+          pkId,
+          scoreA,
+          scoreB,
+          winnerSide,
+          reason: data?.reason || 'completed',
+        };
+        const roomA = session?.hostA?.roomId || data?.roomId;
+        const roomB = session?.hostB?.roomId || data?.oppRoomId;
+        if (roomA) this.io.to(String(roomA)).emit('pk-session-ended', endPayload);
+        if (roomB && String(roomB) !== String(roomA)) {
+          this.io.to(String(roomB)).emit('pk-session-ended', endPayload);
+        }
+      });
+
 
       // Mic request from viewer
       const handleMicRequest = async (data: any) => {
@@ -830,6 +1078,11 @@ export class SocketService {
         for (const [key, sId] of userSockets.entries()) {
           if (sId === socket.id) {
             userSockets.delete(key);
+          }
+        }
+        for (const [qId, qEntry] of pkRandomQueue.entries()) {
+          if (qEntry?.socketId === socket.id) {
+            pkRandomQueue.delete(qId);
           }
         }
         console.log(`🔴 User disconnected: ${userName} (${userId})`);

@@ -33,6 +33,8 @@ export interface ISetting extends Document {
   appVersion: string;
   minAppVersion: string;
   maintenanceMode: boolean;
+  pkBattleDefaultDurationSeconds?: number;
+  pkBattleDurationsSeconds?: number[];
 
   // Agency New-Partner Support Policy
   agencySupportEnabled: boolean;
@@ -162,6 +164,16 @@ const SettingSchema: Schema = new Schema(
     maintenanceMode: {
       type: Boolean,
       default: false,
+    },
+    pkBattleDefaultDurationSeconds: {
+      type: Number,
+      default: 180,
+      min: 30,
+      max: 3600,
+    },
+    pkBattleDurationsSeconds: {
+      type: [Number],
+      default: [180, 300, 600],
     },
 
     // Agency New-Partner Support Policy
