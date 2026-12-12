@@ -140,7 +140,7 @@ app.use(
     ],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Room-Access'],
     exposedHeaders: ['Content-Range', 'X-Content-Range'],
     preflightContinue: false,
     optionsSuccessStatus: 200,
@@ -270,6 +270,7 @@ const startServer = async () => {
 
     // Initialize Socket.io
     socketService = new SocketService(httpServer);
+    app.set('socketService', socketService);
     
     // Make socket service available globally for controllers
     (global as any).socketService = socketService;

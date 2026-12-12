@@ -239,6 +239,9 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
     try {
       const targetUserId = recharge.userId || (await User.findOne({ userId: Number(recharge.userNumericId) }))?._id;
       if (targetUserId) {
+        if (!(seller && isSellerStockPurchase)) {
+          req.app.get('socketService')?.emitHomeCountersChanged(String(targetUserId));
+        }
         await WalletTransaction.findOneAndUpdate(
           { referenceId: recharge._id.toString() },
           {

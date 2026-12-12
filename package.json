@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc",
+    "test:voice-room": "node --require ts-node/register --test test/voiceRoom.test.cjs",
+    "test:entry-effect": "node --require ts-node/register/transpile-only --test test/entryEffect.test.cjs",
     "seed": "ts-node src/scripts/setupDatabase.ts",
     "seed-prod": "NODE_ENV=production node dist/scripts/setupDatabase.js || true",
     "start": "node dist/index.js",

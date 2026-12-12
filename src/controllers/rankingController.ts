@@ -553,6 +553,71 @@ function calculateMyRank(rankingList: any[], userId: string): any {
  * GET /api/rankings/preview
  * Lightweight endpoint for Home Screen Dual Ranking Card (Top 3 Rich & Top 3 PK)
  */
+async function buildRankingsPreview() {
+  // Check active voice/live rooms to indicate live presence
+  let activeRooms: any[] = [];
+  try {
+    activeRooms = await Room.find({ status: 'active' }).select('_id hostId title').lean();
+  } catch (_) {}
+  const liveHostMap = new Map<string, string>();
+  activeRooms.forEach((r: any) => {
+    if (r.hostId) liveHostMap.set(r.hostId.toString(), r._id.toString());
+  });
+
+  // Top 3 Rich Gifters
+  const richRankings = await aggregateRichRankings(getStartDate('daily'));
+  const richTop3 = richRankings.slice(0, 3).map((item) => ({
+    rank: item.rank,
+    userId: item.userId,
+    userNumericId: item.userNumericId,
+    name: item.name,
+    avatar: item.avatar,
+    country: item.country,
+    level: item.level,
+    richLevel: item.richLevel,
+    score: item.score,
+    scoreFormatted: item.scoreFormatted,
+    isMask: item.isMask || false,
+    isLive: liveHostMap.has(item.userId),
+    roomId: liveHostMap.get(item.userId) || null,
+  }));
+
+  // Top 3 PK Battle Stars (Dynamically from real database hosts & PK stars)
+  const pkRankings = await aggregatePkRankings(getStartDate('daily'));
+  const pkTop3 = pkRankings.slice(0, 3).map((item) => ({
+    rank: item.rank,
+    userId: item.userId,
+    userNumericId: item.userNumericId,
+    name: item.name,
+    avatar: item.avatar,
+    country: item.country,
+    level: item.level,
+    charmLevel: item.charmLevel || item.level,
+    score: item.score,
+    scoreFormatted: item.scoreFormatted,
+    pkPoints: item.pkPoints,
+    winStreak: item.winStreak,
+    winRate: item.winRate,
+    isMask: item.isMask || false,
+    isLive: liveHostMap.has(item.userId),
+    roomId: liveHostMap.get(item.userId) || null,
+  }));
+
+  const previewData = {
+    rich: richTop3,
+    pk: pkTop3,
+    updatedAt: new Date(),
+  };
+
+  return previewData;
+}
+
+let rankingsPreviewRequest: ReturnType<typeof buildRankingsPreview> | undefined;
+
+export function invalidateRankingsPreview(): void {
+  rankingCache.delete('rankings_preview');
+}
+
 export const getRankingsPreview = async (_req: Request, res: Response): Promise<void> => {
   try {
     const cached = getFromCache('rankings_preview');
@@ -561,63 +626,11 @@ export const getRankingsPreview = async (_req: Request, res: Response): Promise<
       return;
     }
 
-    // Check active voice/live rooms to indicate live presence
-    let activeRooms: any[] = [];
-    try {
-      activeRooms = await Room.find({ status: 'active' }).select('_id hostId title').lean();
-    } catch (_) {}
-    const liveHostMap = new Map<string, string>();
-    activeRooms.forEach((r: any) => {
-      if (r.hostId) liveHostMap.set(r.hostId.toString(), r._id.toString());
-    });
-
-    // Top 3 Rich Gifters
-    const richRankings = await aggregateRichRankings(getStartDate('daily'));
-    const richTop3 = richRankings.slice(0, 3).map((item) => ({
-      rank: item.rank,
-      userId: item.userId,
-      userNumericId: item.userNumericId,
-      name: item.name,
-      avatar: item.avatar,
-      country: item.country,
-      level: item.level,
-      richLevel: item.richLevel,
-      score: item.score,
-      scoreFormatted: item.scoreFormatted,
-      isMask: item.isMask || false,
-      isLive: liveHostMap.has(item.userId),
-      roomId: liveHostMap.get(item.userId) || null,
-    }));
-
-    // Top 3 PK Battle Stars (Dynamically from real database hosts & PK stars)
-    const pkRankings = await aggregatePkRankings(getStartDate('daily'));
-    const pkTop3 = pkRankings.slice(0, 3).map((item) => ({
-      rank: item.rank,
-      userId: item.userId,
-      userNumericId: item.userNumericId,
-      name: item.name,
-      avatar: item.avatar,
-      country: item.country,
-      level: item.level,
-      charmLevel: item.charmLevel || item.level,
-      score: item.score,
-      scoreFormatted: item.scoreFormatted,
-      pkPoints: item.pkPoints,
-      winStreak: item.winStreak,
-      winRate: item.winRate,
-      isMask: item.isMask || false,
-      isLive: liveHostMap.has(item.userId),
-      roomId: liveHostMap.get(item.userId) || null,
-    }));
-
-    const previewData = {
-      rich: richTop3,
-      pk: pkTop3,
-      updatedAt: new Date(),
-    };
-
-    setInCache('rankings_preview', previewData);
-    res.json({ success: true, data: previewData });
+    rankingsPreviewRequest ??= buildRankingsPreview().then((preview) => {
+      setInCache('rankings_preview', preview);
+      return preview;
+    }).finally(() => { rankingsPreviewRequest = undefined; });
+    res.json({ success: true, data: await rankingsPreviewRequest });
   } catch (error: any) {
     console.error('Error fetching rankings preview:', error);
     res.status(500).json({ success: false, message: error.message });
@@ -641,6 +654,7 @@ export const toggleExcludeUser = async (req: Request, res: Response): Promise<vo
     await user.save();
 
     clearRankingCache(); // Invalidate cache immediately
+    req.app.get('socketService')?.emitHomeFeedChanged('rankings');
 
     res.json({
       success: true,

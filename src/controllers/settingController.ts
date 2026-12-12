@@ -24,6 +24,9 @@ const getOrCreateSettings = async () => {
       beanConvertBaseCoins: 100,
       beanToCoinRate: 1.0,
       minBeanToCoinConvert: 100,
+      giftConvertBaseCoins: 100,
+      giftConvertBaseBeans: 60,
+      giftCoinToBeanRate: 0.6,
       appName: 'WinLive',
       supportEmail: 'support@winlive.com',
       contactPhone: '+880 1800-WINLIVE',
@@ -81,6 +84,11 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
         beanConvertBaseCoins: settings.beanConvertBaseCoins ?? 100,
         beanToCoinRate: settings.beanToCoinRate ?? 1.0,
         minBeanToCoinConvert: settings.minBeanToCoinConvert ?? 100,
+        giftConvertBaseCoins: settings.giftConvertBaseCoins ?? 100,
+        giftConvertBaseBeans: settings.giftConvertBaseBeans ?? 60,
+        giftCoinToBeanRate: settings.giftCoinToBeanRate ?? 0.6,
+        luckyPocketMinCoins: settings.luckyPocketMinCoins ?? 5000,
+        luckyPocketMinPeople: settings.luckyPocketMinPeople ?? 1,
 
         // General
         appName: settings.appName,
@@ -108,7 +116,25 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
 export const updateSettings = async (req: Request, res: Response): Promise<void> => {
   try {
     const updates = req.body;
+    for (const [field, max] of [
+      ['luckyPocketMinCoins', 999999999],
+      ['luckyPocketMinPeople', 50],
+    ] as const) {
+      if (updates[field] === undefined) continue;
+      const value = updates[field];
+      if (!Number.isSafeInteger(value) || value < 1 || value > max) {
+        res.status(400).json({
+          success: false,
+          message: field === 'luckyPocketMinCoins'
+            ? 'Minimum Lucky Pocket coins must be a whole number from 1 to 999,999,999'
+            : 'Minimum Lucky Pocket people must be a whole number from 1 to 50',
+        });
+        return;
+      }
+    }
     let setting = await getOrCreateSettings();
+    if (updates.luckyPocketMinCoins !== undefined) setting.luckyPocketMinCoins = updates.luckyPocketMinCoins;
+    if (updates.luckyPocketMinPeople !== undefined) setting.luckyPocketMinPeople = updates.luckyPocketMinPeople;
 
     // 1. Process Coin pricing calculation
     if (updates.coinBaseAmount !== undefined || updates.coinBaseCoins !== undefined) {
@@ -169,6 +195,17 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
     }
     if (updates.minBeanToCoinConvert !== undefined) {
       setting.minBeanToCoinConvert = Number(updates.minBeanToCoinConvert) || 100;
+    }
+
+    // Live gift settlement: the amount every recipient earns from a gift.
+    if (updates.giftConvertBaseCoins !== undefined || updates.giftConvertBaseBeans !== undefined) {
+      const baseCoins = Number(updates.giftConvertBaseCoins ?? setting.giftConvertBaseCoins) || 100;
+      const baseBeans = Number(updates.giftConvertBaseBeans ?? setting.giftConvertBaseBeans) || 60;
+      setting.giftConvertBaseCoins = baseCoins;
+      setting.giftConvertBaseBeans = baseBeans;
+      setting.giftCoinToBeanRate = Number((baseBeans / baseCoins).toFixed(6));
+    } else if (updates.giftCoinToBeanRate !== undefined) {
+      setting.giftCoinToBeanRate = Math.max(0.000001, Number(updates.giftCoinToBeanRate) || 0.6);
     }
 
     // 4. Other whitelisted fields

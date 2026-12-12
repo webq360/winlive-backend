@@ -8,6 +8,9 @@ export type TransactionType =
   | 'withdrawal'
   | 'gift_send'
   | 'gift_receive'
+  | 'store_purchase'
+  | 'red_packet_send'
+  | 'red_packet_claim'
   | 'bonus'
   | 'earning';
 
@@ -63,6 +66,9 @@ const WalletTransactionSchema: Schema = new Schema(
         'withdrawal',
         'gift_send',
         'gift_receive',
+      'store_purchase',
+      'red_packet_send',
+      'red_packet_claim',
         'bonus',
         'earning',
       ],
@@ -112,6 +118,11 @@ const WalletTransactionSchema: Schema = new Schema(
 );
 
 WalletTransactionSchema.index({ userId: 1, walletType: 1, createdAt: -1 });
+WalletTransactionSchema.index({ referenceId: 1, walletType: 1, transactionType: 1, status: 1 });
+WalletTransactionSchema.index(
+  { 'metadata.roomHostId': 1, walletType: 1, transactionType: 1, status: 1 },
+  { partialFilterExpression: { 'metadata.roomHostId': { $exists: true } } },
+);
 
 export const WalletTransaction = mongoose.model<IWalletTransaction>(
   'WalletTransaction',

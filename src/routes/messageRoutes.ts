@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth';
 import {
   getConversations,
+  getHomeCounters,
   getOnlineFriendsAndStreamers,
   getMessages,
   sendMessage,
@@ -15,6 +16,7 @@ import {
 const router = Router();
 
 router.get('/conversations', authMiddleware as any, getConversations);
+router.get('/home-counters', authMiddleware as any, getHomeCounters);
 router.get('/online-friends', authMiddleware as any, getOnlineFriendsAndStreamers);
 router.get('/:conversationId/status', authMiddleware as any, getConversationStatus);
 router.get('/:conversationId', authMiddleware as any, getMessages);

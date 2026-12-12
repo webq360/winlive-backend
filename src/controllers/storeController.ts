@@ -1,3 +1,7 @@
+import { activeEntryEffect, validateEntryEffectMedia } from '../utils/entryEffect';
+import { RoomActionError } from '../utils/roomActionError';
+import { commitRoomPayment, roomPaymentRequestId } from '../services/roomPaymentService';
+import { WalletTransaction } from '../models/WalletTransaction';
 import mongoose from 'mongoose';
 import { Request, Response } from 'express';
 import { StoreItem, StoreCategory } from '../models/StoreItem';
@@ -193,14 +197,14 @@ export const createStoreItem = async (req: Request, res: Response): Promise<void
       res.status(400).json({ success: false, message: 'Valid category is required' });
       return;
     }
-    if (!image || !image.trim()) {
+    const entryMedia = category === 'entry_effect' ? validateEntryEffectMedia(req.body) : undefined;
+    if (!entryMedia && (typeof image !== 'string' || !image.trim())) {
       res.status(400).json({ success: false, message: 'Item image is required' });
       return;
     }
-
-    // If image is a base64 string, upload to Cloudinary so mobile gets a fast, lightweight URL
-    let finalImage = image.trim();
-    if (finalImage.startsWith('data:') && isCloudinaryConfigured()) {
+    const days = parseStoreValidity(validityDays);
+    let finalImage = entryMedia?.posterUrl || entryMedia?.url || image.trim();
+    if (!entryMedia && finalImage.startsWith('data:') && isCloudinaryConfigured()) {
       try {
         const cloudRes = await uploadBase64ToCloudinary(finalImage, `store/${category}`, [{ format: 'png' }]);
         if (cloudRes && (cloudRes.secureUrl || cloudRes.url)) {
@@ -225,9 +229,12 @@ export const createStoreItem = async (req: Request, res: Response): Promise<void
       name: name.trim(),
       category: category as StoreCategory,
       image: finalImage,
-      previewUrl: previewUrl ? previewUrl.trim() : '',
-      price: Math.max(0, Number(price) || 0),
-      validityDays: Number(validityDays) || 30,
+      previewUrl: entryMedia
+        ? (entryMedia.type === 'video' ? entryMedia.url : '')
+        : (typeof previewUrl === 'string' ? previewUrl.trim() : ''),
+      entryMedia,
+      price: parseStorePrice(price),
+      validityDays: days,
       badge: badge ? badge.trim() : '',
       status,
       visibility: visibility === 'private' ? 'private' : 'public',
@@ -249,6 +256,10 @@ export const createStoreItem = async (req: Request, res: Response): Promise<void
       },
     });
   } catch (error: any) {
+    if (error instanceof RoomActionError) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     console.error('Error creating store item:', error);
     res.status(400).json({ success: false, message: error.message || 'Failed to create store item' });
   }
@@ -260,7 +271,23 @@ export const createStoreItem = async (req: Request, res: Response): Promise<void
  */
 export const updateStoreItem = async (req: Request, res: Response): Promise<void> => {
   try {
+    const existingItem = await StoreItem.findById(req.params.id);
+    if (!existingItem) {
+      res.status(404).json({ success: false, message: 'Store item not found' });
+      return;
+    }
     const updateData: any = { ...req.body };
+    if ((updateData.category ?? existingItem.category) === 'entry_effect') {
+      const changesMedia = ['entryMedia', 'image', 'previewUrl'].some(key => key in updateData);
+      if (changesMedia || existingItem.category !== 'entry_effect') {
+        const source = { ...existingItem.toObject(), ...updateData };
+        if (!('entryMedia' in updateData) && changesMedia) source.entryMedia = undefined;
+        const media = validateEntryEffectMedia(source);
+        updateData.entryMedia = media;
+        updateData.image = media.posterUrl || media.url;
+        updateData.previewUrl = media.type === 'video' ? media.url : '';
+      }
+    }
     if (updateData.name) updateData.name = updateData.name.trim();
     if (updateData.image) {
       updateData.image = updateData.image.trim();
@@ -279,8 +306,8 @@ export const updateStoreItem = async (req: Request, res: Response): Promise<void
     if (updateData.previewUrl !== undefined) updateData.previewUrl = updateData.previewUrl.trim();
     if (updateData.badge !== undefined) updateData.badge = updateData.badge.trim();
     if (updateData.description !== undefined) updateData.description = updateData.description.trim();
-    if (updateData.price !== undefined) updateData.price = Math.max(0, Number(updateData.price) || 0);
-    if (updateData.validityDays !== undefined) updateData.validityDays = Number(updateData.validityDays) || 30;
+    if (updateData.price !== undefined) updateData.price = parseStorePrice(updateData.price);
+    if (updateData.validityDays !== undefined) updateData.validityDays = parseStoreValidity(updateData.validityDays);
     if (updateData.visibility !== undefined) {
       updateData.visibility = updateData.visibility === 'private' ? 'private' : 'public';
     }
@@ -295,7 +322,7 @@ export const updateStoreItem = async (req: Request, res: Response): Promise<void
       }
     }
 
-    const item = await StoreItem.findByIdAndUpdate(req.params.id, updateData, { new: true })
+    const item = await StoreItem.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true })
       .populate('allowedUsers', '_id userId username fullName avatar email');
     if (!item) {
       res.status(404).json({ success: false, message: 'Store item not found' });
@@ -312,6 +339,10 @@ export const updateStoreItem = async (req: Request, res: Response): Promise<void
       },
     });
   } catch (error: any) {
+    if (error instanceof RoomActionError) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     console.error('Error updating store item:', error);
     res.status(400).json({ success: false, message: error.message || 'Failed to update store item' });
   }
@@ -369,166 +400,113 @@ export const toggleStoreItemStatus = async (req: Request, res: Response): Promis
  * Purchase a store item using user coins
  * POST /api/store/purchase
  */
+function parseStorePrice(value: unknown): number {
+  const price = Number(value);
+  if (!Number.isSafeInteger(price) || price < 0) {
+    throw new RoomActionError(400, 'Price must be a whole number of coins');
+  }
+  return price;
+}
+
+function parseStoreValidity(value: unknown): number {
+  const days = value == null || value === '' ? 30 : Number(value);
+  if (!Number.isSafeInteger(days) || days < 0 || days > 36500) {
+    throw new RoomActionError(400, 'Validity must be a whole number of days. Use 0 for permanent.');
+  }
+  return days;
+}
+
 export const purchaseStoreItem = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { itemId, userId } = req.body;
-    const isAdmin = (req as any).user?.role === 'admin' || (req as any).user?.role === 'superadmin';
-    const effectiveUserId =
-      (isAdmin ? userId : null) ||
-      (req as any).user?.id ||
-      (req as any).user?._id ||
-      userId ||
-      req.headers['x-user-id'];
+    const { itemId } = req.body;
+    const auth = (req as any).user;
+    const isAdmin = auth?.role === 'admin' || auth?.role === 'superadmin';
+    const effectiveUserId = (isAdmin ? req.body.userId : null) || auth?.id;
+    if (!effectiveUserId) throw new RoomActionError(401, 'Authentication required');
+    if (!mongoose.isValidObjectId(itemId)) throw new RoomActionError(400, 'Select a valid store item');
+    const buyer = await findUserByAnyId(effectiveUserId);
+    if (!buyer) throw new RoomActionError(404, 'User not found');
+    const requestId = roomPaymentRequestId(req.body.requestId);
+    const { result, replayed } = await commitRoomPayment(
+      ['store-purchase', String(buyer._id), requestId], [String(itemId)], async session => {
+        const item = await StoreItem.findById(itemId).session(session);
+        if (!item || item.status !== 'active') throw new RoomActionError(404, 'Item not found or inactive');
+        if (item.visibility === 'private' && !item.allowedUsers.some(id => String(id) === String(buyer._id))) {
+          throw new RoomActionError(403, 'This item is reserved for specific users');
+        }
+        if (!Number.isSafeInteger(item.price) || item.price < 0) {
+          throw new RoomActionError(409, 'The item price is invalid');
+        }
+        const media = item.category === 'entry_effect' ? validateEntryEffectMedia(item) : undefined;
+        const user = await User.findOneAndUpdate(
+          { _id: buyer._id, coins: { $gte: item.price } },
+          { $inc: { coins: -item.price } },
+          { new: true, session },
+        );
+        if (!user) throw new RoomActionError(400, 'Insufficient coins');
+        const now = new Date();
+        const days = parseStoreValidity(item.validityDays);
+        user.inventory ??= [];
+        const owned = user.inventory.find(entry => entry.itemId === String(item._id));
+        if (owned?.expiresAt === null) {
+          throw new RoomActionError(409, 'You already own this item permanently');
+        }
+        const expiry = owned?.expiresAt && owned.expiresAt > now ? owned.expiresAt : now;
+        const expiresAt = days === 0
+          ? null : new Date(expiry.getTime() + days * 86_400_000);
+        const inventoryItem = {
+          itemId: String(item._id), name: item.name, category: item.category, image: item.image,
+          previewUrl: item.previewUrl || '', entryMedia: media, purchasedAt: owned?.purchasedAt || now, expiresAt,
+        };
+        if (owned) Object.assign(owned, inventoryItem);
+        else user.inventory.push(inventoryItem);
 
-    if (!itemId) {
-      res.status(400).json({ success: false, message: 'itemId is required' });
-      return;
-    }
-    if (!effectiveUserId) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
-    }
-
-    const item = await StoreItem.findById(itemId);
-    if (!item || item.status !== 'active') {
-      res.status(404).json({ success: false, message: 'Item not found or inactive' });
-      return;
-    }
-
-    const user = await findUserByAnyId(effectiveUserId);
-    if (!user) {
-      res.status(404).json({ success: false, message: 'User not found' });
-      return;
-    }
-
-    // Check item visibility (if private, only designated allowedUsers can purchase)
-    if (item.visibility === 'private' && Array.isArray(item.allowedUsers)) {
-      const isAllowed = item.allowedUsers.some(
-        (uId: any) =>
-          uId.toString() === user._id.toString() ||
-          (user.id && uId.toString() === user.id.toString()) ||
-          (user.userId && uId.toString() === String(user.userId))
-      );
-      if (!isAllowed) {
-        res.status(403).json({
-          success: false,
-          message: 'This exclusive item is reserved for specific users only.',
-        });
-        return;
+        const equipped = { id: String(item._id), name: item.name, image: item.image };
+        if (item.category === 'avatar_frame' && !user.equippedFrame?.image) {
+          user.equippedFrame = equipped;
+        } else if (item.category === 'entry_effect') {
+          if (user.equippedEntryEffect?.id === equipped.id ||
+              !activeEntryEffect(user.equippedEntryEffect?.id, user.inventory, now)) {
+            user.equippedEntryEffect = { ...equipped, previewUrl: item.previewUrl, entryMedia: media };
+          }
+        } else if (item.category === 'theme' && !user.equippedTheme?.image) {
+          user.equippedTheme = equipped;
+        } else if (item.category === 'chat_bubble' && !user.equippedChatBubble?.image) {
+          user.equippedChatBubble = equipped;
+        } else if (item.category === 'special_badge' && !user.equippedSpecialBadge?.image) {
+          user.equippedSpecialBadge = equipped;
+        }
+        await user.save({ session });
+        await StoreItem.updateOne({ _id: item._id }, { $inc: { salesCount: 1 } }, { session });
+        await new WalletTransaction({
+          userId: user._id, userName: user.username, userNumericId: String(user.userId ?? ''),
+          walletType: 'coin', transactionType: 'store_purchase', title: 'Purchased ' + item.name,
+          amount: item.price, isPositive: false, balanceBefore: user.coins + item.price,
+          balanceAfter: user.coins, status: 'completed', referenceId: requestId,
+          metadata: { itemId: String(item._id), category: item.category },
+        }).save({ session });
+        return {
+          item: { ...equipped, category: item.category, validityDays: days, entryMedia: media, salesCount: item.salesCount + 1 },
+          remainingCoins: user.coins,
+          equippedFrame: user.equippedFrame,
+          equippedEntryEffect: activeEntryEffect(user.equippedEntryEffect?.id, user.inventory, now),
+          equippedTheme: user.equippedTheme, equippedChatBubble: user.equippedChatBubble,
+          equippedSpecialBadge: user.equippedSpecialBadge, inventory: user.inventory,
+        };
       }
-    }
-
-    // Atomic coin balance deduction to prevent concurrent store purchase races
-    const chargedUser = await User.findOneAndUpdate(
-      { _id: user._id, coins: { $gte: item.price } },
-      { $inc: { coins: -item.price } },
-      { new: true }
     );
-    if (!chargedUser) {
-      res.status(400).json({
-        success: false,
-        message: `Insufficient coins. You have ${user.coins || 0} coins, but this item costs ${item.price} coins.`,
-      });
+    const currentBuyer = replayed ? await User.findById(buyer._id).select('coins').lean() : null;
+    res.json({
+      success: true, message: 'Item purchased',
+      data: { ...result, remainingCoins: currentBuyer?.coins ?? result.remainingCoins },
+    });
+  } catch (error) {
+    if (error instanceof RoomActionError) {
+      res.status(error.status).json({ success: false, message: error.message });
       return;
     }
-
-    user.coins = chargedUser.coins;
-
-    const validityDays = Number(item.validityDays) || 30;
-    const now = new Date();
-
-    if (!user.inventory) {
-      user.inventory = [];
-    }
-
-    // Check if user already owns this item
-    const existingIndex = user.inventory.findIndex((inv) => inv.itemId === item._id.toString());
-    let newExpiresAt: Date;
-
-    if (existingIndex > -1) {
-      const existing = user.inventory[existingIndex];
-      const baseDate = (existing.expiresAt && new Date(existing.expiresAt) > now)
-        ? new Date(existing.expiresAt)
-        : now;
-      newExpiresAt = new Date(baseDate.getTime() + validityDays * 24 * 60 * 60 * 1000);
-      user.inventory[existingIndex].expiresAt = newExpiresAt;
-      user.inventory[existingIndex].name = item.name;
-      user.inventory[existingIndex].image = item.image;
-      user.inventory[existingIndex].previewUrl = item.previewUrl || '';
-    } else {
-      newExpiresAt = new Date(now.getTime() + validityDays * 24 * 60 * 60 * 1000);
-      user.inventory.push({
-        itemId: item._id.toString(),
-        name: item.name,
-        category: item.category,
-        image: item.image,
-        previewUrl: item.previewUrl || '',
-        purchasedAt: now,
-        expiresAt: newExpiresAt,
-      });
-    }
-
-    // Auto-equip if nothing is currently equipped in this category
-    if (item.category === 'avatar_frame' && (!user.equippedFrame || !user.equippedFrame.image)) {
-      user.equippedFrame = {
-        id: item._id.toString(),
-        name: item.name,
-        image: item.image,
-      };
-    } else if (item.category === 'entry_effect' && (!user.equippedEntryEffect || !user.equippedEntryEffect.image)) {
-      user.equippedEntryEffect = {
-        id: item._id.toString(),
-        name: item.name,
-        image: item.image,
-        previewUrl: item.previewUrl || '',
-      };
-    } else if (item.category === 'theme' && (!user.equippedTheme || !user.equippedTheme.image)) {
-      user.equippedTheme = {
-        id: item._id.toString(),
-        name: item.name,
-        image: item.image,
-      };
-    } else if (item.category === 'chat_bubble' && (!user.equippedChatBubble || !user.equippedChatBubble.image)) {
-      user.equippedChatBubble = {
-        id: item._id.toString(),
-        name: item.name,
-        image: item.image,
-      };
-    } else if (item.category === 'special_badge' && (!user.equippedSpecialBadge || !user.equippedSpecialBadge.image)) {
-      user.equippedSpecialBadge = {
-        id: item._id.toString(),
-        name: item.name,
-        image: item.image,
-      };
-    }
-
-    await user.save();
-
-    await StoreItem.findByIdAndUpdate(item._id, { $inc: { salesCount: 1 } });
-
-    res.status(200).json({
-      success: true,
-      message: `Successfully purchased ${item.name}!`,
-      data: {
-        item: {
-          id: item._id.toString(),
-          name: item.name,
-          category: item.category,
-          image: item.image,
-          validityDays: item.validityDays,
-        },
-        remainingCoins: user.coins,
-        equippedFrame: user.equippedFrame,
-        equippedEntryEffect: user.equippedEntryEffect,
-        equippedTheme: user.equippedTheme,
-        equippedChatBubble: user.equippedChatBubble,
-        equippedSpecialBadge: user.equippedSpecialBadge,
-        inventory: user.inventory,
-      },
-    });
-  } catch (error: any) {
     console.error('Error purchasing store item:', error);
-    res.status(500).json({ success: false, message: error.message || 'Purchase failed' });
+    res.status(500).json({ success: false, message: 'Purchase could not be completed' });
   }
 };
 
@@ -558,12 +536,13 @@ export const getMyItems = async (req: Request, res: Response): Promise<void> => 
 
     const now = new Date();
     const inventory = (user.inventory || []).map((invItem) => {
-      const isExpired = invItem.expiresAt ? new Date(invItem.expiresAt) < now : false;
+      const isExpired = invItem.expiresAt ? new Date(invItem.expiresAt) <= now : false;
       const remainingMs = invItem.expiresAt ? new Date(invItem.expiresAt).getTime() - now.getTime() : 0;
       const remainingDays = Math.max(0, Math.ceil(remainingMs / (1000 * 60 * 60 * 24)));
       return {
         ...((invItem as any).toObject ? (invItem as any).toObject() : invItem),
         isExpired,
+        isPermanent: invItem.expiresAt === null,
         remainingDays,
       };
     });
@@ -589,7 +568,7 @@ export const getMyItems = async (req: Request, res: Response): Promise<void> => 
       data: {
         inventory,
         equippedFrame: user.equippedFrame || null,
-        equippedEntryEffect: user.equippedEntryEffect || null,
+        equippedEntryEffect: activeEntryEffect(user.equippedEntryEffect?.id, user.inventory, now),
         equippedTheme: user.equippedTheme || null,
         equippedChatBubble: user.equippedChatBubble || null,
         equippedSpecialBadge: user.equippedSpecialBadge || null,
@@ -618,7 +597,7 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
-    if (!category) {
+    if (!['avatar_frame', 'entry_effect', 'theme', 'chat_bubble', 'special_badge'].includes(category)) {
       res.status(400).json({ success: false, message: 'Category is required' });
       return;
     }
@@ -643,7 +622,7 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
         message: 'Item unequipped successfully',
         data: {
           equippedFrame: user.equippedFrame || null,
-          equippedEntryEffect: user.equippedEntryEffect || null,
+          equippedEntryEffect: activeEntryEffect(user.equippedEntryEffect?.id, user.inventory),
           equippedTheme: user.equippedTheme || null,
           equippedChatBubble: user.equippedChatBubble || null,
           equippedSpecialBadge: user.equippedSpecialBadge || null,
@@ -659,7 +638,11 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    if (inventoryItem.expiresAt && new Date(inventoryItem.expiresAt) < new Date()) {
+    if (inventoryItem.category !== category) {
+      res.status(400).json({ success: false, message: 'The item does not belong in this slot' });
+      return;
+    }
+    if (inventoryItem.expiresAt && new Date(inventoryItem.expiresAt) <= new Date()) {
       res.status(400).json({ success: false, message: 'This item has expired. Please purchase it again.' });
       return;
     }
@@ -671,12 +654,12 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
         image: inventoryItem.image,
       };
     } else if (category === 'entry_effect') {
-      user.equippedEntryEffect = {
-        id: inventoryItem.itemId,
-        name: inventoryItem.name,
-        image: inventoryItem.image,
-        previewUrl: inventoryItem.previewUrl,
-      };
+      const equipped = activeEntryEffect(inventoryItem.itemId, user.inventory);
+      if (!equipped) {
+        res.status(400).json({ success: false, message: 'This effect needs supported media' });
+        return;
+      }
+      user.equippedEntryEffect = equipped;
     } else if (category === 'theme') {
       user.equippedTheme = {
         id: inventoryItem.itemId,
@@ -704,7 +687,7 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
       message: `Successfully equipped ${inventoryItem.name}!`,
       data: {
         equippedFrame: user.equippedFrame || null,
-        equippedEntryEffect: user.equippedEntryEffect || null,
+        equippedEntryEffect: activeEntryEffect(user.equippedEntryEffect?.id, user.inventory),
         equippedTheme: user.equippedTheme || null,
         equippedChatBubble: user.equippedChatBubble || null,
         equippedSpecialBadge: user.equippedSpecialBadge || null,

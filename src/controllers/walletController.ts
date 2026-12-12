@@ -94,7 +94,7 @@ export const getWalletSummary = async (req: any, res: Response): Promise<void> =
       if (item._id === 'conversion_out') {
         totalCoinConverted += item.totalAmount;
         totalCoinSpent += item.totalAmount;
-      } else if (item._id === 'gift_send' || item._id === 'withdrawal') {
+      } else if (['gift_send', 'withdrawal', 'store_purchase'].includes(item._id)) {
         totalCoinSpent += item.totalAmount;
       }
     });
@@ -430,6 +430,7 @@ export const convertBalance = async (req: any, res: Response): Promise<void> => 
           metadata: { beansDeducted: numericAmount, rate },
         });
 
+        req.app.get('socketService')?.emitHomeCountersChanged(String(userId));
         res.json({
           success: true,
           message: `Successfully converted ${numericAmount.toLocaleString()} Beans to ${coinsGained.toLocaleString()} Coins! (Rate: 1 Bean = ${rate} Coins)`,

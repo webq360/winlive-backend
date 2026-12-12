@@ -13,6 +13,8 @@ export interface ISeat {
   isMicOn: boolean;
   isLocked: boolean;
   isEmpty: boolean;
+  // Session-only gift earnings for the current broadcast. Reset when it ends.
+  beansReceived?: number;
   joinedAt?: Date;
 }
 
@@ -24,12 +26,18 @@ export interface ITopFan {
   score: number;
 }
 
+export interface IBroadcastBeanEarning {
+  userId: string;
+  beans: number;
+}
+
 export interface IRoomMessage {
   id: string;
   user: string;
   userId?: string | null;
   avatar?: string | null;
   avatarFrame?: string | null;
+  specialBadgeUrl?: string | null;
   gender?: string | null;
   badge?: string | null;
   badgeType?: string | null;
@@ -38,6 +46,7 @@ export interface IRoomMessage {
   userRole?: string | null;
   time: string;
   text: string;
+  imageUrl?: string;
   type?: string;
   messageType?: string;
   giftImage?: string | null;
@@ -78,7 +87,7 @@ export interface IRoom extends Document {
   };
   micCount: number;
   isLocked: boolean;
-  lockPassword?: string;
+  lockPassword?: string | null;
   isLive?: boolean;
   startedAt?: Date;
   endedAt?: Date;
@@ -99,13 +108,19 @@ export interface IRoom extends Document {
     autoApproveLevel?: number;
   };
   seats: ISeat[];
+  // Earned Beans keyed by user for the currently active broadcast. This is
+  // deliberately independent of the seat a user happens to occupy.
+  broadcastBeanEarnings: IBroadcastBeanEarning[];
   viewers: string[];
   viewerCount: number;
   flameScore: number;
   announcements: string;
   topFans: ITopFan[];
   messages: IRoomMessage[];
+  // Marker used to reject delayed messages that were cleared by moderation.
+  chatClearedAt?: Date;
   bgMusics: IRoomMusic[];
+  seatInvitations: Array<{ userId: string; seatNumber: number; expiresAt: Date }>;
   speakRequests: Array<{
     userId: string;
     name: string;
@@ -135,6 +150,7 @@ export interface IRoom extends Document {
     gender?: string;
     addedAt: Date;
   }>;
+  delegatedRoomAdminId?: string;
   redPackets?: Array<{
     id: string;
     senderId: string;
@@ -144,6 +160,8 @@ export interface IRoom extends Document {
     remainingCoins: number;
     totalPackets: number;
     remainingPackets: number;
+    blessing?: string;
+    claimableAt?: Date;
     claimedUsers: Array<{
       userId: string;
       userName: string;
@@ -178,6 +196,7 @@ const SeatSchema = new Schema<ISeat>(
     isMicOn: { type: Boolean, default: true },
     isLocked: { type: Boolean, default: false },
     isEmpty: { type: Boolean, default: true },
+    beansReceived: { type: Number, default: 0, min: 0 },
     joinedAt: { type: Date, default: null },
   },
   { _id: false }
@@ -194,6 +213,14 @@ const TopFanSchema = new Schema<ITopFan>(
   { _id: false }
 );
 
+const BroadcastBeanEarningSchema = new Schema<IBroadcastBeanEarning>(
+  {
+    userId: { type: String, required: true },
+    beans: { type: Number, default: 0, min: 0 },
+  },
+  { _id: false }
+);
+
 const RoomMessageSchema = new Schema<IRoomMessage>(
   {
     id: { type: String, required: true },
@@ -201,6 +228,7 @@ const RoomMessageSchema = new Schema<IRoomMessage>(
     userId: { type: String },
     avatar: { type: String },
     avatarFrame: { type: String, default: null },
+    specialBadgeUrl: { type: String, default: undefined },
     gender: { type: String, default: null },
     badge: { type: String, default: null },
     badgeType: { type: String, default: 'star' },
@@ -209,6 +237,7 @@ const RoomMessageSchema = new Schema<IRoomMessage>(
     userRole: { type: String, default: null },
     time: { type: String, required: true },
     text: { type: String, required: true },
+    imageUrl: { type: String },
     type: { type: String, default: 'public' },
     messageType: { type: String, default: 'public' },
     giftImage: { type: String, default: null },
@@ -257,6 +286,7 @@ const RoomSchema = new Schema<IRoom>(
       type: Schema.Types.ObjectId,
       ref: 'User',
       required: true,
+      index: true,
     },
     owner: {
       type: Schema.Types.ObjectId,
@@ -284,6 +314,7 @@ const RoomSchema = new Schema<IRoom>(
     },
     lockPassword: {
       type: String,
+      select: false,
       default: null,
     },
     settings: {
@@ -294,7 +325,7 @@ const RoomSchema = new Schema<IRoom>(
       entryEffect: { type: Boolean, default: true },
       luckyGiftSound: { type: Boolean, default: true },
       freeMic: { type: Boolean, default: false },
-      calculator: { type: Boolean, default: false },
+      calculator: { type: Boolean, default: true },
       background: { type: String, default: null },
       cover: { type: String, default: null },
       type: { type: String, default: 'Chat' },
@@ -303,6 +334,10 @@ const RoomSchema = new Schema<IRoom>(
     },
     seats: {
       type: [SeatSchema],
+      default: [],
+    },
+    broadcastBeanEarnings: {
+      type: [BroadcastBeanEarningSchema],
       default: [],
     },
     viewers: {
@@ -333,8 +368,17 @@ const RoomSchema = new Schema<IRoom>(
       type: [RoomMessageSchema],
       default: [],
     },
+    chatClearedAt: {
+      type: Date,
+      default: null,
+    },
     bgMusics: {
       type: [RoomMusicSchema],
+      default: [],
+    },
+    seatInvitations: {
+      type: [{ userId: String, seatNumber: Number, expiresAt: Date }],
+      select: false,
       default: [],
     },
     speakRequests: [
@@ -374,6 +418,7 @@ const RoomSchema = new Schema<IRoom>(
         addedAt: { type: Date, default: Date.now },
       },
     ],
+    delegatedRoomAdminId: String,
     status: {
       type: String,
       enum: ['active', 'ended'],
@@ -426,6 +471,8 @@ const RoomSchema = new Schema<IRoom>(
           remainingCoins: { type: Number, required: true },
           totalPackets: { type: Number, required: true },
           remainingPackets: { type: Number, required: true },
+          blessing: String,
+          claimableAt: Date,
           claimedUsers: [
             {
               userId: { type: String, required: true },

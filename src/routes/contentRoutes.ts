@@ -8,12 +8,14 @@ import {
   toggleBannerStatus,
   trackBannerClick,
   getPopups,
+  getHomePopups,
+  getPopupDestinations,
   getPopupById,
   createPopup,
   updatePopup,
   deletePopup,
   togglePopupStatus,
-  trackPopupClick,
+  trackPopupEngagement,
   getSongs,
   getSongById,
   createSong,
@@ -43,13 +45,16 @@ router.patch('/banners/:id/status', authMiddleware as any, adminOnly as any, tog
 router.post('/banners/:id/click', trackBannerClick);
 
 // Popup routes
-router.get('/popups', getPopups);
-router.get('/popups/:id', getPopupById);
+router.get('/popups/home', authMiddleware as any, getHomePopups);
+router.get('/popups/destinations', authMiddleware as any, adminOnly as any, getPopupDestinations);
+router.get('/popups', authMiddleware as any, adminOnly as any, getPopups);
+router.get('/popups/:id', authMiddleware as any, adminOnly as any, getPopupById);
 router.post('/popups', authMiddleware as any, adminOnly as any, createPopup);
 router.put('/popups/:id', authMiddleware as any, adminOnly as any, updatePopup);
 router.delete('/popups/:id', authMiddleware as any, adminOnly as any, deletePopup);
 router.patch('/popups/:id/status', authMiddleware as any, adminOnly as any, togglePopupStatus);
-router.post('/popups/:id/click', trackPopupClick);
+router.post('/popups/:id/click', authMiddleware as any, trackPopupEngagement('clicksCount'));
+router.post('/popups/:id/view', authMiddleware as any, trackPopupEngagement('viewsCount'));
 
 // Song routes
 router.get('/songs', getSongs);

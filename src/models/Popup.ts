@@ -1,21 +1,11 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { popupDestinationValues } from '../constants/popupDestinations';
 
 export interface IPopup extends Document {
   title: string;
   image: string;
   buttonText: string;
-  targetType:
-    | 'live_room'
-    | 'chat_room'
-    | 'home_live'
-    | 'home_chat'
-    | 'home_game'
-    | 'profile_me'
-    | 'recharge'
-    | 'url'
-    | 'vip'
-    | 'rankings'
-    | 'none';
+  targetType: string;
   targetValue?: string;
   triggerEvent: 'app_launch' | 'login' | 'every_time' | 'once_daily';
   status: 'active' | 'inactive';
@@ -48,19 +38,7 @@ const popupSchema = new Schema<IPopup>(
     },
     targetType: {
       type: String,
-      enum: [
-        'live_room',
-        'chat_room',
-        'home_live',
-        'home_chat',
-        'home_game',
-        'profile_me',
-        'recharge',
-        'url',
-        'vip',
-        'rankings',
-        'none',
-      ],
+      enum: popupDestinationValues('v1'),
       default: 'live_room',
       index: true,
     },
@@ -104,6 +82,9 @@ const popupSchema = new Schema<IPopup>(
     timestamps: true,
   }
 );
+
+popupSchema.index({ status: 1, order: 1, createdAt: -1, _id: 1 });
+popupSchema.index({ status: 1, startDate: 1 });
 
 export const Popup = mongoose.model<IPopup>('Popup', popupSchema);
 export default Popup;

@@ -193,6 +193,7 @@ export const createCountry = async (req: Request, res: Response): Promise<void> 
     });
 
     await country.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('countries');
 
     res.status(201).json({
       success: true,
@@ -265,6 +266,7 @@ export const updateCountry = async (req: Request, res: Response): Promise<void> 
     }
 
     await country.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('countries');
 
     res.json({
       success: true,
@@ -304,6 +306,7 @@ export const toggleCountryStatus = async (req: Request, res: Response): Promise<
 
     country.isActive = !country.isActive;
     await country.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('countries');
 
     res.json({
       success: true,
@@ -337,6 +340,7 @@ export const setDefaultCountry = async (req: Request, res: Response): Promise<vo
     country.isDefault = true;
     country.isActive = true;
     await country.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('countries');
 
     res.json({
       success: true,
@@ -375,6 +379,7 @@ export const deleteCountry = async (req: Request, res: Response): Promise<void> 
     }
 
     await Country.findByIdAndDelete(id);
+    req.app.get('socketService')?.emitHomeFeedChanged('countries');
 
     res.json({
       success: true,

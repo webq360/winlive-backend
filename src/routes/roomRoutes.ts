@@ -1,8 +1,12 @@
+import { requireRoomAccess } from '../utils/roomAccess';
 import { Router } from 'express';
 import {
   getRoomDetails,
+  getRoomHostGifterRanking,
   joinRoom,
   leaveRoom,
+  getHostExitAdmins,
+  exitAsHost,
   toggleSeat,
   updateRoomSettings,
   sendRoomMessage,
@@ -23,6 +27,7 @@ import {
   uploadRoomCoverImage,
   approveMicRequest,
   rejectMicRequest,
+  cancelMicRequest,
   getMicRequests,
   getWhitelist,
   addToWhitelist,
@@ -33,6 +38,7 @@ import {
   getRoomViewers,
   sendRedPacket,
   claimRedPacket,
+  getActiveGlobalRedPackets,
   addRoomAdmin,
   removeRoomAdmin,
   getRoomAdmins,
@@ -68,25 +74,30 @@ router.get('/countries', getAvailableCountries);
 
 // Room routes
 router.get('/', optionalAuth as any, getRoomList);
+router.get('/red-packets/active', optionalAuth as any, getActiveGlobalRedPackets);
+router.get('/:roomId/gifter-ranking', optionalAuth as any, requireRoomAccess, getRoomHostGifterRanking);
 router.post('/', authMiddleware as any, adminOnly as any, createRoomAdmin);
-router.get('/:roomId', optionalAuth as any, getRoomDetails);
-router.get('/:roomId/viewers', authMiddleware as any, getRoomViewers);
+router.get('/:roomId', optionalAuth as any, requireRoomAccess, getRoomDetails);
+router.get('/:roomId/viewers', authMiddleware as any, requireRoomAccess, getRoomViewers);
 router.put('/:roomId', authMiddleware as any, adminOnly as any, updateRoomAdmin);
 router.patch('/:roomId', authMiddleware as any, adminOnly as any, updateRoomAdmin);
 router.delete('/:roomId', authMiddleware as any, deleteRoom);
 router.get('/:roomId/agora-token', authMiddleware as any, getAgoraToken);
 router.post('/:roomId/join', authMiddleware as any, joinRoom);
 router.post('/:roomId/leave', authMiddleware as any, leaveRoom);
-router.post('/:roomId/seats/toggle', authMiddleware as any, toggleSeat);
+router.get('/:roomId/host-exit/admins', authMiddleware as any, getHostExitAdmins);
+router.post('/:roomId/host-exit', authMiddleware as any, exitAsHost);
+router.post('/:roomId/seats/toggle', authMiddleware as any, requireRoomAccess, toggleSeat);
 router.patch('/:roomId/settings', authMiddleware as any, updateRoomSettings);
-router.post('/:roomId/messages', authMiddleware as any, sendRoomMessage);
-router.post('/:roomId/gifts', authMiddleware as any, sendRoomGift);
-router.post('/:roomId/request-speak', authMiddleware as any, requestToSpeak);
+router.post('/:roomId/messages', authMiddleware as any, requireRoomAccess, sendRoomMessage);
+router.post('/:roomId/gifts', authMiddleware as any, requireRoomAccess, sendRoomGift);
+router.post('/:roomId/request-speak', authMiddleware as any, requireRoomAccess, requestToSpeak);
 
 // Mic Request Management (Approval/Rejection for Mic Model)
-router.get('/:roomId/mic-requests', authMiddleware as any, getMicRequests);
+router.get('/:roomId/mic-requests', authMiddleware as any, requireRoomAccess, getMicRequests);
 router.post('/:roomId/mic-requests/approve', authMiddleware as any, approveMicRequest);
 router.post('/:roomId/mic-requests/reject', authMiddleware as any, rejectMicRequest);
+router.delete('/:roomId/mic-requests/me', authMiddleware as any, requireRoomAccess, cancelMicRequest);
 
 // Whitelist/Blacklist Management Routes
 router.get('/:roomId/whitelist', authMiddleware as any, getWhitelist);
@@ -98,9 +109,9 @@ router.post('/:roomId/blacklist/add', authMiddleware as any, addToBlacklist);
 router.post('/:roomId/blacklist/remove', authMiddleware as any, removeFromBlacklist);
 
 // Background Music Playlist Routes
-router.get('/:roomId/music', authMiddleware as any, getRoomMusic);
-router.post('/:roomId/music', authMiddleware as any, uploadRoomMusic);
-router.delete('/:roomId/music/:musicId', authMiddleware as any, deleteRoomMusic);
+router.get('/:roomId/music', authMiddleware as any, requireRoomAccess, getRoomMusic);
+router.post('/:roomId/music', authMiddleware as any, requireRoomAccess, uploadRoomMusic);
+router.delete('/:roomId/music/:musicId', authMiddleware as any, requireRoomAccess, deleteRoomMusic);
 
 // Room Cover Image Upload
 router.post('/:roomId/upload-cover-image', authMiddleware as any, uploadImage.single('image'), uploadRoomCoverImage);
@@ -116,8 +127,8 @@ router.post('/:roomId/admins', authMiddleware as any, adminOnly as any, createRo
 router.put('/:roomId/admins/:adminId', authMiddleware as any, adminOnly as any, updateRoomAdmin);
 
 // Lucky Red Packet (Coin Treasure Box) Routes
-router.post('/:roomId/red-packet', authMiddleware as any, sendRedPacket);
-router.post('/:roomId/red-packet/:packetId/claim', authMiddleware as any, claimRedPacket);
+router.post('/:roomId/red-packet', authMiddleware as any, requireRoomAccess, sendRedPacket);
+router.post('/:roomId/red-packet/:packetId/claim', authMiddleware as any, requireRoomAccess, claimRedPacket);
 
 // ============ LIVE STREAMING ROUTES ============
 
@@ -131,7 +142,7 @@ router.post('/live/start', authMiddleware as any, startLive);
 router.post('/live/stop', authMiddleware as any, stopLive);
 
 // Get specific live stream details
-router.get('/live/:roomId/details', getLiveStreamDetails);
+router.get('/live/:roomId/details', optionalAuth as any, getLiveStreamDetails);
 
 // Update live stream title/description (supports optional trailing userId from mobile clients)
 router.put('/live/:roomId/update/:userId?', authMiddleware as any, updateLiveStream);

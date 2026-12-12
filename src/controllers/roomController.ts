@@ -1,5 +1,11 @@
+import { randomUUID } from 'crypto';
+import { commitRoomPayment, roomPaymentRequestId } from '../services/roomPaymentService';
+import { postRoomMessage } from '../services/roomChatService';
+import { RoomActionError } from '../utils/roomActionError';
+import { Report } from '../models/Report';
+import { authorizeRoomEntry, getRoomIdentity, hashRoomPin, isRoomPin, roomAccessQuery, matchesRoomIdentity, canManageRoom, isRoomOwner } from '../utils/roomAccess';
 import { Request, Response } from 'express';
-import { Room, IRoom, ISeat, IRoomMessage } from '../models/Room';
+import { Room, IRoom, ISeat, IRoomMessage, ITopFan } from '../models/Room';
 import { User } from '../models/User';
 import { Admin } from '../models/Admin';
 import { WalletTransaction } from '../models/WalletTransaction';
@@ -8,12 +14,19 @@ import { SalaryTier } from '../models/SalaryTier';
 import { Agency } from '../models/Agency';
 import { BD } from '../models/BD';
 import { BDM } from '../models/BDM';
+import { Setting } from '../models/Setting';
 import { verifyAccessToken } from '../utils/jwt';
 import { calculateLevelFromExp } from '../utils/levelHelper';
 import mongoose from 'mongoose';
 import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
 import { getImageUrl } from '../middleware/uploadMiddleware';
 import { recordHostWorkMinutes } from '../utils/hostWorkTracker';
+import {
+  getRoomHostGifters,
+  getRoomHostLifetimeBeans,
+  getRoomHostLifetimeBeanTotals,
+  preserveRoomGiftHistory,
+} from '../utils/roomGiftStats';
 import {
   ensureHostPolicyTiersSeeded,
   computeHostRegistrationDays,
@@ -24,6 +37,46 @@ import {
   getGlobalAgencySupportPolicy,
   resolveAgencySupportStatus,
 } from '../utils/agencySupportHelper';
+
+async function roomWithFlameScore(room: IRoom) {
+  const data = room.toObject();
+  delete data.lockPassword;
+  const hostId = String(room.owner || room.host || '');
+  const occupiedSeats = ((data.seats ?? []) as ISeat[]).filter(seat => !seat.isEmpty && seat.userId);
+  const chatMessages = ((data.messages ?? []) as IRoomMessage[]).filter(message =>
+    message.userId && (message.messageType === 'public' ||
+      ['public', 'image', 'gift'].includes(message.type ?? ''))
+  );
+  const ids = Array.from(new Set(
+    [hostId, ...occupiedSeats.map(seat => String(seat.userId)),
+      ...chatMessages.map(message => String(message.userId))].filter(Boolean)
+  ));
+  const objectIds = ids.filter(id => mongoose.isValidObjectId(id));
+  const displayIds = ids.filter(id => !mongoose.isValidObjectId(id) && /^\d+$/.test(id)).map(Number);
+  const [flameScore, users] = await Promise.all([
+    getRoomHostLifetimeBeans(room),
+    User.find({ $or: [{ _id: { $in: objectIds } }, { userId: { $in: displayIds } }] })
+      .select('userId equippedFrame equippedSpecialBadge').lean(),
+  ]);
+  const profiles = new Map(users.flatMap(user => [
+    [String(user._id), user] as const, [String(user.userId), user] as const,
+  ]));
+  const hostProfile = profiles.get(hostId);
+  if (data.hostInfo && hostProfile) data.hostInfo.avatarFrame = hostProfile.equippedFrame?.image ?? null;
+  for (const seat of occupiedSeats) {
+    const profile = profiles.get(String(seat.userId));
+    if (profile) seat.avatarFrame = profile.equippedFrame?.image ?? null;
+  }
+  for (const message of chatMessages) {
+    const profile = profiles.get(String(message.userId));
+    if (!profile) continue;
+    message.avatarFrame ??= profile.equippedFrame?.image ?? null;
+    if (message.specialBadgeUrl === undefined) {
+      message.specialBadgeUrl = profile.equippedSpecialBadge?.image ?? null;
+    }
+  }
+  return { ...data, flameScore };
+}
 
 // Helper to generate clean, dynamic seats array
 const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
@@ -60,207 +113,6 @@ const generateSeats = (count: number, _hostInfo?: any): ISeat[] => {
   }
 
   return seats;
-};
-
-// Helper to get or auto-create room safely
-const getOrCreateRoom = async (roomId: string, userFallback?: any): Promise<IRoom> => {
-  let room = await Room.findOne({ roomId });
-
-  if (!room) {
-    let hostUser = await User.findOne({ isHost: true });
-    if (!hostUser) {
-      hostUser = await User.findOne({});
-    }
-
-    const hostId = hostUser ? hostUser._id : new mongoose.Types.ObjectId();
-    const hostInfo = {
-      name: userFallback?.name || userFallback?.userName || hostUser?.fullName || hostUser?.username || 'Host',
-      username: userFallback?.username || hostUser?.username || 'host_live',
-      avatar: userFallback?.avatar || userFallback?.userAvatar || hostUser?.avatar || '',
-      avatarFrame: userFallback?.avatarFrame || userFallback?.equippedFrame?.image || hostUser?.equippedFrame?.image || '',
-      gender: userFallback?.gender || hostUser?.gender || '',
-      displayId: userFallback?.displayId || hostUser?.userId?.toString() || roomId,
-      level: hostUser?.level || 1,
-    };
-
-    const initialSeats = generateSeats(7, { ...hostInfo, _id: hostId });
-
-    try {
-      room = await Room.create({
-        roomId: roomId || '99955378',
-        title: `${hostInfo.name}'s Party Room 🎉`,
-        category: 'Party',
-        host: hostId,
-        owner: hostId,
-        hostInfo,
-        micCount: 7,
-        isLocked: false,
-        seats: initialSeats,
-        viewerCount: 1,
-        flameScore: 0,
-        announcements: 'Welcome everyone! Let\'s chat, make friends and enjoy together! 🎙️✨',
-        topFans: [],
-        bgMusics: [],
-        messages: [],
-      });
-    } catch (createErr: any) {
-      if (createErr.code === 11000 || createErr.name === 'MongoServerError' || createErr.message?.includes('duplicate key')) {
-        room = await Room.findOne({ roomId });
-      } else {
-        throw createErr;
-      }
-    }
-  }
-
-  if (!room) {
-    room = await Room.findOne({ roomId });
-  }
-
-  if (!room) {
-    throw new Error(`Could not create or find room with ID ${roomId}`);
-  }
-
-  // Clean any legacy empty seats
-  let updated = false;
-  if (room.seats && room.seats.length > 0) {
-    room.seats = room.seats.map((seat) => {
-      if (!seat.userId && !seat.isEmpty) {
-        updated = true;
-        return {
-          ...seat,
-          name: seat.isHost ? 'Host' : `${seat.seatNumber}`,
-          avatar: null,
-          score: '0',
-          isMicOn: false,
-          isLocked: seat.isLocked || false,
-          isEmpty: true,
-          userId: null,
-        };
-      }
-      return seat;
-    });
-  }
-
-  if (room.topFans && room.topFans.some((f) => f.userId === 'fan1' || f.userId === 'fan2' || f.userId === 'fan3')) {
-    room.topFans = room.topFans.filter((f) => f.userId !== 'fan1' && f.userId !== 'fan2' && f.userId !== 'fan3');
-    updated = true;
-  }
-
-  if (room.messages && room.messages.length > 0) {
-    const prevCount = room.messages.length;
-    // Remove dummy messages
-    const filtered = room.messages.filter((m) => 
-      m.id !== 'msg-1' && 
-      m.id !== 'msg-2' && 
-      m.id !== 'msg-3' &&
-      !m.text?.includes('Welcome to the live voice chat room!') &&
-      !m.text?.includes('Welcome to my live voice chat room!')
-    );
-
-    // Deduplicate system messages (e.g. repeated joined the room / left the room for same user)
-    const cleanedMessages: IRoomMessage[] = [];
-    for (const m of filtered) {
-      const text = m.text || '';
-      const isSystem = m.messageType === 'system' || m.type === 'system' || m.type === 'join' || m.type === 'leave' || text.includes('joined the room') || text.includes('left the room');
-      const isGift = m.type === 'gift' || text.includes('sent ');
-      const type = m.type || (isSystem ? (text.includes('left') ? 'leave' : 'join') : isGift ? 'gift' : 'public');
-      const messageType = isSystem ? 'system' : 'public';
-
-      const normalizedMsg: IRoomMessage = {
-        ...m,
-        type,
-        messageType,
-      };
-
-      if (isSystem) {
-        const alreadyExists = cleanedMessages.some((prev) => {
-          if (m.id && prev.id && m.id === prev.id) return true;
-          const prevIsSystem = prev.messageType === 'system' || prev.type === 'system' || prev.type === 'join' || prev.type === 'leave';
-          if (!prevIsSystem) return false;
-          const sameUser = (m.userId && prev.userId && m.userId === prev.userId) || (m.user && prev.user && m.user === prev.user);
-          const sameType = (type === prev.type);
-          if (sameUser && sameType) {
-            const timeDiff = Math.abs(new Date(m.createdAt || Date.now()).getTime() - new Date(prev.createdAt || Date.now()).getTime());
-            return timeDiff < 6000; // Deduplicate identical system action within 6 seconds
-          }
-          return false;
-        });
-        if (!alreadyExists) {
-          cleanedMessages.push(normalizedMsg);
-        }
-      } else {
-        const isDuplicateMsg = cleanedMessages.some((prev) => m.id && prev.id && m.id === prev.id);
-        if (!isDuplicateMsg) {
-          cleanedMessages.push(normalizedMsg);
-        }
-      }
-    }
-
-    room.messages = cleanedMessages;
-    if (room.messages.length !== prevCount) {
-      updated = true;
-    }
-  }
-
-  // Always synchronize fresh host user profile avatar and name from User document
-  const hostUserId = room.owner || room.host;
-  if (hostUserId) {
-    try {
-      const liveHostUser = await User.findById(hostUserId).select('fullName username avatar equippedFrame gender level country isHost');
-      if (liveHostUser) {
-        if (!room.hostInfo) (room as any).hostInfo = {};
-        const freshAvatar = liveHostUser.avatar || '';
-        const freshAvatarFrame = liveHostUser.equippedFrame?.image || '';
-        const freshName = liveHostUser.fullName || liveHostUser.username || room.hostInfo.name || 'Host';
-        const freshGender = liveHostUser.gender || '';
-
-        if (freshAvatar && room.hostInfo.avatar !== freshAvatar) {
-          room.hostInfo.avatar = freshAvatar;
-          updated = true;
-        }
-        if (room.hostInfo.avatarFrame !== freshAvatarFrame) {
-          room.hostInfo.avatarFrame = freshAvatarFrame;
-          updated = true;
-        }
-        if (freshName && room.hostInfo.name !== freshName) {
-          room.hostInfo.name = freshName;
-          updated = true;
-        }
-        if (freshGender && room.hostInfo.gender !== freshGender) {
-          room.hostInfo.gender = freshGender;
-          updated = true;
-        }
-
-        // Also sync seat 0 if it represents the host and is not empty
-        if (room.seats && room.seats.length > 0 && room.seats[0].isHost) {
-          if (freshAvatar && room.seats[0].avatar !== freshAvatar && !room.seats[0].isEmpty) {
-            room.seats[0].avatar = freshAvatar;
-            updated = true;
-          }
-          if (room.seats[0].avatarFrame !== freshAvatarFrame && !room.seats[0].isEmpty) {
-            room.seats[0].avatarFrame = freshAvatarFrame;
-            updated = true;
-          }
-          if (freshGender && room.seats[0].gender !== freshGender && !room.seats[0].isEmpty) {
-            room.seats[0].gender = freshGender;
-            updated = true;
-          }
-          if (freshName && room.seats[0].name !== freshName) {
-            room.seats[0].name = freshName;
-            updated = true;
-          }
-        }
-      }
-    } catch (userFetchErr) {
-      console.warn('⚠️ Could not refresh host user profile in getOrCreateRoom:', userFetchErr);
-    }
-  }
-
-  if (updated) {
-    await room.save();
-  }
-
-  return room;
 };
 
 /**
@@ -454,6 +306,10 @@ export const createRoom = async (req: any, res: Response): Promise<void> => {
     const { title, category, micCount, background, settings, isLocked, lockPassword } = req.body;
     const rawPin = (lockPassword ?? settings?.roomPin ?? '').toString().trim();
     const shouldLock = Boolean(isLocked ?? settings?.isLocked ?? (rawPin.length > 0));
+    if ((shouldLock || rawPin) && !isRoomPin(rawPin)) {
+      res.status(400).json({ success: false, message: 'Enter a 4-digit room passcode' });
+      return;
+    }
 
     const hostInfo = {
       name: user.fullName || user.username,
@@ -476,7 +332,7 @@ export const createRoom = async (req: any, res: Response): Promise<void> => {
       hostInfo,
       micCount: micCount || 7,
       isLocked: shouldLock,
-      lockPassword: rawPin.length > 0 ? rawPin : null,
+      lockPassword: rawPin ? await hashRoomPin(rawPin) : null,
       seats: initialSeats,
       viewerCount: 1,
       flameScore: 0,
@@ -494,11 +350,12 @@ export const createRoom = async (req: any, res: Response): Promise<void> => {
     user.hasActiveRoom = true;
     user.activeRoomId = roomId;
     await user.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('room-list');
 
     res.status(201).json({
       success: true,
       message: 'Room created successfully',
-      data: newRoom,
+      data: await roomWithFlameScore(newRoom),
     });
   } catch (error: any) {
     console.error('Error in createRoom:', error);
@@ -594,12 +451,17 @@ export const deleteRoom = async (req: any, res: Response): Promise<void> => {
 
     // If deleted by admin, delete completely from database
     if (isAdmin) {
+      await preserveRoomGiftHistory(room);
       await Room.deleteOne({ _id: room._id });
     } else {
       room.status = 'ended';
+      // This counter belongs only to the current broadcast, not the next one.
+      room.seats.forEach((seat: any) => { seat.beansReceived = 0; });
+      room.broadcastBeanEarnings = [];
       await room.save();
     }
 
+    req.app.get('socketService')?.emitHomeFeedChanged('room-list');
     // Real-time broadcast to all viewers and speakers currently in the room
     try {
       const socketSvc = (global as any).socketService;
@@ -680,6 +542,7 @@ export const cleanupDuplicateRooms = async (_req: Request, res: Response): Promi
             }
           }
 
+          await preserveRoomGiftHistory(roomToDelete);
           await Room.deleteOne({ _id: roomToDelete._id });
           deletedCount++;
         }
@@ -705,15 +568,57 @@ export const cleanupDuplicateRooms = async (_req: Request, res: Response): Promi
 export const getRoomDetails = async (req: Request, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const room = await getOrCreateRoom(roomId);
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
 
     res.json({
       success: true,
-      data: room,
+      data: await roomWithFlameScore(room),
     });
   } catch (error: any) {
     console.error('Error in getRoomDetails:', error);
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * Room host-gifter leaderboard. It reads the permanent gift-send ledger, so
+ * ending and restarting a broadcast never erases the room's rankings.
+ */
+export const getRoomHostGifterRanking = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { roomId } = req.params;
+    const period = String(req.query.period || 'all').toLowerCase();
+    if (!['all', 'today', 'week', 'month'].includes(period)) {
+      res.status(400).json({ success: false, message: 'Invalid ranking period' });
+      return;
+    }
+    const room = await Room.findOne({ roomId }).select('roomId host owner').lean();
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    const start = new Date();
+    if (period === 'today') start.setHours(0, 0, 0, 0);
+    else if (period === 'week') {
+      const daysSinceMonday = (start.getDay() + 6) % 7;
+      start.setDate(start.getDate() - daysSinceMonday);
+      start.setHours(0, 0, 0, 0);
+    } else if (period === 'month') {
+      start.setDate(1);
+      start.setHours(0, 0, 0, 0);
+    }
+
+    const ranking = await getRoomHostGifters(room, period === 'all' ? undefined : start);
+
+    res.json({ success: true, data: { period, ranking } });
+  } catch (error: any) {
+    console.error('Error getting room host gifter ranking:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to load ranking' });
   }
 };
 
@@ -728,18 +633,29 @@ export const joinRoom = async (req: any, res: Response): Promise<void> => {
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
-    const userName = req.user?.fullName || req.user?.username || req.body?.userName || 'Guest';
-    const userAvatar = req.user?.avatar || req.body?.userAvatar;
-
-    const room = await getOrCreateRoom(roomId, { userName, userAvatar, userId });
-
-    const isAlreadyViewer = userId && room.viewers.includes(userId);
-    if (userId && !isAlreadyViewer) {
-      room.viewers.push(userId);
+    const room = await roomAccessQuery(roomId);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
     }
-    room.viewerCount = Math.max(room.viewers.length, 1);
+    const suppliedGrant = req.get('X-Room-Access');
+    const { denial, grant } = await authorizeRoomEntry(
+      room, await getRoomIdentity(req), suppliedGrant, req.body?.passcode
+    );
+    if (denial) {
+      const { status, ...body } = denial;
+      res.status(status).json({ success: false, ...body });
+      return;
+    }
 
-    await room.save();
+    const joined = await Room.findOneAndUpdate({ _id: room._id, status: 'active' }, [
+      { $set: { viewers: { $setUnion: [{ $ifNull: ['$viewers', []] }, [String(userId)]] } } },
+      { $set: { viewerCount: { $size: '$viewers' } } },
+    ], { new: true });
+    if (!joined) {
+      res.status(404).json({ success: false, message: 'Room has ended' });
+      return;
+    }
 
     // [TASK#8] Emit host welcome message on first user join
     const socketService = (global as any).socketService;
@@ -756,7 +672,7 @@ export const joinRoom = async (req: any, res: Response): Promise<void> => {
     res.json({
       success: true,
       message: 'Joined room successfully',
-      data: room,
+      data: { ...await roomWithFlameScore(joined), roomAccess: grant || suppliedGrant },
     });
   } catch (error: any) {
     console.error('Error in joinRoom:', error);
@@ -831,16 +747,124 @@ export const leaveRoom = async (req: any, res: Response): Promise<void> => {
   }
 };
 
+function onlineRoomAdmins(req: Request, room: IRoom) {
+  const socketService = req.app.get('socketService') ?? (global as any).socketService;
+  const viewers = socketService?.getRoomActiveViewers?.(room.roomId) ?? [];
+  const onlineIds = new Set<string>(viewers.map((viewer: { userId: string }) => String(viewer.userId)));
+  return (room.roomAdmins ?? []).filter(admin =>
+    (onlineIds.has(admin.userId) || (admin.displayId && onlineIds.has(admin.displayId))) &&
+    !isRoomOwner(room, { id: admin.userId, displayId: admin.displayId })
+  );
+}
+
+async function getOwnedVoiceRoom(req: Request) {
+  const room = await roomAccessQuery(req.params.roomId);
+  if (!room) throw new RoomActionError(404, 'Room not found');
+  if (!isRoomOwner(room, await getRoomIdentity(req))) {
+    throw new RoomActionError(403, 'Only the host can choose how to exit');
+  }
+  if (room.isLive) throw new RoomActionError(409, 'Use the live stream controls to end a video broadcast');
+  return room;
+}
+
+export const getHostExitAdmins = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const room = await getOwnedVoiceRoom(req);
+    if (room.status !== 'active') throw new RoomActionError(404, 'Room has ended');
+    res.json({ success: true, data: onlineRoomAdmins(req, room).map(({ userId, name }) => ({ userId, name })) });
+  } catch (error) {
+    if (error instanceof RoomActionError) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    console.error('Error loading room admins for host exit:', error);
+    res.status(500).json({ success: false, message: 'Could not load online room admins' });
+  }
+};
+
+export const exitAsHost = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const room = await getOwnedVoiceRoom(req);
+    const socketService = req.app.get('socketService') ?? (global as any).socketService;
+    const { action, adminId } = req.body ?? {};
+    const activeRoom = { _id: room._id, status: 'active', isLive: { $ne: true } };
+
+    if (action === 'end') {
+      const ended = await Room.findOneAndUpdate(activeRoom, {
+        $set: {
+          status: 'ended', isLive: false, endedAt: new Date(),
+          viewers: [], viewerCount: 0, broadcastBeanEarnings: [],
+          speakRequests: [], seatInvitations: [],
+          'seats.$[].userId': null, 'seats.$[].avatar': null,
+          'seats.$[].avatarFrame': null, 'seats.$[].gender': null,
+          'seats.$[].name': 'Empty', 'seats.$[].score': '0',
+          'seats.$[].isEmpty': true, 'seats.$[].isMicOn': false,
+          'seats.$[].joinedAt': null, 'seats.$[].beansReceived': 0,
+        },
+        $unset: { delegatedRoomAdminId: 1 },
+        $inc: { __v: 1 },
+      });
+      if (!ended && !await Room.exists({ _id: room._id, status: 'ended' })) {
+        throw new RoomActionError(409, 'The room has changed. Try again.');
+      }
+      if (ended) {
+        socketService?.endVoiceRoom(room.roomId);
+        await User.updateOne(
+          { _id: room.owner, activeRoomId: room.roomId },
+          { $set: { hasActiveRoom: false, activeRoomId: null } },
+        ).catch(error => console.error('Error clearing the ended room from its owner:', error));
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    if (action !== 'handover' || typeof adminId !== 'string') {
+      throw new RoomActionError(400, 'Choose how to exit and select a room admin for handover');
+    }
+    const admin = onlineRoomAdmins(req, room).find(candidate => candidate.userId === adminId);
+    if (!admin) throw new RoomActionError(409, 'That admin is no longer in the room. Select an online admin.');
+    const eligible = { ...activeRoom, 'roomAdmins.userId': adminId };
+    const changed = await Room.findOneAndUpdate(
+      { ...eligible, delegatedRoomAdminId: { $ne: adminId } },
+      { $set: { delegatedRoomAdminId: adminId } },
+    );
+    if (!changed && !await Room.exists(eligible)) {
+      throw new RoomActionError(409, 'The room or its admins have changed');
+    }
+    if (changed) {
+      socketService?.emitSystemMessage(room.roomId, 'room_admin_handover', {
+        adminId,
+        text: `${admin.name} is looking after the room while the host is away.`,
+      });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    if (error instanceof RoomActionError) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    console.error('Error processing the host exit:', error);
+    res.status(500).json({ success: false, message: 'Could not complete the host exit' });
+  }
+};
+
 /**
  * Toggle Seat (Sit Down, Leave Seat, Lock Seat, Mute Seat)
  */
 export const toggleSeat = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { seatNumber, action, userId, userName, userAvatar, userAvatarFrame, userGender, isMicOn } = req.body;
-    const requestUserId = req.user?.id || req.body.requestUserId;
-
-    const room = await Room.findOne({ roomId });
+    const { seatNumber, isMicOn } = req.body;
+    let userName = req.body.userName;
+    let userAvatar = req.body.userAvatar;
+    const action = req.body.action === 'join' ? 'sit' : req.body.action;
+    if (!['sit', 'leave', 'lock', 'mute_mic', 'unmute_mic'].includes(action)) {
+      res.status(400).json({ success: false, message: 'Unsupported seat action' });
+      return;
+    }
+    const identity = await getRoomIdentity(req);
+    const requestUserId = identity.id;
+    const room = await Room.findOne({ roomId }).select('+seatInvitations');
     if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
       return;
@@ -864,20 +888,20 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
 
     // [TASK#8] ADD OWNERSHIP VALIDATION
     // [TASK#19] Lock/Unlock action needs owner or admin. Sit/Leave/Mute actions need different permissions
-    const isOwner = verifyRoomOwnership(room, requestUserId);
-    const isRoomAdmin = !!(room.roomAdmins && room.roomAdmins.some((a) => a.userId === requestUserId?.toString() || (userId && a.userId === userId.toString())));
-    const isHostOrAdmin = isOwner || isRoomAdmin;
-    
+    const isOwner = isRoomOwner(room, identity);
+    const isHostOrAdmin = canManageRoom(room, identity);
+    const rawTargetId = req.body.userId;
+    const userId = isHostOrAdmin && rawTargetId && !matchesRoomIdentity(identity, rawTargetId)
+      ? String(rawTargetId) : requestUserId;
+    const isForSelf = userId === requestUserId;
+
     // Only owner or admin can lock/unlock seats or modify other users' seats
     // But users can sit on unlocked seats or control their own seat (mute/leave)
     if ((action === 'lock' || action === 'leave') && !isHostOrAdmin) {
       // Check if user is leaving their own seat
       const seatIdx = room.seats.findIndex((s) => s.seatNumber === Number(seatNumber));
       if (seatIdx !== -1) {
-        const isSeatOwnedByUser = 
-          (requestUserId && room.seats[seatIdx].userId?.toString() === requestUserId?.toString()) ||
-          (userId && room.seats[seatIdx].userId?.toString() === userId?.toString()) ||
-          !room.seats[seatIdx].userId;
+        const isSeatOwnedByUser = matchesRoomIdentity(identity, room.seats[seatIdx].userId);
         if (action === 'leave' && !isSeatOwnedByUser) {
           res.status(403).json({ 
             success: false, 
@@ -903,6 +927,13 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       res.status(400).json({ success: false, message: 'Invalid seat number' });
       return;
     }
+    const hostIdentitySet = new Set(
+      [room.owner?.toString(), room.host?.toString(), room.hostInfo?.displayId?.toString()]
+        .filter(Boolean)
+    );
+    const isSeatOccupiedByHost = Boolean(
+      room.seats[seatIdx].userId && hostIdentitySet.has(room.seats[seatIdx].userId!.toString())
+    );
 
     if (action === 'sit') {
       // Seat 0 / Host Seat is reserved exclusively for Room Owner/Host and Room Admins
@@ -914,63 +945,83 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
         });
         return;
       }
-
-      // If sitting someone else, verify requester is host or admin
-      if (userId && requestUserId && userId.toString() !== requestUserId.toString() && !isHostOrAdmin) {
-        res.status(403).json({
-          success: false,
-          message: 'Only room host or admin can move other users to a seat',
-          code: 'UNAUTHORIZED',
-        });
+      // A room admin must never displace the host. The owner can always take
+      // back the Host Seat, even when it is occupied by an admin or locked.
+      if (isSeatOccupiedByHost && !isOwner) {
+        res.status(403).json({ success: false, message: 'Room admins cannot move the host', code: 'HOST_PROTECTED' });
         return;
       }
 
-      // Check if user is host or if room allows auto-approval or if freeMic is enabled or seat is unlocked
-      const isHostOrOwner = isOwner || verifyRoomOwnership(room, userId || requestUserId);
-      const isFreeMic = (room.settings as any)?.freeMic === true;
-      const isSeatLocked = room.seats[seatIdx].isLocked === true;
-      const autoApprove = room.settings?.autoApproveMicRequests === true;
-
-      // If mic is locked mode and seat is locked and user is not host and autoApprove is false:
-      if (!isHostOrOwner && !autoApprove && !isFreeMic && isSeatLocked) {
-        res.status(403).json({
-          success: false,
-          message: 'Streamer approval is required to take a seat. Please send a speak request.',
-          code: 'APPROVAL_REQUIRED',
-        });
+      const targetSeat = room.seats[seatIdx];
+      const occupyingTarget = isForSelf
+        ? matchesRoomIdentity(identity, targetSeat.userId)
+        : String(targetSeat.userId) === userId;
+      if (!targetSeat.isEmpty && !occupyingTarget && !(isOwner && targetSeat.isHost)) {
+        res.status(409).json({ success: false, message: 'This seat is occupied' });
         return;
       }
 
-      // If user is already on another seat, clear that old seat first
-      if (userId || userName) {
-        room.seats = room.seats.map((s) => {
-          if (s.seatNumber !== Number(seatNumber) && ((userId && s.userId?.toString() === userId.toString()) || (!s.isEmpty && s.name === userName))) {
-            return {
-              ...s,
-              isEmpty: true,
-              userId: null,
-              name: s.isHost ? 'Host' : `${s.seatNumber}`,
-              avatar: null,
-              avatarFrame: null,
-              gender: null,
-              score: '0',
-              isMicOn: false,
-            };
-          }
-          return s;
-        });
+      const now = new Date();
+      const invitation = req.body.acceptInvitation === true && isForSelf && room.seatInvitations.find(
+        invite => invite.userId === requestUserId && invite.seatNumber === Number(seatNumber) && invite.expiresAt > now
+      );
+      if (req.body.acceptInvitation === true && !invitation) {
+        res.status(409).json({ success: false, message: 'This seat invitation has expired' });
+        return;
+      }
+      const alreadySeated = room.seats.some(seat => !seat.isEmpty && matchesRoomIdentity(identity, seat.userId));
+      const canEnterOpenSeat = !targetSeat.isLocked && (alreadySeated || room.category === 'Live' || room.settings?.freeMic === true);
+      if (!isHostOrAdmin && !occupyingTarget && !invitation && !canEnterOpenSeat) {
+        res.status(403).json({ success: false, message: 'Room approval is required', code: 'APPROVAL_REQUIRED' });
+        return;
+      }
+      if (invitation) {
+        room.seatInvitations = room.seatInvitations.filter(invite =>
+          invite.userId !== requestUserId && invite.expiresAt > now);
       }
 
+      const profile = mongoose.Types.ObjectId.isValid(userId)
+        ? await User.findById(userId).select('userId fullName username avatar equippedFrame gender').lean()
+        : /^\d+$/.test(userId)
+          ? await User.findOne({ userId: Number(userId) }).select('userId fullName username avatar equippedFrame gender').lean()
+          : null;
+      if (!profile) {
+        res.status(404).json({ success: false, message: 'Seat user not found' });
+        return;
+      }
+      const targetIdentity = { id: String(profile._id), displayId: profile.userId?.toString() };
+      if (room.blacklistedUsers?.some(user => matchesRoomIdentity(targetIdentity, user.userId))) {
+        res.status(403).json({ success: false, message: 'This user is banned from the room' });
+        return;
+      }
+      userName = profile.fullName || profile.username;
+      userAvatar = profile.avatar;
+      for (const seat of room.seats) {
+        if (seat.seatNumber === Number(seatNumber) || !matchesRoomIdentity(targetIdentity, seat.userId)) continue;
+        seat.isEmpty = true;
+        seat.userId = null;
+        seat.name = seat.isHost ? 'Host' : String(seat.seatNumber);
+        seat.avatar = null;
+        seat.avatarFrame = null;
+        seat.gender = null;
+        seat.score = '0';
+        seat.isMicOn = false;
+        seat.joinedAt = undefined;
+      }
       room.seats[seatIdx].isEmpty = false;
-      room.seats[seatIdx].userId = userId || null;
+      room.seats[seatIdx].userId = targetIdentity.id;
       room.seats[seatIdx].name = userName || 'You';
       room.seats[seatIdx].avatar = userAvatar || null;
-      room.seats[seatIdx].avatarFrame = userAvatarFrame || req.user?.equippedFrame?.image || null;
-      room.seats[seatIdx].gender = userGender || req.user?.gender || null;
-      room.seats[seatIdx].isMicOn = isMicOn !== undefined ? isMicOn : true;
+      room.seats[seatIdx].avatarFrame = profile.equippedFrame?.image || null;
+      room.seats[seatIdx].gender = profile.gender || null;
+      room.seats[seatIdx].isMicOn = isMicOn !== false;
       room.seats[seatIdx].score = room.seats[seatIdx].score || '0';
       room.seats[seatIdx].joinedAt = new Date();
     } else if (action === 'leave') {
+      if (isSeatOccupiedByHost && !isOwner) {
+        res.status(403).json({ success: false, message: 'Room admins cannot remove the host from a seat', code: 'HOST_PROTECTED' });
+        return;
+      }
       const removedUserId = room.seats[seatIdx].userId?.toString();
       const seatJoinedAt = room.seats[seatIdx].joinedAt;
       room.seats[seatIdx].isEmpty = true;
@@ -996,14 +1047,17 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
     } else if (action === 'lock') {
       room.seats[seatIdx].isLocked = !room.seats[seatIdx].isLocked;
     } else if (action === 'mute_mic' || action === 'unmute_mic') {
-      const isMySeat = (requestUserId && room.seats[seatIdx].userId?.toString() === requestUserId?.toString()) ||
-                       (userId && room.seats[seatIdx].userId?.toString() === userId?.toString());
+      const isMySeat = matchesRoomIdentity(identity, room.seats[seatIdx].userId);
       if (!isMySeat && !isHostOrAdmin) {
         res.status(403).json({ 
           success: false, 
           message: 'Only room host or admin can mute other speakers',
           code: 'UNAUTHORIZED' 
         });
+        return;
+      }
+      if (isSeatOccupiedByHost && !isOwner) {
+        res.status(403).json({ success: false, message: 'Room admins cannot mute the host', code: 'HOST_PROTECTED' });
         return;
       }
       if (typeof isMicOn === 'boolean') {
@@ -1015,6 +1069,7 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       }
     }
 
+    room.increment();
     await room.save();
 
     // Broadcast seats-updated to all room participants
@@ -1092,6 +1147,10 @@ export const toggleSeat = async (req: any, res: Response): Promise<void> => {
       data: room.seats,
     });
   } catch (error: any) {
+    if (error instanceof mongoose.Error.VersionError) {
+      res.status(409).json({ success: false, message: 'Seats changed. Try again.' });
+      return;
+    }
     console.error('Error in toggleSeat:', error);
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1110,7 +1169,7 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
       return;
     }
 
-    const room = await Room.findOne({ roomId });
+    const room = await roomAccessQuery(roomId);
     if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
       return;
@@ -1160,6 +1219,13 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
     }
 
     if (typeof isLocked === 'boolean') {
+      const pin = req.body.lockPassword;
+      if (isLocked && ((!room.lockPassword && pin == null) || (pin != null && !isRoomPin(pin)))) {
+        res.status(400).json({ success: false, message: 'Enter a 4-digit room passcode' });
+        return;
+      }
+      if (isLocked && isRoomPin(pin)) room.lockPassword = await hashRoomPin(pin);
+      if (!isLocked) room.lockPassword = null;
       room.isLocked = isLocked;
     }
 
@@ -1248,11 +1314,17 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
 
     room.markModified('settings');
     room.markModified('seats');
+    room.increment();
     await room.save();
 
+    req.app.get('socketService')?.emitHomeFeedChanged('rooms');
     // Broadcast updated settings and seats to all room participants in real-time
     const socketService = (global as any).socketService;
     if (socketService) {
+      if (isLocked === true) {
+        await socketService.refreshRoomAdmission(roomId).catch((error: unknown) =>
+          console.error('Error refreshing room access:', error));
+      }
       socketService.broadcastToRoom(roomId, 'room-settings-updated', {
         roomId,
         settings: room.settings,
@@ -1274,7 +1346,7 @@ export const updateRoomSettings = async (req: any, res: Response): Promise<void>
     res.json({
       success: true,
       message: 'Room settings updated',
-      data: room,
+      data: await roomWithFlameScore(room),
     });
   } catch (error: any) {
     console.error('Error in updateRoomSettings:', error);
@@ -1342,6 +1414,7 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
 
         room.image = finalImageUrl;
         await room.save();
+        req.app.get('socketService')?.emitHomeFeedChanged('rooms');
 
         console.log(`☁️ Room ${roomId} cover image uploaded via Cloudinary: ${finalImageUrl}`);
 
@@ -1373,6 +1446,7 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
     // Update room with new image
     room.image = imageUrl;
     await room.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('rooms');
 
     console.log(`✅ Room ${roomId} cover image uploaded locally: ${imageUrl}`);
 
@@ -1397,466 +1471,346 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
 /**
  * Send Chat Message
  */
-export const sendRoomMessage = async (req: any, res: Response): Promise<void> => {
+export const sendRoomMessage = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { roomId } = req.params;
-    const { text, badge, badgeType, user, userId, avatar, id } = req.body;
-
-    if (!text || !text.trim()) {
-      res.status(400).json({ success: false, message: 'Message text is required' });
+    const data = await postRoomMessage(req.params.roomId, await getRoomIdentity(req), req.body);
+    res.json({ success: true, data });
+  } catch (error) {
+    if (error instanceof RoomActionError) {
+      res.status(error.status).json({ success: false, message: error.message });
       return;
     }
-
-    const room = await Room.findOne({ roomId });
-    if (!room) {
-      res.status(404).json({ success: false, message: 'Room not found' });
-      return;
-    }
-
-    const msgId = id || `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const nowDate = new Date();
-    const nowIso = nowDate.toISOString();
-    const newMsg: IRoomMessage = {
-      id: msgId,
-      user: user || req.user?.fullName || req.user?.username || 'You',
-      userId: userId || req.user?.id,
-      avatar: avatar || req.user?.avatar,
-      badge: badge || null,
-      badgeType: badgeType || 'star',
-      time: nowIso,
-      text: text.trim(),
-      type: 'public',
-      messageType: 'public',
-      createdAt: nowDate,
-    };
-
-    room.messages.push(newMsg);
-    if (room.messages.length > 100) {
-      room.messages.shift();
-    }
-
-    await room.save();
-
-    // Broadcast message via socket to all room participants
-    const socketService = (global as any).socketService;
-    if (socketService) {
-      socketService.broadcastToRoom(roomId, 'chat-message', {
-        id: newMsg.id,
-        roomId,
-        userId: newMsg.userId,
-        userName: newMsg.user,
-        user: newMsg.user,
-        avatar: newMsg.avatar,
-        badge: newMsg.badge,
-        badgeType: newMsg.badgeType,
-        userType: req.body.userType || newMsg.badge,
-        userRole: req.body.userRole || newMsg.badge,
-        isVerified: req.body.isVerified === true,
-        message: newMsg.text,
-        text: newMsg.text,
-        type: 'public',
-        messageType: 'public',
-        time: nowIso,
-        timestamp: nowIso,
-      });
-      console.log(`💬 [Room ${roomId}] REST broadcast message from ${newMsg.user}: ${newMsg.text}`);
-    }
-
-    res.json({
-      success: true,
-      message: 'Message sent',
-      data: newMsg,
-    });
-  } catch (error: any) {
     console.error('Error in sendRoomMessage:', error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: 'Could not send the message' });
   }
 };
 
+async function saveRoomGiftActivity(
+  room: IRoom,
+  giftMessage: IRoomMessage,
+  fan: ITopFan,
+  beanCredits: Map<string, number>,
+  session: mongoose.ClientSession,
+) {
+  for (const [userId, beans] of beanCredits) {
+    const earning = room.broadcastBeanEarnings.find((entry) => entry.userId === userId);
+    if (earning) {
+      earning.beans = (earning.beans ?? 0) + beans;
+    } else {
+      room.broadcastBeanEarnings.push({ userId, beans });
+    }
+  }
+
+  // The stored activity score is used to order PK Square rooms.
+  room.$inc('flameScore', fan.totalGifts);
+  const existingFan = room.topFans.find((entry) => String(entry.userId) === String(fan.userId));
+  if (existingFan) {
+    existingFan.totalGifts += fan.totalGifts;
+    existingFan.score += fan.score;
+  } else {
+    room.topFans.push(fan);
+  }
+  room.topFans = room.topFans.sort((a, b) => b.totalGifts - a.totalGifts).slice(0, 5);
+
+  room.messages.push(giftMessage);
+  if (room.messages.length > 100) room.messages.shift();
+  room.increment();
+  return room.save({ session });
+}
+
 /**
- * Send Virtual Gift in Room
- * Deducts Coins from Sender, Credits 100% Beans to Host/Recipient Wallet,
- * Records Wallet Transactions, Updates Room Flame Score & Top Fans,
- * and Broadcasts WebSocket Event.
+ * Send a room gift and commit all balance, ledger and room changes together.
  */
 export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const {
-      giftId,
-      giftName: rawGiftName,
-      icon: rawIcon,
-      image: rawImage,
-      coins: rawCoins,
-      quantity = 1,
-      senderId,
-      senderName,
-      senderAvatar,
-      recipientId,
-      recipientName,
-      recipientIds,
-      isAllMic = false,
-    } = req.body;
-
-    const room = await Room.findOne({ roomId });
-    if (!room) {
-      res.status(404).json({ success: false, message: 'Room not found' });
-      return;
+    const senderUserId = String(req.user.id);
+    const giftQuantity = Number(req.body.quantity ?? 1);
+    const requestId = roomPaymentRequestId(req.body.clientMessageId);
+    const giftKey = String(req.body.giftId || req.body.giftName || '').trim();
+    const recipientId = String(req.body.recipientId || req.body.receiverId || '').trim();
+    const recipientIds = Array.isArray(req.body.recipientIds)
+      ? [...new Set<string>(req.body.recipientIds.map(String))].sort() : [];
+    const isAllMic = req.body.isAllMic === true || recipientId === 'all';
+    if (!giftKey || !Number.isSafeInteger(giftQuantity) || giftQuantity < 1 ||
+        giftQuantity > 999 || recipientIds.length > 25) {
+      throw new RoomActionError(400, 'Invalid gift or quantity');
     }
+    await ensureHostPolicyTiersSeeded().catch((error: any) => {
+      if (error?.code !== 11000) throw error;
+    });
 
-    // 1. Resolve Gift info & unit coin price
-    let giftName = rawGiftName || 'Gift';
-    let icon = rawIcon || '🎁';
-    let image = rawImage || '';
-    let fileType = (req.body.fileType || 'image').toString();
-    let animationUrl = (req.body.animationUrl || '').toString();
-    let soundUrl = (req.body.soundUrl || '').toString();
-    let duration = Math.max(1, Math.min(300, Number(req.body.duration) || 5));
-    let unitCoins = Number(rawCoins) || 10;
-    const giftQuantity = Math.max(1, Number(quantity) || 1);
-
-    if (giftId && mongoose.Types.ObjectId.isValid(giftId)) {
-      const giftDoc = await Gift.findById(giftId);
-      if (giftDoc) {
-        giftName = giftDoc.name || giftName;
-        unitCoins = giftDoc.coinPrice >= 0 ? giftDoc.coinPrice : unitCoins;
-        image = giftDoc.image || giftDoc.icon || image;
-        icon = giftDoc.icon || icon;
-        fileType = giftDoc.fileType || fileType;
-        animationUrl = giftDoc.animationUrl || animationUrl;
-        soundUrl = giftDoc.soundUrl || soundUrl;
-        duration = Math.max(1, Math.min(300, Number(giftDoc.duration) || duration));
-      }
-    }
-
-    const singleRecipientCoins = unitCoins * giftQuantity;
-
-    // 2. Resolve Target Recipients (Host or Specific Seated User or All Mic or Multiple Selected Users)
-    let recipients: { id: string; name: string; userDoc?: any }[] = [];
-
-    if (isAllMic || recipientId === 'all') {
-      // Find all seated members in room
-      const occupiedSeats = (room.seats || []).filter(
-        (s) => !s.isEmpty && s.userId && s.userId.toString() !== senderId?.toString()
-      );
-      if (occupiedSeats.length > 0) {
-        for (const seat of occupiedSeats) {
-          if (!seat.userId) continue;
-          let userDoc = null;
-          if (mongoose.Types.ObjectId.isValid(seat.userId)) {
-            userDoc = await User.findById(seat.userId);
+    const { result, replayed } = await commitRoomPayment(
+      ['gift', roomId, senderUserId, requestId],
+      [giftKey, giftQuantity, recipientId, recipientIds, isAllMic],
+      async session => {
+        const room = await Room.findOne({ roomId }).session(session);
+        if (!room) throw new RoomActionError(404, 'Room not found');
+        const roomHostId = String(room.host || room.owner || '');
+        const gift = await Gift.findOne({
+          status: 'active',
+          ...(req.body.giftId && mongoose.Types.ObjectId.isValid(giftKey) ? { _id: giftKey } : { name: giftKey }),
+        }).session(session);
+        if (!gift || !Number.isSafeInteger(gift.coinPrice) || gift.coinPrice < 0) {
+          throw new RoomActionError(404, 'This gift is unavailable');
+        }
+        const giftId = String(gift._id);
+        const { name: giftName, image, fileType, animationUrl, soundUrl, duration } = gift;
+        const icon = gift.icon || '??';
+        const stageIds = new Set([
+          roomHostId, ...room.seats.filter(seat => !seat.isEmpty && seat.userId).map(seat => String(seat.userId)),
+        ].filter(Boolean));
+        const targets = isAllMic ? [...stageIds]
+          : recipientIds.length ? recipientIds
+          : [recipientId || roomHostId].filter(Boolean);
+        const resolvedRecipients = new Map<string, { id: string; name: string; userDoc: any }>();
+        for (const target of targets) {
+          const userDoc = mongoose.Types.ObjectId.isValid(target)
+            ? await User.findById(target).session(session)
+            : /^\d+$/.test(target) ? await User.findOne({ userId: Number(target) }).session(session) : null;
+          const id = String(userDoc?._id ?? '');
+          const displayId = String(userDoc?.userId ?? '');
+          if (!userDoc || (!stageIds.has(id) && !stageIds.has(displayId))) {
+            if (isAllMic) continue;
+            throw new RoomActionError(409, 'A selected recipient is no longer on stage');
           }
-          recipients.push({
-            id: seat.userId.toString(),
-            name: seat.name || userDoc?.username || 'Member',
-            userDoc,
-          });
+          resolvedRecipients.set(id, { id, name: userDoc.fullName || userDoc.username, userDoc });
         }
-      }
-      // Also ensure host is included if not in occupied seats and not sender
-      const hostId = (room.host || room.owner)?.toString();
-      if (hostId && hostId !== senderId?.toString() && !recipients.some((r) => r.id === hostId)) {
-        let hostDoc = null;
-        if (mongoose.Types.ObjectId.isValid(hostId)) {
-          hostDoc = await User.findById(hostId);
+        const recipients = [...resolvedRecipients.values()];
+        if (!recipients.length) throw new RoomActionError(409, 'No gift recipients on stage');
+        const singleRecipientCoins = gift.coinPrice * giftQuantity;
+        const totalCoinsToDeduct = singleRecipientCoins * recipients.length;
+        if (!Number.isSafeInteger(totalCoinsToDeduct)) throw new RoomActionError(400, 'Invalid gift total');
+        const senderUser = await User.findOneAndUpdate(
+          { _id: senderUserId, coins: { $gte: totalCoinsToDeduct } },
+          { $inc: { coins: -totalCoinsToDeduct, wealthExp: totalCoinsToDeduct } },
+          { new: true, session },
+        );
+        if (!senderUser) throw new RoomActionError(400, 'Insufficient coins');
+        const senderName = senderUser.fullName || senderUser.username;
+
+        const senderCoinsBefore = (senderUser.coins || 0) + totalCoinsToDeduct;
+        const wCalc = await calculateLevelFromExp(senderUser.wealthExp || 0, 'wealth');
+        if (wCalc.levelNumber !== senderUser.richLevel) {
+          await User.findByIdAndUpdate(senderUser._id, { $set: { richLevel: wCalc.levelNumber } }, { session });
+          senderUser.richLevel = wCalc.levelNumber;
         }
-        recipients.push({
-          id: hostId,
-          name: room.hostInfo?.name || hostDoc?.username || 'Host',
-          userDoc: hostDoc,
-        });
-      }
-      if (recipients.length === 0) {
-        const hostId = (room.host || room.owner || 'host').toString();
-        let hostDoc = null;
-        if (mongoose.Types.ObjectId.isValid(hostId)) {
-          hostDoc = await User.findById(hostId);
-        }
-        recipients.push({
-          id: hostId,
-          name: room.hostInfo?.name || hostDoc?.username || 'Host',
-          userDoc: hostDoc,
-        });
-      }
-    } else if (recipientIds && Array.isArray(recipientIds) && recipientIds.length > 0) {
-      // Multiple specific selected recipients!
-      for (const rId of recipientIds) {
-        if (!rId) continue;
-        const rIdStr = rId.toString();
-        if (rIdStr === senderId?.toString()) continue; // Do not send to self
-        let userDoc = null;
-        if (mongoose.Types.ObjectId.isValid(rIdStr)) {
-          userDoc = await User.findById(rIdStr);
-        } else {
-          userDoc = await User.findOne({ userId: rIdStr }) || await User.findOne({ username: rIdStr });
-        }
-        let rName = userDoc?.username || userDoc?.fullName || 'User';
-        if (rIdStr === (room.host || room.owner)?.toString()) {
-          rName = room.hostInfo?.name || rName;
-        } else {
-          const seat = (room.seats || []).find((s) => s.userId?.toString() === rIdStr);
-          if (seat && seat.name) rName = seat.name;
-        }
-        if (!recipients.some((r) => r.id === rIdStr)) {
-          recipients.push({
-            id: rIdStr,
-            name: rName,
-            userDoc,
-          });
-        }
-      }
-      if (recipients.length === 0) {
-        const targetId = (room.host || room.owner || 'host').toString();
-        let targetDoc = null;
-        if (mongoose.Types.ObjectId.isValid(targetId)) {
-          targetDoc = await User.findById(targetId);
-        }
-        recipients.push({
-          id: targetId,
-          name: room.hostInfo?.name || targetDoc?.username || 'Host',
-          userDoc: targetDoc,
-        });
-      }
-    } else {
-      // Single recipient (specified user or default to room host)
-      const targetId = recipientId || room.host || room.owner;
-      let targetDoc = null;
-      if (targetId && mongoose.Types.ObjectId.isValid(targetId)) {
-        targetDoc = await User.findById(targetId);
-      }
-      recipients.push({
-        id: targetId ? targetId.toString() : 'host',
-        name: recipientName || targetDoc?.username || targetDoc?.fullName || room.hostInfo?.name || 'Host',
-        userDoc: targetDoc,
-      });
-    }
 
-    const totalCoinsToDeduct = singleRecipientCoins * recipients.length;
 
-    // 3. Sender user check & ATOMIC coin deduction (strictly authenticated token identity; never credit gifts if sender unresolved)
-    const senderUserId = req.user?.id || req.user?._id;
-    if (!senderUserId) {
-      res.status(401).json({ success: false, message: 'Authentication required to send gifts' });
-      return;
-    }
-
-    let senderLookup = null;
-    if (mongoose.Types.ObjectId.isValid(senderUserId)) {
-      senderLookup = await User.findById(senderUserId);
-    } else {
-      senderLookup = await User.findOne({ userId: senderUserId }) || await User.findOne({ username: senderUserId });
-    }
-
-    if (!senderLookup) {
-      res.status(404).json({ success: false, message: 'Sender account not found' });
-      return;
-    }
-
-    const senderUser = await User.findOneAndUpdate(
-      { _id: senderLookup._id, coins: { $gte: totalCoinsToDeduct } },
-      { $inc: { coins: -totalCoinsToDeduct, wealthExp: totalCoinsToDeduct } },
-      { new: true }
-    );
-
-    if (!senderUser) {
-      res.status(400).json({
-        success: false,
-        message: `Insufficient coins. You have ${senderLookup.coins || 0} coins, but need ${totalCoinsToDeduct} coins!`,
-      });
-      return;
-    }
-
-    const senderCoinsBefore = (senderUser.coins || 0) + totalCoinsToDeduct;
-    try {
-      const wCalc = await calculateLevelFromExp(senderUser.wealthExp || 0, 'wealth');
-      if (wCalc.levelNumber !== senderUser.richLevel) {
-        await User.findByIdAndUpdate(senderUser._id, { $set: { richLevel: wCalc.levelNumber } });
-        senderUser.richLevel = wCalc.levelNumber;
-      }
-    } catch (_) {}
-
-    // Record Sender Wallet Transaction (Coins Deducted)
-    const recipientDisplayNames = recipients.map((r) => r.name).join(', ');
-    await WalletTransaction.create({
-      userId: senderUser._id,
-      userName: senderUser.username || senderName || 'You',
-      userNumericId: String(senderUser.userId || ''),
-      walletType: 'coin',
-      transactionType: 'gift_send',
-      title: `Sent ${giftQuantity}x ${giftName} to ${recipientDisplayNames}`,
-      amount: totalCoinsToDeduct,
-      isPositive: false,
-      balanceBefore: senderCoinsBefore,
-      balanceAfter: senderUser.coins,
-      status: 'completed',
-      referenceId: roomId,
-      metadata: {
-        roomId,
-        giftId,
-        giftName,
-        icon: icon || image,
-        quantity: giftQuantity,
-        recipients: recipients.map((r) => ({ id: r.id, name: r.name })),
-      },
-    }).catch((err) => console.error('Error logging sender wallet tx:', err));
-
-    // 4. Credit BEANS to each recipient's wallet according to Dynamic SalaryTier Commission %
-    let activeHostTiers: any[] = [];
-    let activeAgencyTiers: any[] = [];
-    let activeBdTiers: any[] = [];
-    let activeBdmTiers: any[] = [];
-    try {
-      await ensureHostPolicyTiersSeeded();
-      activeHostTiers = await SalaryTier.find({ targetType: 'host', isActive: true })
-        .sort({ order: 1, minIncome7Days: -1, minBeansReceived: -1 })
-        .lean();
-      activeAgencyTiers = await SalaryTier.find({ targetType: 'agency', isActive: true })
-        .sort({ minAgencyMonthlyBeans: -1 })
-        .lean();
-      activeBdTiers = await SalaryTier.find({ targetType: 'bd', isActive: true })
-        .sort({ minBeansReceived: -1, minActiveAgencies: -1 })
-        .lean();
-      activeBdmTiers = await SalaryTier.find({ targetType: 'bdm', isActive: true })
-        .sort({ minBeansReceived: -1, minBDCount: -1 })
-        .lean();
-    } catch (tierFetchErr) {
-      console.error('Error loading salary tiers in sendRoomGift:', tierFetchErr);
-    }
-
-    for (const recipient of recipients) {
-      let recipientUser = recipient.userDoc;
-      if (!recipientUser && recipient.id && mongoose.Types.ObjectId.isValid(recipient.id)) {
-        recipientUser = await User.findById(recipient.id);
-      }
-
-      if (recipientUser) {
-        // Resolve matching host tier dynamically using last 7 days gift income + registration age
-        const recipient7dIncome = await getHostLast7DaysGiftIncome(recipientUser._id).catch(() => 0);
-        const hostAgeDays = computeHostRegistrationDays(recipientUser as any);
-        const { currentTier: matchedHostTier } = resolveHostSalaryTier({
-          tiers: activeHostTiers,
-          giftIncome7Days: recipient7dIncome,
-          hostAgeDays,
-        });
-
-        // Host receives gift commission % from Admin-configured tier (default 60%)
-        const hostCommissionPercent = matchedHostTier?.giftCommissionPercent ?? 60;
-        const beansToAdd = Math.max(1, Math.round((singleRecipientCoins * hostCommissionPercent) / 100));
-
-        const beansBefore = recipientUser.beans || 0;
-        recipientUser.beans = beansBefore + beansToAdd;
-        recipientUser.charmExp = (recipientUser.charmExp || 0) + beansToAdd;
-        try {
-          const cCalc = await calculateLevelFromExp(recipientUser.charmExp, 'charm');
-          recipientUser.charmLevel = cCalc.levelNumber;
-        } catch (_) {}
-        await recipientUser.save();
-
-        // Record Recipient Wallet Transaction (Beans Credited)
-        await WalletTransaction.create({
-          userId: recipientUser._id,
-          userName: recipientUser.username || recipient.name,
-          userNumericId: String(recipientUser.userId || ''),
-          walletType: 'bean',
-          transactionType: 'gift_receive',
-          title: `Received ${giftQuantity}x ${giftName} from ${senderName || senderUser?.username || 'A Friend'} (${hostCommissionPercent}% host share)`,
-          amount: beansToAdd,
-          isPositive: true,
-          balanceBefore: beansBefore,
-          balanceAfter: recipientUser.beans,
+        // Record Sender Wallet Transaction (Coins Deducted)
+        const recipientDisplayNames = recipients.map((r) => r.name).join(', ');
+        await new WalletTransaction({
+          userId: senderUser._id,
+          userName: senderUser.username || senderName || 'You',
+          userNumericId: String(senderUser.userId || ''),
+          walletType: 'coin',
+          transactionType: 'gift_send',
+          title: `Sent ${giftQuantity}x ${giftName} to ${recipientDisplayNames}`,
+          amount: totalCoinsToDeduct,
+          isPositive: false,
+          balanceBefore: senderCoinsBefore,
+          balanceAfter: senderUser.coins,
           status: 'completed',
           referenceId: roomId,
           metadata: {
             roomId,
+            roomHostId,
+            giftReceiptTracked: true,
             giftId,
             giftName,
             icon: icon || image,
             quantity: giftQuantity,
-            senderId: senderUserId,
-            senderName: senderName || senderUser?.username || 'A Friend',
-            commissionPercent: hostCommissionPercent,
-            tierCode: matchedHostTier?.code || 'ROOKIE',
+            recipients: recipients.map((r) => ({
+              id: r.userDoc?._id?.toString() || r.id,
+              name: r.name,
+            })),
           },
-        }).catch((err) => console.error('Error logging recipient wallet tx:', err));
+        }).save({ session });
 
-        // Credit Agency Owner Commission if host belongs to an approved agency
-        if (recipientUser.agencyCode && recipientUser.agencyJoinStatus === 'approved') {
-          try {
-            const agencyDoc = await Agency.findOne({ agencyCode: recipientUser.agencyCode });
-            if (agencyDoc && (agencyDoc.ownerUserId || agencyDoc.ownerId)) {
-              const agencyTotalBeans = agencyDoc.totalBeans || 0;
-              let matchedAgencyTier = activeAgencyTiers.find((t) => agencyTotalBeans >= (t.minAgencyMonthlyBeans || 0));
-              if (!matchedAgencyTier && activeAgencyTiers.length > 0) {
-                matchedAgencyTier = activeAgencyTiers[activeAgencyTiers.length - 1];
-              }
+        // 4. Credit Beans using the global live-gift Coin -> Bean rate configured
+        // in Admin > Economy & Conversion Rates. Salary tiers remain available for
+        // agency/BD/BDM commissions below, but never alter a recipient's gift earn.
+        const economySetting = await Setting.findOne().select('giftCoinToBeanRate').lean();
+        const giftCoinToBeanRate = Math.max(
+          0.000001,
+          Number(economySetting?.giftCoinToBeanRate ?? 0.6) || 0.6
+        );
+        const beansPerRecipient = singleRecipientCoins > 0 ? Math.max(1, Math.floor(singleRecipientCoins * giftCoinToBeanRate)) : 0;
 
-              const actualTierRate = matchedAgencyTier?.agencyCommissionPercent ?? 6;
-              const globalSupportPolicy = await getGlobalAgencySupportPolicy();
-              const supportStatus = resolveAgencySupportStatus(agencyDoc, globalSupportPolicy);
-              // Effective rate: higher of active Support Rate (Global/Custom) or Actual Tier Rate
-              const agencyCommissionPercent = Math.max(
-                supportStatus.supportCommissionRate,
-                actualTierRate
-              );
-              const agencyBeansToAdd = Math.round((singleRecipientCoins * agencyCommissionPercent) / 100);
+        let activeHostTiers: any[] = [];
+        let activeAgencyTiers: any[] = [];
+        let activeBdTiers: any[] = [];
+        let activeBdmTiers: any[] = [];
+        try {
+      
+          activeHostTiers = await SalaryTier.find({ targetType: 'host', isActive: true })
+            .sort({ order: 1, minIncome7Days: -1, minBeansReceived: -1 })
+            .lean();
+          activeAgencyTiers = await SalaryTier.find({ targetType: 'agency', isActive: true })
+            .sort({ minAgencyMonthlyBeans: -1 })
+            .lean();
+          activeBdTiers = await SalaryTier.find({ targetType: 'bd', isActive: true })
+            .sort({ minBeansReceived: -1, minActiveAgencies: -1 })
+            .lean();
+          activeBdmTiers = await SalaryTier.find({ targetType: 'bdm', isActive: true })
+            .sort({ minBeansReceived: -1, minBDCount: -1 })
+            .lean();
+        } catch (tierFetchErr) {
+          console.error('Error loading salary tiers in sendRoomGift:', tierFetchErr);
+        }
 
-              if (agencyBeansToAdd > 0) {
-                // Find agency owner
-                const ownerUser = await User.findOne({
-                  $or: [
-                    { _id: agencyDoc.ownerId },
-                    { userId: agencyDoc.ownerUserId },
-                    { username: agencyDoc.ownerName },
-                  ],
-                });
+        const beanCredits = new Map<string, number>();
+        for (const recipient of recipients) {
+          let recipientUser = recipient.userDoc;
+          if (!recipientUser && recipient.id && mongoose.Types.ObjectId.isValid(recipient.id)) {
+            recipientUser = await User.findById(recipient.id).session(session);
+          }
 
-                if (ownerUser) {
-                  const ownerBeansBefore = ownerUser.beans || 0;
-                  ownerUser.beans = ownerBeansBefore + agencyBeansToAdd;
-                  await ownerUser.save();
+          if (recipientUser) {
+            // Resolve matching host tier dynamically using last 7 days gift income + registration age
+            const recipient7dIncome = await getHostLast7DaysGiftIncome(recipientUser._id).catch(() => 0);
+            const hostAgeDays = computeHostRegistrationDays(recipientUser as any);
+            const { currentTier: matchedHostTier } = resolveHostSalaryTier({
+              tiers: activeHostTiers,
+              giftIncome7Days: recipient7dIncome,
+              hostAgeDays,
+            });
 
-                  await WalletTransaction.create({
-                    userId: ownerUser._id,
-                    userName: ownerUser.username,
-                    userNumericId: String(ownerUser.userId || ''),
-                    walletType: 'bean',
-                    transactionType: 'earning',
-                    title: `Agency Commission from host ${recipientUser.username || recipientUser.fullName} (${agencyCommissionPercent}%)`,
-                    amount: agencyBeansToAdd,
-                    isPositive: true,
-                    balanceBefore: ownerBeansBefore,
-                    balanceAfter: ownerUser.beans,
-                    status: 'completed',
-                    referenceId: roomId,
-                    metadata: {
-                      roomId,
-                      giftId,
-                      giftName,
-                      hostId: recipientUser._id,
-                      hostUsername: recipientUser.username,
-                      agencyCode: recipientUser.agencyCode,
-                      commissionPercent: agencyCommissionPercent,
-                    },
-                  }).catch((err) => console.error('Error logging agency commission tx:', err));
+            // Recipient earnings are dynamic and globally configured by Admin.
+            const hostCommissionPercent = matchedHostTier?.giftCommissionPercent ?? 60;
+            const beansToAdd = beansPerRecipient;
+
+            const creditedUser = await User.findByIdAndUpdate(
+              recipientUser._id,
+              { $inc: { beans: beansToAdd, charmExp: beansToAdd } },
+              { new: true, session },
+            );
+            if (!creditedUser) throw new RoomActionError(409, 'A gift recipient left the room');
+            const beansAfter = creditedUser.beans ?? beansToAdd;
+            const beansBefore = beansAfter - beansToAdd;
+            const charmExp = creditedUser.charmExp ?? beansToAdd;
+            const cCalc = await calculateLevelFromExp(charmExp, 'charm');
+            await User.updateOne(
+              { _id: creditedUser._id, charmExp },
+              { $set: { charmLevel: cCalc.levelNumber } },
+              { session },
+            );
+
+
+            // Broadcast earnings belong to the recipient, never to a seat. A user
+            // can switch seats and carry this total; a new occupant starts with
+            // their own total (normally zero).
+            const earningUserId = String(recipientUser._id);
+            beanCredits.set(earningUserId, (beanCredits.get(earningUserId) ?? 0) + beansToAdd);
+
+            // Record Recipient Wallet Transaction (Beans Credited)
+            await new WalletTransaction({
+              userId: recipientUser._id,
+              userName: recipientUser.username || recipient.name,
+              userNumericId: String(recipientUser.userId || ''),
+              walletType: 'bean',
+              transactionType: 'gift_receive',
+              title: `Received ${giftQuantity}x ${giftName} from ${senderName || senderUser?.username || 'A Friend'} (${beansToAdd} Beans at ${giftCoinToBeanRate} Bean/Coin)`,
+              amount: beansToAdd,
+              isPositive: true,
+              balanceBefore: beansBefore,
+              balanceAfter: beansAfter,
+              status: 'completed',
+              referenceId: roomId,
+              metadata: {
+                roomId,
+                roomHostId,
+                giftId,
+                giftName,
+                icon: icon || image,
+                quantity: giftQuantity,
+                senderId: senderUserId,
+                giftSenderId: senderUser._id,
+                giftCoins: singleRecipientCoins,
+                senderName: senderName || senderUser?.username || 'A Friend',
+                commissionPercent: hostCommissionPercent,
+                giftCoinToBeanRate,
+                beansReceived: beansToAdd,
+                tierCode: matchedHostTier?.code || 'ROOKIE',
+              },
+            }).save({ session });
+
+            // Credit Agency Owner Commission if host belongs to an approved agency
+            if (recipientUser.agencyCode && recipientUser.agencyJoinStatus === 'approved') {
+              const agencyDoc = await Agency.findOne({ agencyCode: recipientUser.agencyCode }).session(session);
+              if (agencyDoc && (agencyDoc.ownerUserId || agencyDoc.ownerId)) {
+                const agencyTotalBeans = agencyDoc.totalBeans || 0;
+                let matchedAgencyTier = activeAgencyTiers.find((t) => agencyTotalBeans >= (t.minAgencyMonthlyBeans || 0));
+                if (!matchedAgencyTier && activeAgencyTiers.length > 0) {
+                  matchedAgencyTier = activeAgencyTiers[activeAgencyTiers.length - 1];
                 }
 
-                // Update Agency doc totals
-                agencyDoc.totalBeans = (agencyDoc.totalBeans || 0) + singleRecipientCoins;
-                agencyDoc.monthlyBeans = (agencyDoc.monthlyBeans || 0) + singleRecipientCoins;
-                agencyDoc.totalEarnings = (agencyDoc.totalEarnings || 0) + agencyBeansToAdd;
-                await agencyDoc.save().catch(() => {});
-              }
+                const actualTierRate = matchedAgencyTier?.agencyCommissionPercent ?? 6;
+                const globalSupportPolicy = await getGlobalAgencySupportPolicy();
+                const supportStatus = resolveAgencySupportStatus(agencyDoc, globalSupportPolicy);
+                // Effective rate: higher of active Support Rate (Global/Custom) or Actual Tier Rate
+                const agencyCommissionPercent = Math.max(
+                  supportStatus.supportCommissionRate,
+                  actualTierRate
+                );
+                const agencyBeansToAdd = Math.round((singleRecipientCoins * agencyCommissionPercent) / 100);
 
-              // Credit BD Commission if Agency belongs to an approved BD
-              if (agencyDoc.bdJoinStatus === 'approved' && (agencyDoc.bdId || agencyDoc.bdCode)) {
-                try {
+                if (agencyBeansToAdd > 0) {
+                  // Find agency owner
+                  const ownerUser = await User.findOne({
+                    $or: [
+                      { _id: agencyDoc.ownerId },
+                      { userId: agencyDoc.ownerUserId },
+                      { username: agencyDoc.ownerName },
+                    ],
+                  }).session(session);
+
+                  if (ownerUser) {
+                    const ownerBeansBefore = ownerUser.beans || 0;
+                    ownerUser.beans = ownerBeansBefore + agencyBeansToAdd;
+                    await ownerUser.save({ session });
+
+                    await new WalletTransaction({
+                      userId: ownerUser._id,
+                      userName: ownerUser.username,
+                      userNumericId: String(ownerUser.userId || ''),
+                      walletType: 'bean',
+                      transactionType: 'earning',
+                      title: `Agency Commission from host ${recipientUser.username || recipientUser.fullName} (${agencyCommissionPercent}%)`,
+                      amount: agencyBeansToAdd,
+                      isPositive: true,
+                      balanceBefore: ownerBeansBefore,
+                      balanceAfter: ownerUser.beans,
+                      status: 'completed',
+                      referenceId: roomId,
+                      metadata: {
+                        roomId,
+                        giftId,
+                        giftName,
+                        hostId: recipientUser._id,
+                        hostUsername: recipientUser.username,
+                        agencyCode: recipientUser.agencyCode,
+                        commissionPercent: agencyCommissionPercent,
+                      },
+                    }).save({ session });
+                  }
+
+                  // Update Agency doc totals
+                  agencyDoc.totalBeans = (agencyDoc.totalBeans || 0) + singleRecipientCoins;
+                  agencyDoc.monthlyBeans = (agencyDoc.monthlyBeans || 0) + singleRecipientCoins;
+                  agencyDoc.totalEarnings = (agencyDoc.totalEarnings || 0) + agencyBeansToAdd;
+                  await agencyDoc.save({ session });
+                }
+
+                // Credit BD Commission if Agency belongs to an approved BD
+                if (agencyDoc.bdJoinStatus === 'approved' && (agencyDoc.bdId || agencyDoc.bdCode)) {
                   const bdQueryOr: any[] = [];
                   if (agencyDoc.bdId) bdQueryOr.push({ _id: agencyDoc.bdId });
                   if (agencyDoc.bdCode) {
                     bdQueryOr.push({ bdId: agencyDoc.bdCode }, { code: agencyDoc.bdCode });
                   }
                   const bdDoc = bdQueryOr.length > 0
-                    ? await BD.findOne({ $or: bdQueryOr, status: 'active' })
+                    ? await BD.findOne({ $or: bdQueryOr, status: 'active' }).session(session)
                     : null;
 
                   if (bdDoc) {
@@ -1877,14 +1831,14 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
                       const bdUserOr: any[] = [];
                       if (bdDoc.userId) bdUserOr.push({ _id: bdDoc.userId });
                       if (bdDoc.userNumericId) bdUserOr.push({ userId: bdDoc.userNumericId });
-                      const bdUser = bdUserOr.length > 0 ? await User.findOne({ $or: bdUserOr }) : null;
+                      const bdUser = bdUserOr.length > 0 ? await User.findOne({ $or: bdUserOr }).session(session) : null;
 
                       if (bdUser) {
                         const bdBeansBefore = bdUser.beans || 0;
                         bdUser.beans = bdBeansBefore + bdBeansToAdd;
-                        await bdUser.save();
+                        await bdUser.save({ session });
 
-                        await WalletTransaction.create({
+                        await new WalletTransaction({
                           userId: bdUser._id,
                           userName: bdUser.username,
                           userNumericId: String(bdUser.userId || ''),
@@ -1909,255 +1863,156 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
                             commissionPercent: bdCommissionPercent,
                             role: 'bd',
                           },
-                        }).catch((err) => console.error('Error logging BD commission tx:', err));
+                        }).save({ session });
                       }
                     }
 
                     bdDoc.monthlyRevenue = (bdDoc.monthlyRevenue || 0) + singleRecipientCoins;
-                    await bdDoc.save().catch(() => {});
+                    await bdDoc.save({ session });
 
                     // Credit BDM Commission if BD belongs to an approved BDM
                     if (bdDoc.bdmJoinStatus === 'approved' && (bdDoc.bdmId || bdDoc.bdmCode)) {
-                      try {
-                        const bdmQueryOr: any[] = [];
-                        if (bdDoc.bdmId) bdmQueryOr.push({ _id: bdDoc.bdmId });
-                        if (bdDoc.bdmCode) {
-                          bdmQueryOr.push({ bdmId: bdDoc.bdmCode }, { code: bdDoc.bdmCode });
-                        }
-                        const bdmDoc = bdmQueryOr.length > 0
-                          ? await BDM.findOne({ $or: bdmQueryOr, status: 'active' })
-                          : null;
-
-                        if (bdmDoc) {
-                          let matchedBdmTier = activeBdmTiers.find(
-                            (t) =>
-                              (bdmDoc.totalBDs || 0) >= (t.minBDCount || 0) ||
-                              (bdmDoc.monthlyBeans || 0) >= (t.minBeansReceived || 0)
-                          );
-                          if (!matchedBdmTier && activeBdmTiers.length > 0) {
-                            matchedBdmTier = activeBdmTiers[activeBdmTiers.length - 1];
-                          }
-                          const bdmCommissionPercent = Number(
-                            matchedBdmTier?.giftCommissionPercent ?? bdmDoc.commissionRate ?? 2
-                          );
-                          const bdmBeansToAdd = Math.round((singleRecipientCoins * bdmCommissionPercent) / 100);
-
-                          if (bdmBeansToAdd > 0) {
-                            const bdmUserOr: any[] = [];
-                            if (bdmDoc.userId) bdmUserOr.push({ _id: bdmDoc.userId });
-                            if (bdmDoc.userNumericId) bdmUserOr.push({ userId: bdmDoc.userNumericId });
-                            const bdmUser = bdmUserOr.length > 0 ? await User.findOne({ $or: bdmUserOr }) : null;
-
-                            if (bdmUser) {
-                              const bdmBeansBefore = bdmUser.beans || 0;
-                              bdmUser.beans = bdmBeansBefore + bdmBeansToAdd;
-                              await bdmUser.save();
-
-                              await WalletTransaction.create({
-                                userId: bdmUser._id,
-                                userName: bdmUser.username,
-                                userNumericId: String(bdmUser.userId || ''),
-                                walletType: 'bean',
-                                transactionType: 'earning',
-                                title: `BDM Commission from BD ${bdDoc.name} (${bdmCommissionPercent}%)`,
-                                amount: bdmBeansToAdd,
-                                isPositive: true,
-                                balanceBefore: bdmBeansBefore,
-                                balanceAfter: bdmUser.beans,
-                                status: 'completed',
-                                referenceId: roomId,
-                                metadata: {
-                                  roomId,
-                                  giftId,
-                                  giftName,
-                                  hostId: recipientUser._id,
-                                  hostUsername: recipientUser.username,
-                                  agencyCode: agencyDoc.agencyCode,
-                                  bdId: bdDoc.bdId,
-                                  bdmId: bdmDoc.bdmId,
-                                  commissionPercent: bdmCommissionPercent,
-                                  role: 'bdm',
-                                },
-                              }).catch((err) => console.error('Error logging BDM commission tx:', err));
-                            }
-                          }
-
-                          bdmDoc.monthlyBeans = (bdmDoc.monthlyBeans || 0) + singleRecipientCoins;
-                          bdmDoc.totalRevenue = (bdmDoc.totalRevenue || 0) + singleRecipientCoins;
-                          await bdmDoc.save().catch(() => {});
-                        }
-                      } catch (bdmErr) {
-                        console.error('Error processing BDM gift commission:', bdmErr);
+                      const bdmQueryOr: any[] = [];
+                      if (bdDoc.bdmId) bdmQueryOr.push({ _id: bdDoc.bdmId });
+                      if (bdDoc.bdmCode) {
+                        bdmQueryOr.push({ bdmId: bdDoc.bdmCode }, { code: bdDoc.bdmCode });
                       }
+                      const bdmDoc = bdmQueryOr.length > 0
+                        ? await BDM.findOne({ $or: bdmQueryOr, status: 'active' }).session(session)
+                        : null;
+
+                      if (bdmDoc) {
+                        let matchedBdmTier = activeBdmTiers.find(
+                          (t) =>
+                            (bdmDoc.totalBDs || 0) >= (t.minBDCount || 0) ||
+                            (bdmDoc.monthlyBeans || 0) >= (t.minBeansReceived || 0)
+                        );
+                        if (!matchedBdmTier && activeBdmTiers.length > 0) {
+                          matchedBdmTier = activeBdmTiers[activeBdmTiers.length - 1];
+                        }
+                        const bdmCommissionPercent = Number(
+                          matchedBdmTier?.giftCommissionPercent ?? bdmDoc.commissionRate ?? 2
+                        );
+                        const bdmBeansToAdd = Math.round((singleRecipientCoins * bdmCommissionPercent) / 100);
+
+                        if (bdmBeansToAdd > 0) {
+                          const bdmUserOr: any[] = [];
+                          if (bdmDoc.userId) bdmUserOr.push({ _id: bdmDoc.userId });
+                          if (bdmDoc.userNumericId) bdmUserOr.push({ userId: bdmDoc.userNumericId });
+                          const bdmUser = bdmUserOr.length > 0 ? await User.findOne({ $or: bdmUserOr }).session(session) : null;
+
+                          if (bdmUser) {
+                            const bdmBeansBefore = bdmUser.beans || 0;
+                            bdmUser.beans = bdmBeansBefore + bdmBeansToAdd;
+                            await bdmUser.save({ session });
+
+                            await new WalletTransaction({
+                              userId: bdmUser._id,
+                              userName: bdmUser.username,
+                              userNumericId: String(bdmUser.userId || ''),
+                              walletType: 'bean',
+                              transactionType: 'earning',
+                              title: `BDM Commission from BD ${bdDoc.name} (${bdmCommissionPercent}%)`,
+                              amount: bdmBeansToAdd,
+                              isPositive: true,
+                              balanceBefore: bdmBeansBefore,
+                              balanceAfter: bdmUser.beans,
+                              status: 'completed',
+                              referenceId: roomId,
+                              metadata: {
+                                roomId,
+                                giftId,
+                                giftName,
+                                hostId: recipientUser._id,
+                                hostUsername: recipientUser.username,
+                                agencyCode: agencyDoc.agencyCode,
+                                bdId: bdDoc.bdId,
+                                bdmId: bdmDoc.bdmId,
+                                commissionPercent: bdmCommissionPercent,
+                                role: 'bdm',
+                              },
+                            }).save({ session });
+                          }
+                        }
+
+                        bdmDoc.monthlyBeans = (bdmDoc.monthlyBeans || 0) + singleRecipientCoins;
+                        bdmDoc.totalRevenue = (bdmDoc.totalRevenue || 0) + singleRecipientCoins;
+                        await bdmDoc.save({ session });
+                      }
+
                     }
                   }
-                } catch (bdErr) {
-                  console.error('Error processing BD gift commission:', bdErr);
+
                 }
               }
+
             }
-          } catch (agencyErr) {
-            console.error('Error processing agency gift commission:', agencyErr);
           }
         }
+
+        const targetDisplayStr = isAllMic ? 'All on Mic'
+          : recipients.length === 1 ? recipients[0].name : recipients.length + ' Members';
+        const date = new Date();
+        const iconText = !icon.startsWith('http') ? icon + ' ' : '';
+        const quantityText = giftQuantity > 1 ? ' (x' + giftQuantity + ')' : '';
+        const giftMessage: IRoomMessage = {
+          id: requestId, user: senderName, userId: senderUserId, avatar: senderUser.avatar,
+          avatarFrame: senderUser.equippedFrame?.image,
+          specialBadgeUrl: senderUser.equippedSpecialBadge?.image ?? null,
+          badge: 'Gifter', badgeType: 'diamond', time: date.toISOString(), createdAt: date,
+          text: 'sent ' + iconText + giftName + quantityText + ' (' + totalCoinsToDeduct +
+            ' Coins) to ' + targetDisplayStr + '!',
+          type: 'gift', messageType: 'public', giftImage: image || (icon.startsWith('http') ? icon : ''),
+          giftName, giftCoins: totalCoinsToDeduct, giftQuantity,
+        };
+        const updatedRoom = await saveRoomGiftActivity(room, giftMessage, {
+          userId: senderUserId, name: senderName, avatar: senderUser.avatar,
+          totalGifts: totalCoinsToDeduct, score: totalCoinsToDeduct,
+        }, beanCredits, session);
+        const flameScore = await getRoomHostLifetimeBeans(updatedRoom, session);
+        const allRecipientIds = new Set(recipients.flatMap(r => [r.id, String(r.userDoc.userId)]));
+        const broadcastBeanEarnings = updatedRoom.broadcastBeanEarnings.map(entry => ({
+          userId: String(entry.userId), beans: Number(entry.beans || 0),
+        }));
+        const earningsByUserId = new Map(broadcastBeanEarnings.map(entry => [entry.userId, entry.beans]));
+        const perSeatBeans: Record<string, number> = {};
+        const targetSeatIndices: number[] = [];
+        for (const seat of updatedRoom.seats) {
+          const userId = String(seat.userId || '');
+          if (!seat.isEmpty && userId) {
+            perSeatBeans[seat.seatNumber] = earningsByUserId.get(userId) || 0;
+            if (allRecipientIds.has(userId)) targetSeatIndices.push(seat.seatNumber);
+          }
+        }
+        if (!targetSeatIndices.length && allRecipientIds.has(roomHostId)) targetSeatIndices.push(0);
+        const stats = {
+          flameScore, topFans: updatedRoom.topFans, beansReceived: beansPerRecipient,
+          perSeatBeans, broadcastBeanEarnings, giftCoinToBeanRate,
+        };
+        return {
+          event: {
+            id: requestId, clientMessageId: requestId, senderName, senderAvatar: senderUser.avatar,
+            avatarFrame: giftMessage.avatarFrame, specialBadgeUrl: giftMessage.specialBadgeUrl,
+            senderId: senderUserId, recipientName: targetDisplayStr,
+            recipientId: recipients.length === 1 ? recipients[0].id : null,
+            recipientIds: [...allRecipientIds], targetSeatIndices, isAllMic, giftName, icon,
+            image: image || icon, fileType, animationUrl, soundUrl, duration,
+            coins: totalCoinsToDeduct, quantity: giftQuantity, message: giftMessage.text, ...stats,
+          },
+          data: {
+            message: giftMessage, remainingCoins: senderUser.coins, senderCoins: senderUser.coins,
+            recipients: recipients.map(({ id, name }) => ({ id, name })), ...stats,
+          },
+        };
       }
-    }
-
-    // 5. Update room flame score
-    room.flameScore = (room.flameScore || 0) + totalCoinsToDeduct;
-
-    // 6. Update Top Fans
-    const sName = senderName || senderUser?.fullName || senderUser?.username || 'You';
-    const sAvatar = senderAvatar || senderUser?.avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&auto=format&fit=crop&q=80';
-    const sId = senderUserId || 'you';
-
-    const existingFanIdx = room.topFans.findIndex((f) => f.userId.toString() === sId.toString());
-    if (existingFanIdx !== -1) {
-      room.topFans[existingFanIdx].totalGifts += totalCoinsToDeduct;
-      room.topFans[existingFanIdx].score += totalCoinsToDeduct;
-    } else {
-      room.topFans.push({
-        userId: sId,
-        name: sName,
-        avatar: sAvatar,
-        totalGifts: totalCoinsToDeduct,
-        score: totalCoinsToDeduct,
-      });
-    }
-
-    // Sort top fans descending
-    room.topFans.sort((a, b) => b.totalGifts - a.totalGifts);
-    if (room.topFans.length > 5) {
-      room.topFans = room.topFans.slice(0, 5);
-    }
-
-    // 7. Create celebratory gift chat message
-    const targetDisplayStr = (isAllMic || recipientId === 'all')
-      ? 'All on Mic'
-      : (req.body.recipientName && req.body.recipientName.trim().length > 0)
-        ? req.body.recipientName
-        : recipients.length === 1
-          ? recipients[0].name
-          : `${recipients.length} Members`;
-
-    const giftImageResolved = image || (icon && icon.startsWith('http') ? icon : '');
-    const giftIconPrefix = (!icon || icon.startsWith('http')) ? '' : `${icon} `;
-
-    const effectiveGiftId = req.body.clientMessageId || `gift-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-
-    const nowGiftDate = new Date();
-    const giftMessage: IRoomMessage = {
-      id: effectiveGiftId,
-      user: sName,
-      userId: sId.toString(),
-      avatar: sAvatar,
-      badge: 'Gifter',
-      badgeType: 'diamond',
-      time: nowGiftDate.toISOString(),
-      text: `sent ${giftIconPrefix}${giftName}${giftQuantity > 1 ? ` (x${giftQuantity})` : ''} (${totalCoinsToDeduct} Coins) to ${targetDisplayStr}! 🎉`,
-      type: 'gift',
-      messageType: 'public',
-      giftImage: giftImageResolved,
-      giftName: giftName,
-      giftCoins: totalCoinsToDeduct,
-      giftQuantity: giftQuantity,
-      createdAt: nowGiftDate,
-    };
-
-    room.messages.push(giftMessage);
-    if (room.messages.length > 100) {
-      room.messages.shift();
-    }
-
-    await room.save();
-
-    // 8. Emit gift sent event via WebSocket to all room participants
-    const allRecipientIds = Array.from(
-      new Set(
-        [
-          ...(Array.isArray(recipientIds) ? recipientIds : []),
-          ...recipients.map((r) => r.id),
-          ...recipients.map((r) => r.userDoc?.userId?.toString()),
-        ]
-          .map((v) => (v ?? '').toString().trim())
-          .filter(Boolean)
-      )
     );
-
-    const seatIndexSet = new Set<number>();
-    if (Array.isArray(req.body.targetSeatIndices)) {
-      for (const idx of req.body.targetSeatIndices) {
-        const parsed = Number(idx);
-        if (Number.isInteger(parsed) && parsed >= 0) {
-          seatIndexSet.add(parsed);
-        }
-      }
+    if (!replayed) {
+      (global as any).socketService?.emitGiftSent(roomId, result.event);
+      req.app.get('socketService')?.emitHomeCountersChanged(senderUserId);
     }
-    if (seatIndexSet.size === 0) {
-      const hostIdStr = (room.host || room.owner)?.toString() || '';
-      const hostDisplayIdStr = room.hostInfo?.displayId?.toString() || '';
-      if (isAllMic || recipientId === 'all') {
-        (room.seats || []).forEach((s, idx) => {
-          if (!s.isEmpty && s.userId) {
-            seatIndexSet.add(typeof s.seatNumber === 'number' ? s.seatNumber : idx);
-          }
-        });
-      } else {
-        for (const rId of allRecipientIds) {
-          if ((hostIdStr && rId === hostIdStr) || (hostDisplayIdStr && rId === hostDisplayIdStr)) {
-            seatIndexSet.add(0);
-          }
-          (room.seats || []).forEach((s, idx) => {
-            if (s.userId && s.userId.toString() === rId) {
-              seatIndexSet.add(typeof s.seatNumber === 'number' ? s.seatNumber : idx);
-            }
-          });
-        }
-      }
-    }
-
-    const socketService = (global as any).socketService;
-    if (socketService) {
-      socketService.emitGiftSent(roomId, {
-        id: effectiveGiftId,
-        clientMessageId: req.body.clientMessageId,
-        senderName: sName,
-        senderAvatar: sAvatar,
-        senderId: sId.toString(),
-        recipientName: targetDisplayStr,
-        recipientId: recipientId || (recipients.length === 1 ? recipients[0].id : null),
-        recipientIds: allRecipientIds,
-        targetSeatIndices: Array.from(seatIndexSet),
-        isAllMic: Boolean(isAllMic || recipientId === 'all'),
-        giftName,
-        icon,
-        image: image || icon,
-        fileType,
-        animationUrl,
-        soundUrl,
-        duration,
-        coins: totalCoinsToDeduct,
-        quantity: giftQuantity,
-        flameScore: room.flameScore,
-        topFans: room.topFans,
-        message: giftMessage.text,
-      });
-    }
-
-    res.json({
-      success: true,
-      message: `Gift sent successfully! 🎁 (${totalCoinsToDeduct} coins deducted, ${totalCoinsToDeduct} beans credited)`,
-      data: {
-        message: giftMessage,
-        flameScore: room.flameScore,
-        remainingCoins: senderUser ? senderUser.coins : 0,
-        topFans: room.topFans,
-        recipients: recipients.map((r) => ({ id: r.id, name: r.name })),
-      },
-    });
-  } catch (error: any) {
-    console.error('Error in sendRoomGift:', error);
-    res.status(500).json({ success: false, message: error.message });
+    res.json({ success: true, data: result.data });
+  } catch (error) {
+    sendRoomPaymentError(res, error);
   }
 };
 
@@ -2167,7 +2022,9 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
 export const requestToSpeak = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { userId, name, avatar } = req.body;
+    const identity = await getRoomIdentity(req);
+    const profile = await User.findById(identity.id).select('fullName username avatar').lean();
+    const avatar = profile?.avatar;
 
     const room = await Room.findOne({ roomId });
     if (!room) {
@@ -2191,11 +2048,18 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
       }));
     }
 
-    const uId = userId || req.user?.id || 'anon';
-    const uName = name || req.user?.fullName || req.user?.username || 'Guest';
+    const uId = identity.id;
+    const uName = profile?.fullName || profile?.username || 'Guest';
+    const existingSeat = room.seats.find(seat => !seat.isEmpty && matchesRoomIdentity(identity, seat.userId));
+    if (existingSeat) {
+      res.json({ success: true, approved: true, seatNumber: existingSeat.seatNumber });
+      return;
+    }
+    room.speakRequests = room.speakRequests.filter(request =>
+      Date.now() - request.requestedAt.getTime() < 60_000);
 
     // Check if user is blacklisted
-    if (room.blacklistedUsers?.some((u) => u.userId === uId)) {
+    if (room.blacklistedUsers?.some((u) => matchesRoomIdentity(identity, u.userId))) {
       res.status(403).json({
         success: false,
         message: '🚫 You are blacklisted from this room',
@@ -2206,7 +2070,7 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
 
     // Check if whitelist is enabled and user is not whitelisted
     if (room.whitelistedUsers && room.whitelistedUsers.length > 0) {
-      const isWhitelisted = room.whitelistedUsers.some((u) => u.userId === uId);
+      const isWhitelisted = room.whitelistedUsers.some((u) => matchesRoomIdentity(identity, u.userId));
       if (!isWhitelisted) {
         res.status(403).json({
           success: false,
@@ -2239,8 +2103,6 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         requestedAt: new Date(),
       });
     }
-    await room.save();
-
     // Check if auto-approve is enabled (default false: requires streamer approval)
     const autoApproveEnabled = room.settings?.autoApproveMicRequests === true;
 
@@ -2267,9 +2129,23 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         // Auto-approve and assign to seat
         const seat = room.seats.find((s) => s.seatNumber === assignedSeat);
         if (seat) {
+          let frameImg: string | null = null;
+          let uGender: string | null = null;
+          try {
+            const isObjId = /^[a-f\d]{24}$/i.test(String(uId));
+            const uDoc = isObjId
+              ? await User.findById(uId).select('equippedFrame gender').lean()
+              : await User.findOne({ userId: String(uId) }).select('equippedFrame gender').lean();
+            if (uDoc) {
+              frameImg = (uDoc as any).equippedFrame?.image || null;
+              uGender = (uDoc as any).gender || null;
+            }
+          } catch (_) {}
           seat.userId = String(uId);
           seat.name = uName;
           seat.avatar = avatar || req.user?.avatar;
+          seat.avatarFrame = frameImg;
+          seat.gender = uGender;
           seat.isEmpty = false;
           seat.isMicOn = true;
           seat.isLocked = false;
@@ -2278,6 +2154,7 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
 
         // Remove from speak requests
         room.speakRequests = room.speakRequests.filter((r) => String(r.userId) !== String(uId));
+        room.increment();
         await room.save();
 
         // Emit WebSocket event for approval
@@ -2316,6 +2193,9 @@ export const requestToSpeak = async (req: any, res: Response): Promise<void> => 
         return;
       }
     }
+
+    room.increment();
+    await room.save();
 
     // If not auto-approved, broadcast mic-request to room and owner
     const socketService = (global as any).socketService;
@@ -2395,6 +2275,7 @@ const cleanupDuplicateRoomsOnStartup = async (): Promise<void> => {
             }
           }
 
+          await preserveRoomGiftHistory(roomToDelete);
           await Room.deleteOne({ _id: roomToDelete._id });
           deletedCount++;
         }
@@ -2655,9 +2536,9 @@ const seedInitialVoiceRoomsIfNeeded = async (): Promise<void> => {
 /**
  * Get available countries from active rooms
  */
-export const getAvailableCountries = async (_req: Request, res: Response): Promise<void> => {
+export const getAvailableCountries = async (req: Request, res: Response): Promise<void> => {
   try {
-    await seedInitialVoiceRoomsIfNeeded();
+    if (req.query.homeFeed !== 'true') await seedInitialVoiceRoomsIfNeeded();
 
     // Get distinct countries from active rooms
     const countries = await Room.distinct('country', { status: 'active' });
@@ -2722,9 +2603,11 @@ export const getAvailableCountries = async (_req: Request, res: Response): Promi
  */
 export const getRoomList = async (req: Request, res: Response): Promise<void> => {
   try {
-    await seedInitialVoiceRoomsIfNeeded();
+    const homeFeed = req.query.homeFeed === 'true';
+    if (!homeFeed) await seedInitialVoiceRoomsIfNeeded();
 
     const { country, category, tag, search, status, isFeatured, followingUserId, followingOnly } = req.query;
+    if (homeFeed) res.set('Cache-Control', 'no-store');
 
     const filter: any = {};
 
@@ -2819,10 +2702,14 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
     }
 
     // Get all rooms first, populating host and owner user profiles for live avatar
-    const allRooms = await Room.find(filter)
+    const roomQuery = Room.find(filter)
       .populate('host', 'fullName username avatar image userId')
       .populate('owner', 'fullName username avatar image userId')
       .sort({ createdAt: -1 });
+    if (homeFeed) {
+      roomQuery.select('roomId host owner hostInfo title tag category country viewerCount micCount seats.isEmpty seats.avatar seats.isHost settings.cover image isLocked isFeatured status createdAt');
+    }
+    const allRooms = await roomQuery;
 
     // Keep only latest room per owner
     const seenOwners = new Set<string>();
@@ -2836,7 +2723,21 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
     });
 
     // Limit to 50 results
-    const rooms = uniqueRooms.slice(0, 50);
+    let rooms = uniqueRooms.slice(0, 50);
+    if (homeFeed) {
+      const featuredOwners = new Set<string>();
+      const featured = allRooms.filter((room) => {
+        const ownerId = room.owner?.toString() || 'no-owner';
+        if (!room.isFeatured || featuredOwners.has(ownerId)) return false;
+        featuredOwners.add(ownerId);
+        return true;
+      }).slice(0, 50);
+      const featuredIds = new Set(featured.map((room) => room.roomId));
+      rooms = [...featured, ...rooms.filter((room) => !featuredIds.has(room.roomId))];
+    }
+    const hostBeanTotals = await getRoomHostLifetimeBeanTotals(
+      rooms.map((room) => room.toObject({ depopulate: true })),
+    );
 
     const formattedRooms = rooms.map((r) => {
       const occupiedSeats = r.seats.filter((s) => !s.isEmpty || s.avatar != null || s.isHost).length;
@@ -2908,8 +2809,8 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
         tag: r.tag || r.category || 'Party',
         category: r.category || 'Party',
         country: r.country || 'Bangladesh',
-        listeners: formatListenersCount(r.viewerCount || 1),
-        viewerCount: r.viewerCount || 1,
+        listeners: formatListenersCount(homeFeed ? r.viewerCount ?? 0 : r.viewerCount || 1),
+        viewerCount: homeFeed ? r.viewerCount ?? 0 : r.viewerCount || 1,
         seats: `${occupiedSeats}/${totalSeats}`,
         occupiedSeats,
         seatCount: totalSeats,
@@ -2918,7 +2819,7 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
         image: finalCoverImage,
         cover: customCover || hostProfileAvatar,
         customCover: hasCustomCover ? customCover : null,
-        flameScore: r.flameScore || 0,
+        flameScore: hostBeanTotals.get(rawHostId || '') ?? 0,
         isLocked: r.isLocked || false,
         isFeatured: r.isFeatured || false,
         status: r.status || 'active',
@@ -2945,7 +2846,6 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
  */
 export const joinRoomByCode = async (req: any, res: Response): Promise<void> => {
   try {
-    const userId = req.user?.id || req.user?._id;
     const rawCode = (req.body?.code ?? req.body?.roomId ?? '').toString().trim();
     const rawPasscode = (req.body?.passcode ?? req.body?.password ?? '').toString().trim();
 
@@ -2954,7 +2854,7 @@ export const joinRoomByCode = async (req: any, res: Response): Promise<void> => 
       return;
     }
 
-    const room = await Room.findOne({ roomId: rawCode, status: 'active' });
+    const room = await roomAccessQuery(rawCode);
     if (!room) {
       res.status(404).json({
         success: false,
@@ -2963,30 +2863,17 @@ export const joinRoomByCode = async (req: any, res: Response): Promise<void> => 
       return;
     }
 
-    const isHost = userId && (String(room.host) === String(userId) || String(room.owner) === String(userId));
-    if (!isHost && room.isLocked && room.lockPassword && room.lockPassword.trim().length > 0) {
-      if (!rawPasscode) {
-        res.status(403).json({
-          success: false,
-          requiresPasscode: true,
-          message: 'This private room requires a 4-digit passcode',
-        });
-        return;
-      }
-      if (rawPasscode !== room.lockPassword.trim()) {
-        res.status(403).json({
-          success: false,
-          requiresPasscode: true,
-          message: 'Incorrect room passcode',
-        });
-        return;
-      }
+    const { denial, grant } = await authorizeRoomEntry(room, await getRoomIdentity(req), undefined, rawPasscode);
+    if (denial) {
+      const { status, ...body } = denial;
+      res.status(status).json({ success: false, ...body });
+      return;
     }
 
     res.status(200).json({
       success: true,
       message: 'Room found',
-      data: room,
+      data: { ...await roomWithFlameScore(room), roomAccess: grant },
     });
   } catch (error: any) {
     console.error('Error in joinRoomByCode:', error);
@@ -3030,11 +2917,12 @@ export const createRoomAdmin = async (req: Request, res: Response): Promise<void
       seats: initialSeats,
       status: 'active',
     });
+    req.app.get('socketService')?.emitHomeFeedChanged('room-list');
 
     res.status(201).json({
       success: true,
       message: 'Room created successfully 🎉',
-      data: newRoom,
+      data: await roomWithFlameScore(newRoom),
     });
   } catch (error: any) {
     console.error('Error in createRoomAdmin:', error);
@@ -3112,11 +3000,12 @@ export const updateRoomAdmin = async (req: Request, res: Response): Promise<void
     }
 
     await room.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('room-list');
 
     res.json({
       success: true,
       message: 'Room updated successfully',
-      data: room,
+      data: await roomWithFlameScore(room),
     });
   } catch (error: any) {
     console.error('Error in updateRoomAdmin:', error);
@@ -3147,7 +3036,9 @@ export const deleteRoomAdmin = async (req: Request, res: Response): Promise<void
       }
     }
 
+    await preserveRoomGiftHistory(room);
     await Room.deleteOne({ _id: room._id });
+    req.app.get('socketService')?.emitHomeFeedChanged('room-list');
 
     res.json({
       success: true,
@@ -3165,7 +3056,11 @@ export const deleteRoomAdmin = async (req: Request, res: Response): Promise<void
 export const getRoomMusic = async (req: Request, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const room = await getOrCreateRoom(roomId);
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
 
     res.json({
       success: true,
@@ -3190,7 +3085,15 @@ export const uploadRoomMusic = async (req: Request, res: Response): Promise<void
       return;
     }
 
-    const room = await getOrCreateRoom(roomId);
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+    if (!canManageRoom(room, await getRoomIdentity(req))) {
+      res.status(403).json({ success: false, message: 'Only the room host or admin can edit the playlist' });
+      return;
+    }
 
     const newMusic = {
       id: `music-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -3229,7 +3132,15 @@ export const uploadRoomMusic = async (req: Request, res: Response): Promise<void
 export const deleteRoomMusic = async (req: Request, res: Response): Promise<void> => {
   try {
     const { roomId, musicId } = req.params;
-    const room = await getOrCreateRoom(roomId);
+    const room = await Room.findOne({ roomId });
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+    if (!canManageRoom(room, await getRoomIdentity(req))) {
+      res.status(403).json({ success: false, message: 'Only the room host or admin can edit the playlist' });
+      return;
+    }
 
     if (room.bgMusics) {
       room.bgMusics = room.bgMusics.filter((m: any) => m.id !== musicId);
@@ -3309,13 +3220,26 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
 
     // Find target seat (default to requested seat, or first empty non-host seat)
     const reqInfo = (room.speakRequests || []).find((r) => String(r.userId) === String(userId));
+    if (!reqInfo || Date.now() - reqInfo.requestedAt.getTime() >= 60_000) {
+      res.status(409).json({ success: false, message: 'This mic request has expired or was cancelled' });
+      return;
+    }
+    if (room.blacklistedUsers?.some(user => String(user.userId) === String(userId))) {
+      res.status(403).json({ success: false, message: 'This user is banned from the room' });
+      return;
+    }
     const targetSeat = Number(seatNumber) || Number((reqInfo as any)?.seatNumber) || 1;
     let seatIdx = room.seats.findIndex((s) => s.seatNumber === targetSeat && !s.isHost);
     if (seatIdx === -1 || !room.seats[seatIdx].isEmpty) {
       seatIdx = room.seats.findIndex((s) => s.isEmpty && !s.isHost);
     }
 
-    let uName = reqInfo?.name;
+    if (seatIdx === -1) {
+      res.status(409).json({ success: false, message: 'No mic seats are available' });
+      return;
+    }
+
+    let uName = reqInfo.name;
     let uAvatar = reqInfo?.avatar;
 
     if (!uName) {
@@ -3329,6 +3253,23 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
       } catch (_) {}
     }
 
+    let uFrame: string | null = null;
+    let uGender: string | null = null;
+    if (userId) {
+      try {
+        const isObjId = /^[a-f\d]{24}$/i.test(String(userId));
+        const uDoc = isObjId
+          ? await User.findById(userId).select('fullName username avatar equippedFrame gender').lean()
+          : await User.findOne({ userId: String(userId) }).select('fullName username avatar equippedFrame gender').lean();
+        if (uDoc) {
+          uName = uName || (uDoc as any).fullName || (uDoc as any).username;
+          uAvatar = uAvatar || (uDoc as any).avatar;
+          uFrame = (uDoc as any).equippedFrame?.image || null;
+          uGender = (uDoc as any).gender || null;
+        }
+      } catch (_) {}
+    }
+
     const assignedSeat = seatIdx !== -1 ? room.seats[seatIdx].seatNumber : targetSeat;
 
     if (seatIdx !== -1) {
@@ -3336,6 +3277,8 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
       room.seats[seatIdx].userId = String(userId);
       room.seats[seatIdx].name = uName || 'Guest';
       room.seats[seatIdx].avatar = uAvatar || null;
+      room.seats[seatIdx].avatarFrame = uFrame;
+      room.seats[seatIdx].gender = uGender;
       room.seats[seatIdx].isMicOn = true;
       room.seats[seatIdx].isLocked = false;
       room.seats[seatIdx].joinedAt = new Date();
@@ -3343,6 +3286,7 @@ export const approveMicRequest = async (req: any, res: Response): Promise<void> 
 
     // Remove from speak requests
     room.speakRequests = (room.speakRequests || []).filter((r) => String(r.userId) !== String(userId));
+    room.increment();
     await room.save();
 
     // Emit WebSocket event to user and room
@@ -3456,6 +3400,26 @@ export const rejectMicRequest = async (req: any, res: Response): Promise<void> =
  * Get all pending mic requests for a room
  * GET /api/rooms/:roomId/mic-requests
  */
+export const cancelMicRequest = async (req: any, res: Response): Promise<void> => {
+  const { roomId } = req.params;
+  const userId = String(req.user.id);
+  try {
+    const room = await Room.findOneAndUpdate({ roomId, 'speakRequests.userId': userId }, {
+      $pull: { speakRequests: { userId } },
+      $inc: { __v: 1 },
+    }, { new: true });
+    if (room) {
+      (global as any).socketService?.broadcastToRoom(roomId, 'mic-requests-updated', {
+        roomId, requests: room.speakRequests,
+      });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Error cancelling mic request:', error);
+    res.status(500).json({ success: false, message: 'Could not cancel mic request' });
+  }
+};
+
 export const getMicRequests = async (req: Request, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
@@ -3687,7 +3651,8 @@ export const addToBlacklist = async (req: any, res: Response): Promise<void> => 
     // Emit WebSocket event to user being kicked
     const socketService = (global as any).socketService;
     if (socketService) {
-      socketService.emitUserKicked(roomId, userId, reason || 'Blacklisted from room');
+      await socketService.refreshRoomAdmission(roomId).catch((error: unknown) =>
+        console.error('Error refreshing room access:', error));
     }
 
     res.json({
@@ -3877,6 +3842,9 @@ export const removeRoomAdmin = async (req: any, res: Response): Promise<void> =>
     room.roomAdmins = (room.roomAdmins || []).filter(
       (a) => a.userId !== String(targetUserId) && a.displayId !== String(targetUserId)
     );
+    if (!room.roomAdmins.some(admin => admin.userId === room.delegatedRoomAdminId)) {
+      room.delegatedRoomAdminId = undefined;
+    }
     await room.save();
 
     const socketService = (global as any).socketService;
@@ -4045,18 +4013,44 @@ export const kickUserFromRoom = async (req: any, res: Response): Promise<void> =
 export const reportUserInRoom = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { reportedUserId, reason, description } = req.body;
-    const reporterId = req.user?.id || req.body.reporterId || 'anonymous';
-
-    console.log(`🚩 [REPORT] Room ${roomId}: User ${reporterId} reported ${reportedUserId} for "${reason}". Details: ${description}`);
-
-    res.json({
-      success: true,
-      message: 'Report submitted successfully. Our safety team will review it.',
+    const reporterId = req.user.id;
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+    const description = typeof req.body.description === 'string' ? req.body.description.trim() : '';
+    if (!reason || reason.length > 120 || description.length > 1000) {
+      res.status(400).json({ success: false, message: 'Enter a reason and up to 1,000 characters of detail' });
+      return;
+    }
+    const room = await Room.findOne({ roomId }).select('title image').lean();
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+    const targetId = String(req.body.reportedUserId || '').trim();
+    const target = targetId ? (
+      mongoose.Types.ObjectId.isValid(targetId)
+        ? await User.findById(targetId).select('fullName username avatar').lean()
+        : /^\d+$/.test(targetId) ? await User.findOne({ userId: Number(targetId) }).select('fullName username avatar').lean() : null
+    ) : null;
+    if (targetId && !target) {
+      res.status(404).json({ success: false, message: 'Reported user not found' });
+      return;
+    }
+    const reporter = await User.findById(reporterId).select('fullName username').lean();
+    const report = await Report.create({
+      reportType: target ? 'user' : 'room',
+      reportedId: String(target?._id ?? room._id),
+      reportedName: target?.fullName || target?.username || room.title,
+      reportedAvatar: target?.avatar || room.image,
+      reportedContent: room.title,
+      reporterId,
+      reporterName: reporter?.fullName || reporter?.username,
+      reason,
+      description,
     });
-  } catch (error: any) {
-    console.error('Error in reportUserInRoom:', error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(201).json({ success: true, data: { reportId: String(report._id) } });
+  } catch (error) {
+    console.error('Error saving room report:', error);
+    res.status(500).json({ success: false, message: 'Could not submit the report' });
   }
 };
 
@@ -4270,7 +4264,7 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
       gender: hostUser?.gender || 'Female',
       country: hostUser?.country || 'Global',
       vipStatus: hostUser?.vipStatus || 'gold',
-      flameScore: room.flameScore || 0,
+      flameScore: await getRoomHostLifetimeBeans(room),
       viewerCount: Math.max(room.viewerCount || 0, viewersList.length),
       seatsCount: room.seats ? room.seats.length : 8,
       admins: populatedRoomAdmins,
@@ -4298,183 +4292,259 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
 export const sendRedPacket = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId } = req.params;
-    const { totalCoins, totalPackets, senderName, senderAvatar } = req.body;
-    const authUserId = req.user?.id || req.user?._id;
-    if (!authUserId) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
+    const userId = String(req.user.id);
+    const coins = Number(req.body.totalCoins);
+    const count = Number(req.body.totalPackets);
+    const blessing = typeof req.body.blessing === 'string' ? req.body.blessing.trim() : '';
+    const delaySeconds = req.body.delaySeconds ?? 0;
+    const requestId = roomPaymentRequestId(req.body.requestId);
+    if (!Number.isSafeInteger(coins) || !Number.isSafeInteger(count) || count < 1 || coins < count) {
+      throw new RoomActionError(400, 'Each packet needs at least one coin');
+    }
+    if ([...blessing].length > 50 || ![0, 30, 60, 120].includes(delaySeconds)) {
+      throw new RoomActionError(400, 'Choose a valid delay and a blessing of up to 50 characters');
     }
 
-    const coins = Number(totalCoins);
-    const count = Number(totalPackets);
+    const { result, replayed } = await commitRoomPayment(
+      ['pocket-drop', roomId, userId, requestId],
+      blessing || delaySeconds ? [coins, count, blessing, delaySeconds] : [coins, count],
+      async session => {
+        const settings = await Setting.findOne()
+          .select('luckyPocketMinCoins luckyPocketMinPeople').session(session).lean();
+        const minimumCoins = settings?.luckyPocketMinCoins ?? 5000;
+        const minimumPeople = settings?.luckyPocketMinPeople ?? 1;
+        if (coins < minimumCoins) {
+          throw new RoomActionError(400, `Lucky Pocket needs at least ${minimumCoins.toLocaleString('en-US')} coins`);
+        }
+        if (count < minimumPeople) {
+          throw new RoomActionError(400, `Lucky Pocket needs at least ${minimumPeople} people`);
+        }
+        const room = await Room.findOne({ roomId }).session(session);
+        if (!room) throw new RoomActionError(404, 'Room not found');
+        const sender = await User.findOneAndUpdate(
+          { _id: userId, coins: { $gte: coins } },
+          { $inc: { coins: -coins } },
+          { new: true, session },
+        );
+        if (!sender) throw new RoomActionError(400, 'Insufficient coins in wallet');
 
-    if (isNaN(coins) || coins <= 0 || isNaN(count) || count <= 0) {
-      res.status(400).json({ success: false, message: 'Invalid coins or packet count' });
-      return;
-    }
-
-    const room = await Room.findOne({ roomId });
-    if (!room) {
-      res.status(404).json({ success: false, message: 'Room not found' });
-      return;
-    }
-
-    // Require resolved authenticated user and atomically deduct coins
-    const senderDoc = await User.findById(authUserId);
-    if (!senderDoc) {
-      res.status(404).json({ success: false, message: 'Sender account not found' });
-      return;
-    }
-
-    const user = await User.findOneAndUpdate(
-      { _id: senderDoc._id, coins: { $gte: coins } },
-      { $inc: { coins: -coins } },
-      { new: true }
-    );
-    if (!user) {
-      res.status(400).json({ success: false, message: 'Insufficient coins in wallet' });
-      return;
-    }
-    const senderId = String(user._id);
-
-    const packetId = `rp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const newPacket = {
-      id: packetId,
-      senderId: senderId || user?._id?.toString() || 'user',
-      senderName: senderName || user?.fullName || user?.username || 'VIP User',
-      senderAvatar: senderAvatar || user?.avatar || null,
-      totalCoins: coins,
-      remainingCoins: coins,
-      totalPackets: count,
-      remainingPackets: count,
-      claimedUsers: [],
-      expiresAt: new Date(Date.now() + 5 * 60 * 1000), // 5 minutes
-      createdAt: new Date(),
-    };
-
-    if (!room.redPackets) room.redPackets = [];
-    room.redPackets.push(newPacket as any);
-    await room.save();
-
-    // Broadcast red packet dropped event to all viewers in room
-    try {
-      const socketSvc = (global as any).socketService;
-      if (socketSvc) {
-        socketSvc.broadcastToRoom(roomId, 'red-packet-dropped', {
-          packet: newPacket,
-          roomId,
-          timestamp: new Date(),
-        });
+        const now = new Date();
+        const claimableAt = new Date(now.getTime() + delaySeconds * 1000);
+        const packet = {
+          id: randomUUID(),
+          senderId: userId,
+          senderName: sender.fullName || sender.username,
+          senderAvatar: sender.avatar,
+          totalCoins: coins,
+          remainingCoins: coins,
+          totalPackets: count,
+          remainingPackets: count,
+          claimedUsers: [],
+          ...(blessing ? { blessing } : {}),
+          ...(delaySeconds ? { claimableAt } : {}),
+          expiresAt: new Date(claimableAt.getTime() + 5 * 60_000),
+          createdAt: now,
+        };
+        room.redPackets ??= [];
+        room.redPackets.push(packet);
+        await room.save({ session });
+        await new WalletTransaction({
+          userId: sender._id, userName: sender.username, userNumericId: String(sender.userId),
+          walletType: 'coin', transactionType: 'red_packet_send', title: 'Dropped a Lucky Pocket',
+          amount: coins, isPositive: false, balanceBefore: sender.coins + coins,
+          balanceAfter: sender.coins, status: 'completed', referenceId: packet.id,
+          metadata: { roomId },
+        }).save({ session });
+        return {
+          packet,
+          senderCoins: sender.coins,
+          isLocked: Boolean(room.isLocked),
+          roomTitle: room.title,
+          hostName: room.hostInfo?.name || packet.senderName,
+          hostAvatar: room.hostInfo?.avatar || packet.senderAvatar,
+          roomCategory: room.category,
+        };
       }
-    } catch (_) {}
-
+    );
+    if (!replayed) {
+      const socketService = (global as any).socketService;
+      const payload = {
+        packet: {
+          ...result.packet,
+          originRoomId: roomId,
+          roomTitle: result.roomTitle,
+          hostName: result.hostName,
+          hostAvatar: result.hostAvatar,
+          roomCategory: result.roomCategory,
+        },
+        roomId,
+        originRoomId: roomId,
+        roomTitle: result.roomTitle,
+        hostName: result.hostName,
+        hostAvatar: result.hostAvatar,
+        roomCategory: result.roomCategory,
+        timestamp: new Date(),
+      };
+      if (result.isLocked) {
+        socketService?.broadcastToRoom(roomId, 'red-packet-dropped', payload);
+      } else {
+        socketService?.getIO()?.emit('red-packet-dropped', payload);
+      }
+    }
     res.json({
       success: true,
-      message: 'Lucky Red Packet dropped successfully! 🧧🎉',
-      data: newPacket,
+      data: {
+        ...result.packet,
+        originRoomId: roomId,
+        roomTitle: result.roomTitle,
+        hostName: result.hostName,
+        senderCoins: result.senderCoins,
+      },
     });
-  } catch (error: any) {
-    console.error('Error in sendRedPacket:', error);
-    res.status(500).json({ success: false, message: error.message || 'Failed to drop Red Packet' });
+  } catch (error) {
+    sendRoomPaymentError(res, error);
   }
 };
 
-/**
- * Claim coins from a Lucky Red Packet
- */
+export const getActiveGlobalRedPackets = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const now = new Date();
+    const rooms = await Room.find({
+      status: 'active',
+      isLocked: { $ne: true },
+      redPackets: {
+        $elemMatch: {
+          remainingPackets: { $gt: 0 },
+          expiresAt: { $gt: now },
+        },
+      },
+    })
+      .select('roomId title category hostInfo redPackets')
+      .lean();
+
+    const packets: any[] = [];
+    for (const room of rooms) {
+      for (const p of room.redPackets ?? []) {
+        if ((p.remainingPackets ?? 0) > 0 && p.expiresAt && new Date(p.expiresAt) > now) {
+          packets.push({
+            id: p.id,
+            originRoomId: room.roomId,
+            roomId: room.roomId,
+            roomTitle: room.title,
+            hostName: room.hostInfo?.name || p.senderName,
+            hostAvatar: room.hostInfo?.avatar || p.senderAvatar,
+            roomCategory: room.category,
+            senderId: p.senderId,
+            senderName: p.senderName,
+            senderAvatar: p.senderAvatar,
+            totalCoins: p.totalCoins,
+            totalPackets: p.totalPackets,
+            remainingPackets: p.remainingPackets,
+            blessing: p.blessing,
+            claimableAt: p.claimableAt,
+            expiresAt: p.expiresAt,
+            createdAt: p.createdAt,
+          });
+        }
+      }
+    }
+    packets.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    res.json({ success: true, data: packets });
+  } catch (error: any) {
+    console.error('Error fetching active global red packets:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 export const claimRedPacket = async (req: any, res: Response): Promise<void> => {
   try {
     const { roomId, packetId } = req.params;
-    const { userName, userAvatar } = req.body;
-    const userId = req.user?.id || req.user?._id;
-    if (!userId) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
-    }
+    const userId = String(req.user.id);
+    const { result, replayed } = await commitRoomPayment(
+      ['pocket-claim', roomId, packetId, userId], null, async session => {
+        const room = await Room.findOne({ roomId }).session(session);
+        const packet = room?.redPackets?.find(item => item.id === packetId);
+        if (!room || !packet) throw new RoomActionError(404, 'Lucky Pocket not found');
 
-    const room = await Room.findOne({ roomId });
-    if (!room || !room.redPackets) {
-      res.status(404).json({ success: false, message: 'Room or Red Packet not found' });
-      return;
-    }
+        // Older packets have claim records but no payment receipt.
+        const prior = packet.claimedUsers.find(claim => claim.userId === userId);
+        if (prior) {
+          const user = await User.findById(userId).select('coins').session(session).lean();
+          return {
+            coinsWon: prior.coins, newCoinsBalance: user?.coins,
+            remainingPackets: packet.remainingPackets, remainingCoins: packet.remainingCoins,
+            userName: prior.userName, alreadyClaimed: true,
+          };
+        }
+        if (!packet.expiresAt || packet.expiresAt <= new Date()) {
+          throw new RoomActionError(410, 'Lucky Pocket has expired');
+        }
+        if (packet.claimableAt && packet.claimableAt > new Date()) {
+          throw new RoomActionError(409, 'This Lucky Pocket is not open yet');
+        }
+        if (packet.remainingPackets <= 0 || packet.remainingCoins < packet.remainingPackets) {
+          throw new RoomActionError(409, 'No Lucky Pocket shares are available');
+        }
+        const maxShare = Math.min(
+          packet.remainingCoins - packet.remainingPackets + 1,
+          Math.floor(packet.remainingCoins / packet.remainingPackets * 2),
+        );
+        const coinsWon = packet.remainingPackets === 1
+          ? packet.remainingCoins
+          : Math.floor(Math.random() * maxShare) + 1;
+        const claimant = await User.findByIdAndUpdate(
+          userId, { $inc: { coins: coinsWon } }, { new: true, session },
+        );
+        if (!claimant) throw new RoomActionError(404, 'Claimant account not found');
 
-    const packet = room.redPackets.find((p: any) => p.id === packetId);
-    if (!packet) {
-      res.status(404).json({ success: false, message: 'Red Packet not found' });
-      return;
-    }
-
-    if (packet.remainingPackets <= 0 || packet.remainingCoins <= 0) {
-      res.status(400).json({ success: false, message: 'All Red Packets have been claimed!' });
-      return;
-    }
-
-    // Check if user already claimed
-    const alreadyClaimed = packet.claimedUsers.some((c: any) => String(c.userId) === String(userId));
-    if (alreadyClaimed) {
-      res.status(400).json({ success: false, message: 'You have already claimed this Red Packet!' });
-      return;
-    }
-
-    // Calculate random share
-    let coinsWon = 1;
-    if (packet.remainingPackets === 1) {
-      coinsWon = packet.remainingCoins;
-    } else {
-      const maxShare = Math.floor((packet.remainingCoins / packet.remainingPackets) * 2);
-      coinsWon = Math.max(1, Math.floor(Math.random() * maxShare) + 1);
-      coinsWon = Math.min(coinsWon, packet.remainingCoins - (packet.remainingPackets - 1));
-    }
-
-    packet.remainingCoins = Math.max(0, packet.remainingCoins - coinsWon);
-    packet.remainingPackets = Math.max(0, packet.remainingPackets - 1);
-    packet.claimedUsers.push({
-      userId: String(userId),
-      userName: userName || 'Lucky User',
-      avatar: userAvatar || null,
-      coins: coinsWon,
-      claimedAt: new Date(),
-    });
-
-    await room.save();
-
-    // Atomically credit coins to claimant user wallet
-    const updatedClaimant = await User.findByIdAndUpdate(
-      userId,
-      { $inc: { coins: coinsWon } },
-      { new: true }
-    );
-
-    // Broadcast claim event
-    try {
-      const socketSvc = (global as any).socketService;
-      if (socketSvc) {
-        socketSvc.broadcastToRoom(roomId, 'red-packet-claimed', {
-          packetId,
-          userId,
-          userName,
-          coinsWon,
-          remainingPackets: packet.remainingPackets,
-          timestamp: new Date(),
+        const userName = claimant.fullName || claimant.username;
+        packet.remainingCoins -= coinsWon;
+        packet.remainingPackets--;
+        packet.claimedUsers.push({
+          userId, userName, avatar: claimant.avatar, coins: coinsWon, claimedAt: new Date(),
         });
+        await room.save({ session });
+        await new WalletTransaction({
+          userId: claimant._id, userName: claimant.username, userNumericId: String(claimant.userId),
+          walletType: 'coin', transactionType: 'red_packet_claim', title: 'Claimed a Lucky Pocket',
+          amount: coinsWon, isPositive: true, balanceBefore: claimant.coins - coinsWon,
+          balanceAfter: claimant.coins, status: 'completed', referenceId: packetId,
+          metadata: { roomId },
+        }).save({ session });
+        return {
+          coinsWon, newCoinsBalance: claimant.coins, userName,
+          remainingPackets: packet.remainingPackets, remainingCoins: packet.remainingCoins,
+          alreadyClaimed: false, isLocked: Boolean(room.isLocked),
+        };
       }
-    } catch (_) {}
-
-    res.json({
-      success: true,
-      message: `Congratulations! You received ${coinsWon} coins! 🪙🎉`,
-      data: {
-        coinsWon,
-        newCoinsBalance: updatedClaimant?.coins,
-        remainingPackets: packet.remainingPackets,
-        remainingCoins: packet.remainingCoins,
-      },
-    });
-  } catch (error: any) {
-    console.error('Error in claimRedPacket:', error);
-    res.status(500).json({ success: false, message: error.message || 'Failed to claim Red Packet' });
+    );
+    if (!replayed && !result.alreadyClaimed) {
+      const socketService = (global as any).socketService;
+      const claimPayload = {
+        roomId, originRoomId: roomId, packetId, userId, userName: result.userName,
+        coinsWon: result.coinsWon, remainingPackets: result.remainingPackets, timestamp: new Date(),
+      };
+      if (result.isLocked) {
+        socketService?.broadcastToRoom(roomId, 'red-packet-claimed', claimPayload);
+      } else {
+        socketService?.getIO()?.emit('red-packet-claimed', claimPayload);
+      }
+    }
+    const { userName: _userName, isLocked: _isLocked, ...data } = result;
+    res.json({ success: true, data: { ...data, originRoomId: roomId, alreadyClaimed: replayed || result.alreadyClaimed } });
+  } catch (error) {
+    sendRoomPaymentError(res, error);
   }
 };
+
+function sendRoomPaymentError(res: Response, error: unknown) {
+  if (error instanceof RoomActionError) {
+    res.status(error.status).json({ success: false, message: error.message });
+    return;
+  }
+  console.error('Room payment failed:', error);
+  res.status(500).json({ success: false, message: 'Could not complete the room payment' });
+}
 
 /**
  * Clear all chat messages in a room (Owner or Room Admin)
@@ -4508,7 +4578,9 @@ export const clearRoomChat = async (req: any, res: Response): Promise<void> => {
       return;
     }
 
+    const clearedAt = new Date();
     room.messages = [];
+    room.chatClearedAt = clearedAt;
     await room.save();
 
     const socketService = (global as any).socketService;
@@ -4516,11 +4588,12 @@ export const clearRoomChat = async (req: any, res: Response): Promise<void> => {
       socketService.broadcastToRoom(roomId, 'chat-cleared', {
         roomId,
         clearedBy: callerId,
-        timestamp: new Date(),
+        timestamp: clearedAt.toISOString(),
+        clearedAt: clearedAt.toISOString(),
       });
     }
 
-    res.json({ success: true, message: 'Room chat cleared' });
+    res.json({ success: true, message: 'Room chat cleared', clearedAt: clearedAt.toISOString() });
   } catch (error: any) {
     console.error('Error in clearRoomChat:', error);
     res.status(500).json({ success: false, message: error.message });

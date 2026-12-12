@@ -22,6 +22,13 @@ export interface ISetting extends Document {
   beanToCoinRate: number; // 1 Bean = X Coins: beanConvertBaseCoins / beanConvertBaseBeans (e.g. 1.0, 0.8)
   minBeanToCoinConvert: number; // Minimum beans required to convert (default 100)
 
+  // Live-gift settlement: Beans awarded per Coin spent on a recipient.
+  giftConvertBaseCoins: number;
+  giftConvertBaseBeans: number;
+  giftCoinToBeanRate: number;
+  luckyPocketMinCoins: number;
+  luckyPocketMinPeople: number;
+
   // General settings
   appName: string;
   supportEmail: string;
@@ -126,6 +133,12 @@ const SettingSchema: Schema = new Schema(
       default: 100,
       min: 1,
     },
+    // Gift Coin -> Bean conversion. Separate from the user Bean -> Coin exchange.
+    giftConvertBaseCoins: { type: Number, default: 100, min: 1 },
+    giftConvertBaseBeans: { type: Number, default: 60, min: 1 },
+    giftCoinToBeanRate: { type: Number, default: 0.6, min: 0.000001 },
+    luckyPocketMinCoins: { type: Number, default: 5000, min: 1, max: 999999999 },
+    luckyPocketMinPeople: { type: Number, default: 1, min: 1, max: 50 },
 
     // General
     appName: {

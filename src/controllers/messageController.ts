@@ -33,6 +33,33 @@ function buildUserQueryOr(identifiers: (string | number | undefined | null)[]): 
   return queryOr;
 }
 
+export const getHomeCounters = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = (req as Request & { user?: { id: string } }).user?.id;
+    const user = id && isValidObjectId(id)
+      ? await User.findById(id).select('coins userId username').lean()
+      : null;
+    if (!user) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+    const identifiers = [String(user._id), user.userId?.toString(), user.username]
+      .filter((value): value is string => Boolean(value));
+    const conversations = await Conversation.find({ participants: { $in: identifiers } })
+      .select('unreadCounts').lean();
+    const unread = conversations.reduce((sum, conversation) => {
+      const counts = conversation.unreadCounts as unknown as Map<string, number> | Record<string, number> | undefined;
+      return sum + Math.max(0, ...identifiers.map((key) =>
+        (counts instanceof Map ? counts.get(key) : counts?.[key]) ?? 0));
+    }, 0);
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, data: { coins: user.coins ?? 0, unread } });
+  } catch (error) {
+    console.error('Error fetching Home counters:', error);
+    res.status(500).json({ success: false, message: 'Could not load Home counters' });
+  }
+};
+
 export const getConversations = async (req: Request, res: Response): Promise<void> => {
   try {
     const rawUserId = (req.query.userId as string) || (req as any).user?.id || 'guest';
@@ -720,6 +747,7 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
       if (socketService) {
         socketService.emitDirectMessage(conversationId, formattedPayload);
       }
+      req.app.get('socketService')?.emitHomeCountersChanged(String(rId));
     } catch (sockErr) {
       console.warn('Socket broadcast error for direct message:', sockErr);
     }

@@ -2,8 +2,7 @@ import { Request, Response } from 'express';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
 import { sendSuccess, sendError } from '../utils/response';
 import { generateAgoraUid } from './liveController';
-import { Room } from '../models/Room';
-import { User } from '../models/User';
+import { getRoomIdentity, isRoomOwner, matchesRoomIdentity, roomAccessDenial, roomAccessQuery } from '../utils/roomAccess';
 
 /**
  * Generate Agora RTC token for live voice chat room
@@ -25,61 +24,25 @@ export const getAgoraToken = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const requesterId = (req as any).user?.id || (req as any).user?._id;
-    const requesterRole = (req as any).user?.role;
-    const roleParam = (req.query.role as string || '').toLowerCase();
+    const identity = await getRoomIdentity(req);
+    const room = await roomAccessQuery(roomId);
+    if (!room) {
+      sendError(res, 404, 'Room not found');
+      return;
+    }
+    const denial = roomAccessDenial(room, identity, req.get('X-Room-Access'));
+    if (denial) {
+      res.status(denial.status).json({ success: false, ...denial });
+      return;
+    }
+    const roleParam = String(req.query.role || '').toLowerCase();
     const wantsPublisher = roleParam === 'publisher' || roleParam === 'broadcaster';
 
-    // Only grant RtcRole.PUBLISHER if caller is an admin, room owner/host, or currently holding a mic seat
-    let role = RtcRole.SUBSCRIBER;
-    if (wantsPublisher && requesterId) {
-      if (requesterRole === 'admin' || requesterRole === 'superadmin') {
-        role = RtcRole.PUBLISHER;
-      } else {
-        const room = await Room.findOne({ roomId }).select('owner host seats roomAdmins').lean();
-        if (!room) {
-          // Brand new room creation/start by authenticated user
-          role = RtcRole.PUBLISHER;
-        } else {
-          const reqUser = await User.findById(requesterId).select('userId username').lean().catch(() => null);
-          const candidateIds = new Set(
-            [
-              String(requesterId),
-              reqUser?.userId ? String(reqUser.userId) : '',
-              reqUser?.username || '',
-            ].filter(Boolean)
-          );
-          const isHostOrOwner =
-            (room.owner && candidateIds.has(String(room.owner))) ||
-            (room.host && candidateIds.has(String(room.host)));
-          const isSeated = Array.isArray(room.seats) && room.seats.some(
-            (s: any) => !s.isEmpty && s.userId && candidateIds.has(String(s.userId))
-          );
-          const isRoomAdmin = Array.isArray(room.roomAdmins) && room.roomAdmins.some(
-            (a: any) => a.userId && candidateIds.has(String(a.userId))
-          );
-          if (isHostOrOwner || isSeated || isRoomAdmin) {
-            role = RtcRole.PUBLISHER;
-          }
-        }
-      }
-    }
-
-    // UID: Numeric UID (0 allows Agora to auto-assign or custom 32-bit integer)
-    let uid = 0;
-    if (req.query.uid) {
-      const parsedUid = parseInt(req.query.uid as string, 10);
-      if (!isNaN(parsedUid) && parsedUid >= 0) {
-        uid = parsedUid;
-      }
-    } else if (req.query.userId) {
-      uid = generateAgoraUid(req.query.userId as string);
-    }
-
-    // Expiration: 24 hours (86400 seconds)
-    const expireTimeInSeconds = 86400;
-    const currentTimestamp = Math.floor(Date.now() / 1000);
-    const privilegeExpiredTs = currentTimestamp + expireTimeInSeconds;
+    const seat = room.seats.find(s => !s.isEmpty && matchesRoomIdentity(identity, s.userId));
+    const canPublish = seat?.isMicOn === true || (room.isLive && isRoomOwner(room, identity));
+    const role = wantsPublisher && canPublish ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER;
+    const uid = generateAgoraUid(identity.id);
+    const expireTimeInSeconds = 300;
 
     const token = RtcTokenBuilder.buildTokenWithUid(
       appId,
@@ -87,8 +50,8 @@ export const getAgoraToken = async (req: Request, res: Response): Promise<void> 
       roomId,
       uid,
       role,
-      privilegeExpiredTs,
-      privilegeExpiredTs
+      expireTimeInSeconds,
+      expireTimeInSeconds
     );
 
     sendSuccess(res, 200, 'Agora RTC token generated successfully', {

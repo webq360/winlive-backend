@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { EntryEffectMedia, entryEffectMediaFields } from '../utils/entryEffect';
 
 export type StoreCategory = 'theme' | 'avatar_frame' | 'entry_effect' | 'special_badge' | 'chat_bubble';
 
@@ -7,6 +8,7 @@ export interface IStoreItem extends Document {
   category: StoreCategory;
   image: string;
   previewUrl?: string;
+  entryMedia?: EntryEffectMedia | null;
   price: number;
   validityDays: number;
   badge?: string;
@@ -44,6 +46,7 @@ const storeItemSchema = new Schema<IStoreItem>(
       default: '',
       trim: true,
     },
+    entryMedia: { type: new Schema(entryEffectMediaFields, { _id: false }), default: undefined },
     price: {
       type: Number,
       required: [true, 'Coin price is required'],
@@ -53,6 +56,7 @@ const storeItemSchema = new Schema<IStoreItem>(
     validityDays: {
       type: Number,
       default: 30, // 30 Days default, 0 = permanent
+      min: 0,
     },
     badge: {
       type: String,

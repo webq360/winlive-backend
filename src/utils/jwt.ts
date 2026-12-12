@@ -23,6 +23,24 @@ const getRefreshSecret = (): string => {
   return DEV_EPHEMERAL_REFRESH;
 };
 
+// A room grant is signed with a distinct key and cannot authenticate an API request.
+const roomGrantKey = () => crypto.createHmac('sha256', getJwtSecret()).update('room-access').digest();
+
+export const signRoomGrant = (userId: string, roomId: string, lock: string): string =>
+  jwt.sign({ lock }, roomGrantKey(), { subject: userId, audience: roomId, expiresIn: '12h' });
+
+export const verifyRoomGrant = (
+  token: unknown, userId: string, roomId: string, lock: string
+): boolean => {
+  if (typeof token !== 'string' || !token) return false;
+  try {
+    const payload = jwt.verify(token, roomGrantKey(), { subject: userId, audience: roomId });
+    return typeof payload !== 'string' && payload.lock === lock;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Generate Access Token
  */

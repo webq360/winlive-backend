@@ -1,3 +1,4 @@
+import { getRoomIdentity, isRoomOwner, roomAccessDenial, roomAccessQuery } from '../utils/roomAccess';
 import { Response } from 'express';
 import mongoose from 'mongoose';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
@@ -76,6 +77,11 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
     // Find or create room
     let room = await Room.findOne({ roomId });
     
+    if (room && !isRoomOwner(room, { id: String(userId), displayId: hostUser?.userId?.toString() })) {
+      res.status(403).json({ success: false, message: 'Only the room owner can start a broadcast' });
+      return;
+    }
+
     if (!room) {
       room = new Room({
         roomId,
@@ -111,6 +117,7 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
       });
     } else {
       room.isLive = true;
+      room.status = 'active';
       room.startedAt = new Date();
       room.hostAgoraUid = uid;
       if (title) room.title = title;
@@ -284,9 +291,14 @@ export const getLiveStreamDetails = async (req: any, res: Response): Promise<voi
   try {
     const { roomId } = req.params;
 
-    const room = await Room.findOne({ roomId });
+    const room = await roomAccessQuery(roomId);
     if (!room || !room.isLive) {
       res.status(404).json({ success: false, message: 'Live stream not found' });
+      return;
+    }
+    const denial = roomAccessDenial(room, await getRoomIdentity(req), req.get('X-Room-Access'));
+    if (denial) {
+      res.status(denial.status).json({ success: false, message: denial.message });
       return;
     }
 
@@ -355,8 +367,9 @@ export const updateLiveStream = async (req: any, res: Response): Promise<void> =
  */
 export const joinLiveStream = async (req: any, res: Response): Promise<void> => {
   try {
-    const { roomId, userName } = req.body;
-    const userId = req.user?.id || req.body.userId;
+    const roomId = req.params.roomId || req.body.roomId;
+    const { userName } = req.body;
+    const userId = req.user.id;
 
     const appId = process.env.AGORA_APP_ID || '';
     const appCertificate = process.env.AGORA_APP_CERTIFICATE || '';
@@ -365,9 +378,14 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
       return;
     }
 
-    const room = await Room.findOne({ roomId });
+    const room = await roomAccessQuery(roomId);
     if (!room || !room.isLive) {
       res.status(404).json({ success: false, message: 'Live stream not found' });
+      return;
+    }
+    const denial = roomAccessDenial(room, await getRoomIdentity(req), req.get('X-Room-Access'));
+    if (denial) {
+      res.status(denial.status).json({ success: false, message: denial.message });
       return;
     }
 

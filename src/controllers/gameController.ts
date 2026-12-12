@@ -1,170 +1,207 @@
 import { Request, Response } from 'express';
-import { Game } from '../models/Game';
+import { isValidObjectId } from 'mongoose';
+import { Game, IGame } from '../models/Game';
+import { isGameCatalogEnabled, setGameCatalogEnabled } from '../models/GameCatalogSettings';
 import { GameHistory } from '../models/GameHistory';
 
-/* ==========================================================================
-   Game CRUD Controllers
-   ========================================================================== */
+const escapeRegExp = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const formatGame = (game: IGame) => ({ ...game.toObject(), id: game.id });
+const publicGame = (game: IGame) => ({
+  id: game.id,
+  name: game.name,
+  image: game.image,
+  category: game.category,
+});
+
+function catalogChanged(req: Request) {
+  req.app.get('socketService')?.emitGameCatalogChanged();
+}
+
+function gameUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      return null;
+    }
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export const getGameSettings = async (_req: Request, res: Response): Promise<void> => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ success: true, data: { enabled: await isGameCatalogEnabled() } });
+};
+
+export const updateGameSettings = async (req: Request, res: Response): Promise<void> => {
+  const { enabled } = req.body ?? {};
+  if (typeof enabled !== 'boolean') {
+    res.status(400).json({ success: false, message: 'Enabled must be a boolean' });
+    return;
+  }
+
+  await setGameCatalogEnabled(enabled);
+  catalogChanged(req);
+  res.json({ success: true, data: { enabled } });
+};
+
+export const getGameCatalog = async (_req: Request, res: Response): Promise<void> => {
+  res.set('Cache-Control', 'no-store');
+  const enabled = await isGameCatalogEnabled();
+  const games = enabled
+    ? await Game.find({ status: 'active' }).sort({ order: 1, createdAt: -1 })
+    : [];
+  res.json({ success: true, data: { enabled, games: games.filter((game) => gameUrl(game.link)).map(publicGame) } });
+};
+
+function isGameAdmin(req: Request): boolean {
+  const role = (req as Request & { user?: { role: string } }).user?.role;
+  return role === 'admin' || role === 'superadmin';
+}
 
 export const getGames = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { status, search, category } = req.query;
-    const query: Record<string, any> = {};
-
-    if (status && status !== 'all') {
-      query.status = status;
-    }
-    if (category && category !== 'all') {
-      query.category = category;
-    }
-    if (search) {
-      const searchRegex = new RegExp(String(search).trim(), 'i');
-      query.$or = [{ name: searchRegex }, { category: searchRegex }];
-    }
-
-    const games = await Game.find(query).sort({ order: 1, createdAt: -1 });
-    const formatted = games.map((g) => ({
-      ...g.toObject(),
-      id: g._id.toString(),
-    }));
-
-    res.status(200).json({ success: true, data: formatted });
-  } catch (error: any) {
-    console.error('Error fetching games:', error);
-    res.status(500).json({ success: false, message: error.message });
+  res.set('Cache-Control', 'no-store');
+  const isAdmin = isGameAdmin(req);
+  if (!isAdmin && !(await isGameCatalogEnabled())) {
+    res.json({ success: true, data: [] });
+    return;
   }
+
+  const { status, search, category } = req.query;
+  const query: Record<string, unknown> = {};
+  if (!isAdmin) query.status = 'active';
+  if (isAdmin && (status === 'active' || status === 'inactive')) query.status = status;
+  if (typeof category === 'string' && category !== 'all') query.category = category;
+  if (typeof search === 'string' && search.trim()) {
+    const searchRegex = new RegExp(escapeRegExp(search.trim().slice(0, 100)), 'i');
+    query.$or = [{ name: searchRegex }, { category: searchRegex }];
+  }
+
+  const games = await Game.find(query).sort({ order: 1, createdAt: -1 });
+  const data = isAdmin ? games.map(formatGame) : games.filter((game) => gameUrl(game.link)).map(publicGame);
+  res.json({ success: true, data });
 };
 
 export const getGameById = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const game = await Game.findById(req.params.id);
-    if (!game) {
-      res.status(404).json({ success: false, message: 'Game not found' });
-      return;
-    }
-    res.status(200).json({
-      success: true,
-      data: {
-        ...game.toObject(),
-        id: game._id.toString(),
-      },
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+  res.set('Cache-Control', 'no-store');
+  const isAdmin = isGameAdmin(req);
+  const id = req.params.id as string;
+  const game = isValidObjectId(id) ? await Game.findById(id) : null;
+  if (isAdmin && game) {
+    res.json({ success: true, data: formatGame(game) });
+    return;
   }
+
+  await respondWithPlayableGame(game, res);
 };
+
+export const launchGame = async (req: Request, res: Response): Promise<void> => {
+  res.set('Cache-Control', 'no-store');
+  const id = req.params.id;
+  await respondWithPlayableGame(isValidObjectId(id) ? await Game.findById(id) : null, res);
+};
+
+async function respondWithPlayableGame(game: IGame | null, res: Response) {
+  const link = game?.status === 'active' && (await isGameCatalogEnabled()) ? gameUrl(game.link) : null;
+  if (!game || !link) {
+    res.status(404).json({ success: false, message: 'This game is unavailable' });
+    return;
+  }
+  res.json({ success: true, data: { ...publicGame(game), link } });
+}
+
+function applyGameFields(game: IGame, body: Record<string, unknown>, creating: boolean) {
+  for (const field of ['name', 'link', 'image', 'category'] as const) {
+    const value = body[field];
+    if (value !== undefined) {
+      if (typeof value !== 'string') throw new Error(`Invalid ${field}`);
+      game[field] = value.trim();
+    }
+  }
+  if (creating || body.link !== undefined) {
+    if (!gameUrl(game.link)) throw new Error('Enter a valid HTTP or HTTPS game URL');
+  }
+  for (const field of ['minWinPercent', 'maxWinPercent', 'order'] as const) {
+    const value = body[field];
+    if (value !== undefined) {
+      if ((typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) || !Number.isFinite(Number(value))) {
+        throw new Error(`Invalid ${field}`);
+      }
+      game[field] = Number(value);
+    }
+  }
+  if (game.minWinPercent > game.maxWinPercent) {
+    throw new Error('Minimum win percentage must be at most the maximum');
+  }
+  if (body.status !== undefined) {
+    if (body.status !== 'active' && body.status !== 'inactive') throw new Error('Invalid game status');
+    game.status = body.status;
+  }
+}
 
 export const createGame = async (req: Request, res: Response): Promise<void> => {
   try {
-    const {
-      name,
-      link,
-      image,
-      minWinPercent = 10,
-      maxWinPercent = 80,
-      category = 'General',
-      status = 'active',
-      order,
-    } = req.body;
-
-    if (!name || !name.trim()) {
-      res.status(400).json({ success: false, message: 'Game Name is required' });
-      return;
-    }
-    if (!link || !link.trim()) {
-      res.status(400).json({ success: false, message: 'Game Link is required' });
-      return;
-    }
-
-    const count = await Game.countDocuments();
-
-    const game = new Game({
-      name: name.trim(),
-      link: link.trim(),
-      image: image ? image.trim() : '',
-      minWinPercent: Number(minWinPercent) || 0,
-      maxWinPercent: Number(maxWinPercent) || 100,
-      category: category ? category.trim() : 'General',
-      status,
-      order: order !== undefined && order !== null ? Number(order) : count + 1,
-    });
-
+    const game = new Game({ order: await Game.countDocuments() + 1 });
+    applyGameFields(game, req.body ?? {}, true);
     await game.save();
-    res.status(201).json({
-      success: true,
-      data: {
-        ...game.toObject(),
-        id: game._id.toString(),
-      },
-    });
+    catalogChanged(req);
+    res.status(201).json({ success: true, data: formatGame(game) });
   } catch (error: any) {
-    console.error('Error creating game:', error);
     res.status(400).json({ success: false, message: error.message });
   }
 };
 
 export const updateGame = async (req: Request, res: Response): Promise<void> => {
   try {
-    const updateData: any = { ...req.body };
-    if (updateData.name) updateData.name = updateData.name.trim();
-    if (updateData.link) updateData.link = updateData.link.trim();
-    if (updateData.image !== undefined) updateData.image = updateData.image.trim();
-    if (updateData.minWinPercent !== undefined) updateData.minWinPercent = Number(updateData.minWinPercent);
-    if (updateData.maxWinPercent !== undefined) updateData.maxWinPercent = Number(updateData.maxWinPercent);
-
-    const game = await Game.findByIdAndUpdate(req.params.id, updateData, { new: true });
+    const id = req.params.id as string;
+    const game = isValidObjectId(id) ? await Game.findById(id) : null;
     if (!game) {
       res.status(404).json({ success: false, message: 'Game not found' });
       return;
     }
-
-    res.status(200).json({
-      success: true,
-      data: {
-        ...game.toObject(),
-        id: game._id.toString(),
-      },
-    });
+    applyGameFields(game, req.body ?? {}, false);
+    await game.save();
+    catalogChanged(req);
+    res.json({ success: true, data: formatGame(game) });
   } catch (error: any) {
-    console.error('Error updating game:', error);
     res.status(400).json({ success: false, message: error.message });
   }
 };
 
 export const deleteGame = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const game = await Game.findByIdAndDelete(req.params.id);
-    if (!game) {
-      res.status(404).json({ success: false, message: 'Game not found' });
-      return;
-    }
-    res.status(200).json({ success: true, message: 'Game deleted successfully' });
-  } catch (error: any) {
-    console.error('Error deleting game:', error);
-    res.status(500).json({ success: false, message: error.message });
+  const id = req.params.id as string;
+  const game = isValidObjectId(id) ? await Game.findByIdAndDelete(id) : null;
+  if (!game) {
+    res.status(404).json({ success: false, message: 'Game not found' });
+    return;
   }
+  catalogChanged(req);
+  res.json({ success: true, message: 'Game deleted successfully' });
 };
 
 export const toggleGameStatus = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const game = await Game.findById(req.params.id);
-    if (!game) {
-      res.status(404).json({ success: false, message: 'Game not found' });
-      return;
-    }
-    game.status = game.status === 'active' ? 'inactive' : 'active';
-    await game.save();
-
-    res.status(200).json({
-      success: true,
-      data: {
-        ...game.toObject(),
-        id: game._id.toString(),
-      },
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+  const id = req.params.id as string;
+  const status = req.body?.status;
+  if (status !== undefined && status !== 'active' && status !== 'inactive') {
+    res.status(400).json({ success: false, message: 'Invalid game status' });
+    return;
   }
+  const game = isValidObjectId(id)
+    ? await Game.findByIdAndUpdate(
+        id,
+        [{ $set: { status: status ?? { $cond: [{ $eq: ['$status', 'active'] }, 'inactive', 'active'] } } }],
+        { new: true }
+      )
+    : null;
+  if (!game) {
+    res.status(404).json({ success: false, message: 'Game not found' });
+    return;
+  }
+  catalogChanged(req);
+  res.json({ success: true, data: formatGame(game) });
 };
 
 /* ==========================================================================

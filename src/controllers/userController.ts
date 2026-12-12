@@ -1549,11 +1549,14 @@ export const getUserPreferences = async (req: Request, res: Response) => {
         { username: id },
       ].filter(Boolean) as any[],
     }).select('preferences');
+    if (!user) return responses.notFound(res, 'User not found');
+    if (String(user._id) !== String((req as any).user?.id)) return responses.forbidden(res, 'Access denied');
 
     const defaultPrefs = {
       voiceOn: true,
       gameEntry: true,
       entryEffect: true,
+      entryEffectSound: false,
       giftEffects: true,
       luckyGiftSound: true,
       notificationSound: true,
@@ -1561,7 +1564,7 @@ export const getUserPreferences = async (req: Request, res: Response) => {
     };
 
     return responses.ok(res, 'User preferences retrieved', {
-      preferences: user?.preferences || defaultPrefs,
+      preferences: { ...defaultPrefs, ...user.toObject().preferences },
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to fetch preferences');
@@ -1574,16 +1577,6 @@ export const getUserPreferences = async (req: Request, res: Response) => {
 export const updateUserPreferences = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const {
-      voiceOn,
-      gameEntry,
-      entryEffect,
-      giftEffects,
-      luckyGiftSound,
-      notificationSound,
-      language,
-    } = req.body;
-
     const user = await User.findOne({
       $or: [
         mongoose.Types.ObjectId.isValid(id) ? { _id: id } : null,
@@ -1596,26 +1589,31 @@ export const updateUserPreferences = async (req: Request, res: Response) => {
       return responses.notFound(res, 'User not found');
     }
 
-    user.preferences = {
-      voiceOn: typeof voiceOn === 'boolean' ? voiceOn : user.preferences?.voiceOn ?? true,
-      gameEntry: typeof gameEntry === 'boolean' ? gameEntry : user.preferences?.gameEntry ?? true,
-      entryEffect: typeof entryEffect === 'boolean' ? entryEffect : user.preferences?.entryEffect ?? true,
-      giftEffects: typeof giftEffects === 'boolean' ? giftEffects : user.preferences?.giftEffects ?? true,
-      luckyGiftSound: typeof luckyGiftSound === 'boolean' ? luckyGiftSound : user.preferences?.luckyGiftSound ?? true,
-      notificationSound:
-        typeof notificationSound === 'boolean'
-          ? notificationSound
-          : user.preferences?.notificationSound ?? true,
-      language:
-        typeof language === 'string' && language.trim().length > 0
-          ? language.trim()
-          : user.preferences?.language ?? 'English',
-    };
+    if (String(user._id) !== String((req as any).user?.id)) return responses.forbidden(res, 'Access denied');
 
-    await user.save();
+    const changes: Record<string, boolean | string> = {};
+    if (typeof req.body.entryEffect === 'boolean' &&
+        typeof req.body.showOwnEntryEffect !== 'boolean' &&
+        user.preferences?.showOwnEntryEffect == null) {
+      await User.updateOne(
+        { _id: user._id, 'preferences.showOwnEntryEffect': null },
+        { $set: { 'preferences.showOwnEntryEffect': user.preferences?.entryEffect ?? true } },
+      );
+    }
+    for (const key of ['voiceOn', 'gameEntry', 'entryEffect', 'showOwnEntryEffect', 'entryEffectSound',
+      'giftEffects', 'luckyGiftSound', 'notificationSound']) {
+      if (typeof req.body[key] === 'boolean') changes['preferences.' + key] = req.body[key];
+    }
+    if (typeof req.body.language === 'string' && req.body.language.trim()) {
+      changes['preferences.language'] = req.body.language.trim();
+    }
+    const updated = Object.keys(changes).length
+      ? await User.findByIdAndUpdate(user._id, { $set: changes }, { new: true }).select('preferences')
+      : user;
+    if (!updated) return responses.notFound(res, 'User not found');
 
     return responses.ok(res, 'Preferences updated successfully', {
-      preferences: user.preferences,
+      preferences: updated.preferences,
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to update preferences');

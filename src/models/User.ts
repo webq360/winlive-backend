@@ -1,5 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { EntryEffectMedia, entryEffectMediaFields } from '../utils/entryEffect';
 
 interface IUserDocument extends Document {
   userId?: number;
@@ -100,6 +101,7 @@ interface IUserDocument extends Document {
     name?: string;
     image?: string;
     previewUrl?: string;
+    entryMedia?: EntryEffectMedia;
   } | null;
   equippedTheme?: {
     id?: string;
@@ -122,13 +124,16 @@ interface IUserDocument extends Document {
     category: string;
     image: string;
     previewUrl?: string;
+    entryMedia?: EntryEffectMedia;
     purchasedAt: Date;
-    expiresAt: Date;
+    expiresAt: Date | null;
   }>;
   preferences?: {
     voiceOn?: boolean;
     gameEntry?: boolean;
     entryEffect?: boolean;
+    showOwnEntryEffect?: boolean;
+    entryEffectSound?: boolean;
     giftEffects?: boolean;
     luckyGiftSound?: boolean;
     notificationSound?: boolean;
@@ -503,6 +508,7 @@ const userSchema = new Schema<IUserDocument>(
       name: { type: String, default: null },
       image: { type: String, default: null },
       previewUrl: { type: String, default: null },
+      entryMedia: { type: new Schema(entryEffectMediaFields, { _id: false }), default: undefined },
     },
     equippedTheme: {
       id: { type: String, default: null },
@@ -526,14 +532,17 @@ const userSchema = new Schema<IUserDocument>(
         category: { type: String, required: true },
         image: { type: String, required: true },
         previewUrl: { type: String, default: '' },
+        entryMedia: { type: new Schema(entryEffectMediaFields, { _id: false }), default: undefined },
         purchasedAt: { type: Date, default: Date.now },
-        expiresAt: { type: Date, required: true },
+        expiresAt: { type: Date, default: null },
       },
     ],
     preferences: {
       voiceOn: { type: Boolean, default: true },
       gameEntry: { type: Boolean, default: true },
       entryEffect: { type: Boolean, default: true },
+      showOwnEntryEffect: { type: Boolean, default: undefined },
+      entryEffectSound: { type: Boolean, default: false },
       giftEffects: { type: Boolean, default: true },
       luckyGiftSound: { type: Boolean, default: true },
       notificationSound: { type: Boolean, default: true },

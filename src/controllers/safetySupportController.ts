@@ -1,9 +1,12 @@
 import { Request, Response } from 'express';
+import { isValidObjectId } from 'mongoose';
+import { AuthenticatedRequest } from '../types';
 import { Report } from '../models/Report';
 import { SupportTicket } from '../models/SupportTicket';
 import { Faq } from '../models/Faq';
 import { User } from '../models/User';
 import { Room } from '../models/Room';
+import { Game } from '../models/Game';
 
 /* ==========================================================================
    Moderation & Reports Controllers
@@ -63,8 +66,52 @@ export const getReportById = async (req: Request, res: Response): Promise<void> 
   }
 };
 
-export const createReport = async (req: Request, res: Response): Promise<void> => {
+async function createGameReport(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const reporterId = req.user?.id;
+  if (!reporterId) {
+    res.status(401).json({ success: false, message: 'Sign in to report a game' });
+    return;
+  }
+
+  const { reportedId, reason, description = '' } = req.body;
+  if (typeof reportedId !== 'string' || !isValidObjectId(reportedId)) {
+    res.status(400).json({ success: false, message: 'A valid game ID is required' });
+    return;
+  }
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 120 ||
+      typeof description !== 'string' || description.trim().length > 1000) {
+    res.status(400).json({ success: false, message: 'Enter a reason and up to 1,000 characters of detail' });
+    return;
+  }
+
+  const game = await Game.findById(reportedId).select('name image').lean();
+  if (!game) {
+    res.status(404).json({ success: false, message: 'Game not found' });
+    return;
+  }
+  const reporter = isValidObjectId(reporterId)
+    ? await User.findById(reporterId).select('fullName username').lean()
+    : null;
+  const report = await Report.create({
+    reportType: 'game',
+    reportedId: String(game._id),
+    reportedName: game.name,
+    reportedAvatar: game.image,
+    reporterId,
+    reporterName: reporter?.fullName || reporter?.username,
+    reason: reason.trim(),
+    description: description.trim(),
+  });
+
+  res.status(201).json({ success: true, data: { reportId: String(report._id) } });
+}
+
+export const createReport = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
+    if (req.body?.reportType === 'game') {
+      await createGameReport(req, res);
+      return;
+    }
     const {
       reportType,
       reportedId,

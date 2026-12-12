@@ -1,15 +1,21 @@
+import { randomUUID } from 'crypto';
+import { activeEntryEffect } from '../utils/entryEffect';
+import { postRoomMessage } from './roomChatService';
+import { isRoomOwner, roomAccessDenial, roomAccessQuery, canManageRoom } from '../utils/roomAccess';
 import { Server as HTTPServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
-import mongoose from 'mongoose';
 import { Room } from '../models/Room';
+import { invalidateRankingsPreview } from '../controllers/rankingController';
 import { User } from '../models/User';
-import { CommissionService } from './commissionService';
 import { verifyAccessToken } from '../utils/jwt';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
 
 // Store active socket connections
 const userSockets = new Map<string, string>(); // userId -> socketId
 const roomSockets = new Map<string, Set<string>>(); // roomId -> Set of socketIds
+const disconnectGraceMs = 15_000;
+const pendingRoomLeaves = new Map<string, NodeJS.Timeout>();
+const recentEntryEffects = new Set<string>();
 const broadcasterSockets = new Map<string, string>(); // roomId -> broadcaster socketId
 const userRoomState = new Map<string, 'joined' | 'left'>(); // roomId_userId -> 'joined' | 'left'
 const roomActiveViewers = new Map<string, Map<string, any>>(); // roomId -> Map<userId/socketId, viewerData>
@@ -38,6 +44,9 @@ const buildPkToken = (channelName: string, uid: number): string => {
 
 export class SocketService {
   private io: SocketIOServer;
+  private homeRoomStats = new Map<string, Record<string, unknown>>();
+  private homeRoomStatsTimer?: ReturnType<typeof setTimeout>;
+  private homeRankingTimer?: ReturnType<typeof setTimeout>;
 
   /**
    * Get active viewers in memory for a given room
@@ -45,7 +54,34 @@ export class SocketService {
   public getRoomActiveViewers(roomId: string): any[] {
     const viewersMap = roomActiveViewers.get(roomId);
     if (!viewersMap) return [];
-    return Array.from(viewersMap.values());
+    return Array.from(viewersMap.values()).filter(viewer =>
+      this.io.sockets.sockets.get(viewer.socketId)?.rooms.has(roomId)
+    );
+  }
+
+  public endVoiceRoom(roomId: string) {
+    this.broadcastToRoom(roomId, 'room-terminated-by-admin', {
+      roomId,
+      message: 'The host ended the voice broadcast.',
+      closedByAdmin: false,
+    });
+    for (const socketId of roomSockets.get(roomId) ?? []) {
+      this.io.sockets.sockets.get(socketId)?.data.roomGrants?.delete(roomId);
+    }
+    this.io.in(roomId).socketsLeave(roomId);
+    roomSockets.delete(roomId);
+    roomActiveViewers.delete(roomId);
+    broadcasterSockets.delete(roomId);
+    this.homeRoomStats.delete(roomId);
+    for (const [key, timer] of pendingRoomLeaves) {
+      if (!key.startsWith(roomId + '_')) continue;
+      clearTimeout(timer);
+      pendingRoomLeaves.delete(key);
+    }
+    for (const key of userRoomState.keys()) {
+      if (key.startsWith(roomId + '_')) userRoomState.delete(key);
+    }
+    this.emitHomeFeedChanged('room-list');
   }
 
   constructor(server: HTTPServer) {
@@ -124,8 +160,29 @@ export class SocketService {
 
   private setupConnections() {
     this.io.on('connection', (socket: Socket) => {
+      socket.on('subscribe-home-feed', () => socket.join('feed:home-chat'));
+      socket.on('unsubscribe-home-feed', () => socket.leave('feed:home-chat'));
       const userId = socket.data.userId;
       const userName = socket.data.userName;
+      const identity = { id: String(userId), displayId: socket.data.numericUserId, role: socket.data.role };
+      const roomGrants = new Map<string, string>();
+      socket.data.roomGrants = roomGrants;
+      const protectedEvents = new Set([
+        'send-chat-message', 'send-gift', 'mic-request', 'request-mic',
+        'leave-seat', 'invite-to-seat', 'accept-seat-invitation', 'decline-seat-invitation',
+        'update-room-settings', 'send-reaction', 'send-sound-effect',
+      ]);
+      socket.use(async ([event, data], next) => {
+        if (!protectedEvents.has(event)) return next();
+        const roomId = data?.roomId;
+        if (!socket.data.isAuthenticated || !socket.rooms.has(roomId)) return next(new Error('Join the room first'));
+        const room = await roomAccessQuery(roomId).catch(() => null);
+        if (!room || roomAccessDenial(room, identity, roomGrants.get(roomId))) {
+          socket.emit('room-access-denied', { roomId, message: 'Room access has changed' });
+          return next(new Error('Room access denied'));
+        }
+        next();
+      });
 
       console.log(`📱 User connected: ${userName} (${userId}) - Socket: ${socket.id}`);
       
@@ -135,7 +192,18 @@ export class SocketService {
       // Join room handler (supports string roomId or object payload, both 'join-room' and 'room-join')
       const handleJoinRoom = async (data: any) => {
         const roomId = typeof data === 'string' ? data : data?.roomId;
-        if (!roomId) return;
+        if (typeof roomId !== 'string' || !roomId || socket.rooms.has(roomId)) return;
+        const room = await roomAccessQuery(roomId).catch(() => null);
+        const denial = room ? roomAccessDenial(room, identity, data?.roomAccess) : { message: 'Room not found' };
+        if (denial || !socket.connected || socket.rooms.has(roomId)) {
+          if (denial) socket.emit('room-access-denied', { roomId, ...denial });
+          return;
+        }
+        roomGrants.set(roomId, data?.roomAccess);
+        const leaveKey = roomId + '_' + userId;
+        const pendingLeave = pendingRoomLeaves.get(leaveKey);
+        if (pendingLeave) clearTimeout(pendingLeave);
+        pendingRoomLeaves.delete(leaveKey);
 
         // Authenticated sockets bind only their verified user IDs; prevent spoofing another user's or host's socket
         const effectiveUserId = socket.data.isAuthenticated ? String(socket.data.userId) : String(userId);
@@ -147,18 +215,8 @@ export class SocketService {
         if (socket.data.isAuthenticated && socket.data.numericUserId) {
           userSockets.set(String(socket.data.numericUserId), socket.id);
         }
-        if (data?.isBroadcaster && socket.data.isAuthenticated) {
-          try {
-            const roomDoc = await Room.findOne({ roomId }).select('owner host');
-            const isVerifiedHost =
-              roomDoc &&
-              (String(roomDoc.owner) === effectiveUserId || String(roomDoc.host) === effectiveUserId);
-            if (isVerifiedHost) {
-              broadcasterSockets.set(roomId, socket.id);
-              if (roomDoc?.owner) userSockets.set(String(roomDoc.owner), socket.id);
-              if (roomDoc?.host) userSockets.set(String(roomDoc.host), socket.id);
-            }
-          } catch (_) {}
+        if (data?.isBroadcaster && room?.isLive && isRoomOwner(room, identity)) {
+          broadcasterSockets.set(roomId, socket.id);
         }
 
         socket.join(roomId);
@@ -200,12 +258,21 @@ export class SocketService {
         // Sync MongoDB room.viewers & viewerCount
         if (effectiveUserId) {
           Room.updateOne(
-            { roomId },
+            { roomId, status: 'active' },
             {
               $addToSet: { viewers: String(effectiveUserId) },
               $set: { viewerCount: currentViewerCount },
             }
-          ).catch((e) => console.error('Error updating room.viewers on join:', e));
+          ).then(result => {
+            if (result.matchedCount || !socket.rooms.has(roomId)) return;
+            socket.emit('room-access-denied', { roomId, message: 'Room has ended' });
+            socket.leave(roomId);
+            roomGrants.delete(roomId);
+            roomSockets.get(roomId)?.delete(socket.id);
+            const viewers = roomActiveViewers.get(roomId);
+            if (viewers?.get(viewerKey)?.socketId === socket.id) viewers?.delete(viewerKey);
+            userRoomState.delete(leaveKey);
+          }).catch((e) => console.error('Error updating room.viewers on join:', e));
         }
 
         console.log(`✅ User ${effectiveUserName} (${effectiveUserId}) joined room ${roomId}. Viewers: ${currentViewerCount}`);
@@ -221,7 +288,7 @@ export class SocketService {
         });
 
         // Broadcast updated viewer count
-        this.io.to(roomId).emit('viewer-count-updated', {
+        this.broadcastToRoom(roomId, 'viewer-count-updated', {
           roomId,
           viewerCount: currentViewerCount,
         });
@@ -233,28 +300,63 @@ export class SocketService {
         if (lastState !== 'joined') {
           userRoomState.set(stateKey, 'joined');
 
+          const joinedAt = new Date();
           const joinMsg = {
-            id: `join-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            id: randomUUID(),
             user: effectiveUserName,
             userId: effectiveUserId,
             avatar: effectiveAvatar,
             userAvatar: effectiveAvatar,
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            text: 'joined the room 🎉',
+            time: joinedAt.toISOString(),
+            text: 'joined the room ??',
             type: 'join',
             messageType: 'system',
-            createdAt: new Date(),
+            createdAt: joinedAt,
           };
-
+          let effect: ReturnType<typeof activeEntryEffect> = null;
+          let avatar = effectiveAvatar;
+          if (socket.data.isAuthenticated && room?.settings?.entryEffect !== false &&
+              !recentEntryEffects.has(stateKey)) {
+            try {
+              const joiningUser = await User.findById(effectiveUserId)
+                .select('avatar equippedEntryEffect inventory preferences.entryEffect preferences.showOwnEntryEffect')
+                .lean();
+              const publish = joiningUser?.preferences?.showOwnEntryEffect ??
+                joiningUser?.preferences?.entryEffect ?? true;
+              if (publish && joiningUser) {
+                effect = activeEntryEffect(joiningUser.equippedEntryEffect?.id, joiningUser.inventory);
+                avatar = joiningUser.avatar || null;
+              }
+              if (effect) {
+                const currentRoom = await Room.findById(room?._id).select('settings.entryEffect status').lean();
+                if (!currentRoom || currentRoom.status === 'ended' || currentRoom.settings?.entryEffect === false) {
+                  effect = null;
+                }
+              }
+            } catch (error) {
+              effect = null;
+              console.error('Could not resolve room entry effect:', error);
+            }
+          }
+          if (!socket.connected || !socket.rooms.has(roomId) || userRoomState.get(stateKey) !== 'joined') return;
+          if (recentEntryEffects.has(stateKey)) effect = null;
+          const event = {
+            roomId, id: joinMsg.id, userId: effectiveUserId, userName: effectiveUserName,
+            avatar, timestamp: joinedAt.toISOString(),
+          };
           this.io.to(roomId).emit('system-message', {
-            ...joinMsg,
-            roomId,
-            userName: effectiveUserName,
-            avatar: effectiveAvatar,
-            userAvatar: effectiveAvatar,
-            viewerCount: currentViewerCount,
-            timestamp: new Date(),
+            ...joinMsg, ...event, viewerCount: currentViewerCount,
+            // Legacy clients consume this copy. New clients use the dedicated event.
+            entryEffect: effect ? { ...effect, mediaUrl: effect.entryMedia.url } : null,
           });
+          if (effect) {
+            recentEntryEffects.add(stateKey);
+            const cooldown = setTimeout(() => recentEntryEffects.delete(stateKey), 20_000);
+            cooldown.unref();
+            this.io.to(roomId).emit('room-entry-effect', {
+              ...event, effect, expiresAt: new Date(joinedAt.getTime() + 10_000).toISOString(),
+            });
+          }
 
           Room.updateOne(
             { roomId },
@@ -275,10 +377,11 @@ export class SocketService {
       // Leave room handler (supports string roomId or object payload, both 'leave-room' and 'room-leave')
       const handleLeaveRoom = (data: any) => {
         const roomId = typeof data === 'string' ? data : data?.roomId;
-        if (!roomId) return;
+        if (!roomId || !socket.rooms.has(roomId)) return;
+        roomGrants.delete(roomId);
 
-        const effectiveUserId = data?.userId || userId;
-        const effectiveUserName = data?.userName || userName;
+        const effectiveUserId = userId;
+        const effectiveUserName = userName;
         const effectiveAvatar = data?.avatar || data?.userAvatar || null;
 
         socket.leave(roomId);
@@ -304,9 +407,13 @@ export class SocketService {
                 endedAt: new Date(),
                 viewers: [],
                 viewerCount: 0,
+                'seats.$[].beansReceived': 0,
+                broadcastBeanEarnings: [],
               },
             }
-          ).catch((e) => console.error('Error auto-ending room on broadcaster leave:', e));
+          ).then((result) => {
+            if (result.modifiedCount) this.emitHomeFeedChanged('room-list');
+          }).catch((e) => console.error('Error auto-ending room on broadcaster leave:', e));
 
           this.io.to(roomId).emit('stream-ended', {
             roomId,
@@ -324,172 +431,16 @@ export class SocketService {
 
       socket.on('leave-room', handleLeaveRoom);
 
-      // Real-time Chat Messages (handles send-chat-message, chat-message, send-message)
-      const handleChatMessage = async (data: any) => {
+      socket.on('send-chat-message', async (data: any) => {
         try {
-          const roomId = typeof data === 'object' ? data?.roomId : null;
-          const message = typeof data === 'object' ? (data?.message || data?.text) : null;
-          if (!roomId || !message) {
-            console.warn(`⚠️ [Socket] Received invalid chat payload:`, data);
-            return;
-          }
-
-          const msgId = data?.id || `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-          const effectiveUser = data?.userName || data?.user || userName || 'User';
-          const effectiveId = data?.userId || userId;
-          const msgText = String(message).trim();
-          const nowIso = new Date().toISOString();
-
-          const chatPayload = {
-            id: msgId,
-            roomId,
-            userId: effectiveId,
-            userName: effectiveUser,
-            user: effectiveUser,
-            avatar: data?.avatar || null,
-            avatarFrame: data?.avatarFrame || null,
-            gender: data?.gender || null,
-            message: msgText,
-            text: msgText,
-            type: 'public',
-            messageType: 'public',
-            isVerified: data?.isVerified === true,
-            userType: data?.userType || data?.userRole || data?.badge || null,
-            userRole: data?.userRole || data?.userType || null,
-            badge: data?.badge || null,
-            badgeType: data?.badgeType || 'star',
-            time: nowIso,
-            timestamp: nowIso,
-          };
-
-          this.io.to(roomId).emit('chat-message', chatPayload);
-          console.log(`💬 [Room ${roomId}] ${chatPayload.userName} (${chatPayload.userId}): ${chatPayload.message}`);
-
-          // Persist message to Room if exists
-          await Room.updateOne(
-            { roomId },
-            {
-              $push: {
-                messages: {
-                  $each: [{
-                    id: msgId,
-                    user: chatPayload.userName,
-                    userId: chatPayload.userId,
-                    avatar: chatPayload.avatar,
-                    isVerified: chatPayload.isVerified,
-                    userType: chatPayload.userType,
-                    userRole: chatPayload.userRole,
-                    badge: chatPayload.badge,
-                    badgeType: chatPayload.badgeType,
-                    time: nowIso,
-                    text: msgText,
-                    type: 'public',
-                    messageType: 'public',
-                    createdAt: new Date(),
-                  }],
-                  $slice: -100,
-                },
-              },
-            }
-          );
-        } catch (err) {
-          console.error('Error handling chat message:', err);
+          await postRoomMessage(data.roomId, identity, { id: data.id, text: data.message ?? data.text });
+        } catch (error) {
+          socket.emit('chat-error', { message: error instanceof Error ? error.message : 'Could not send message' });
         }
-      };
+      });
 
-      socket.on('send-chat-message', handleChatMessage);
-
-      // Real-time Virtual Gifts (Strict JWT + coin check & atomic deduction — zero guest bypass)
-      socket.on('send-gift', async (data: any) => {
-        const roomId = data?.roomId;
-        if (!roomId) return;
-
-        if (!socket.data.isAuthenticated || !socket.data.userId) {
-          socket.emit('gift-error', {
-            code: 'UNAUTHORIZED',
-            message: 'Authentication required to send gifts',
-          });
-          return;
-        }
-
-        const effectiveSenderId = String(socket.data.userId);
-        const count = Math.max(1, parseInt(data?.count || data?.quantity || 1, 10) || 1);
-        const unitCoins = Math.max(1, parseInt(data?.coins, 10) || 10);
-        const totalCoins = unitCoins * count;
-
-        try {
-          const sender = await User.findOneAndUpdate(
-            {
-              _id: mongoose.Types.ObjectId.isValid(effectiveSenderId) ? effectiveSenderId : undefined,
-              coins: { $gte: totalCoins },
-            },
-            { $inc: { coins: -totalCoins, wealthExp: totalCoins } },
-            { new: true }
-          );
-
-          if (!sender) {
-            socket.emit('gift-error', {
-              code: 'INSUFFICIENT_COINS',
-              message: 'Insufficient coins to send this gift',
-              requiredCoins: totalCoins,
-            });
-            return;
-          }
-
-          // Sync updated coin balance back to sender
-          socket.emit('balance-updated', { coins: sender.coins });
-
-          const giftIdMsg = data?.id || data?.clientMessageId || `gift-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-          const giftPayload = {
-            id: giftIdMsg,
-            clientMessageId: data?.clientMessageId,
-            roomId,
-            senderId: effectiveSenderId,
-            senderName: data?.senderName || data?.userName || userName,
-            senderAvatar: data?.senderAvatar || data?.avatar || null,
-            giftId: data?.giftId || 'gift',
-            giftName: data?.giftName || 'Gift',
-            giftImage: data?.giftImage || data?.image || null,
-            fileType: data?.fileType || 'image',
-            animationUrl: data?.animationUrl || null,
-            icon: data?.icon || '🎁',
-            soundUrl: data?.soundUrl || '',
-            duration: Math.max(1, Math.min(60, Number(data?.duration) || 5)),
-            recipientId: data?.recipientId || data?.receiverId || null,
-            recipientName: data?.recipientName || null,
-            targetSeatIndices: Array.isArray(data?.targetSeatIndices) ? data.targetSeatIndices : [],
-            coins: unitCoins,
-            count: count,
-            quantity: count,
-            timestamp: new Date(),
-          };
-
-          this.io.to(roomId).emit('gift-sent', giftPayload);
-          console.log(`🎁 [Room ${roomId}] Gift ${giftPayload.giftName} sent by ${giftPayload.senderName} (${totalCoins} coins)`);
-
-          // Automatically distribute real-time commissions across Host -> Agency -> BD -> BDM
-          const targetHostId = data?.receiverId || data?.hostId;
-          if (targetHostId) {
-            CommissionService.distributeGiftCommission(
-              targetHostId,
-              totalCoins,
-              `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
-            );
-          } else {
-            Room.findOne({ roomId }).select('host').then((r) => {
-              if (r?.host) {
-                CommissionService.distributeGiftCommission(
-                  r.host,
-                  totalCoins,
-                  `Gift: ${giftPayload.giftName} x${giftPayload.count} in Room ${roomId}`
-                );
-              }
-            }).catch((err) => console.error('Failed to resolve room host for commission:', err));
-          }
-        } catch (err) {
-          console.error('Error handling socket gift transaction:', err);
-          socket.emit('gift-error', { message: 'Failed to process gift transaction' });
-        }
+      socket.on('send-gift', () => {
+        socket.emit('gift-error', { message: 'Use the room gift API to send gifts' });
       });
 
       // Broadcaster End Stream Event (Host/Owner/Admin only)
@@ -516,9 +467,12 @@ export class SocketService {
                 endedAt: new Date(),
                 viewers: [],
                 viewerCount: 0,
+                'seats.$[].beansReceived': 0,
+                broadcastBeanEarnings: [],
               },
             }
           );
+          this.emitHomeFeedChanged('room-list');
         } catch (dbErr) {
           console.error(`Error updating room on end-stream:`, dbErr);
         }
@@ -806,61 +760,6 @@ export class SocketService {
       });
 
 
-      // Mic request from viewer
-      const handleMicRequest = async (data: any) => {
-        try {
-          const roomId = data?.roomId;
-          if (!roomId) return;
-
-          const reqUserId = String(data?.userId || socket.data.userId || userId);
-          const reqUserName = data?.name || data?.userName || socket.data.userName || userName;
-          const reqAvatar = data?.avatar || null;
-          const seatNumber = data?.seatNumber ?? null;
-
-          const requestPayload = {
-            roomId,
-            userId: reqUserId,
-            name: reqUserName,
-            userName: reqUserName,
-            avatar: reqAvatar,
-            seatNumber,
-            requestedAt: new Date(),
-            timestamp: new Date(),
-          };
-
-          console.log(`📢 [Room ${roomId}] Mic request from ${reqUserName} (${reqUserId}) for seat ${seatNumber}`);
-
-          // Persist to Room speakRequests
-          const room = await Room.findOne({ roomId });
-          if (room) {
-            if (!room.speakRequests) room.speakRequests = [];
-            const existingIdx = room.speakRequests.findIndex((r: any) => String(r.userId) === reqUserId);
-            if (existingIdx >= 0) {
-              room.speakRequests[existingIdx].requestedAt = new Date();
-              room.speakRequests[existingIdx].name = reqUserName;
-              room.speakRequests[existingIdx].avatar = reqAvatar;
-            } else {
-              room.speakRequests.push({
-                userId: reqUserId,
-                name: reqUserName,
-                avatar: reqAvatar,
-                requestedAt: new Date(),
-              });
-            }
-            await room.save();
-          }
-
-          // Broadcast mic-request to room so streamer and audience receive it immediately
-          this.io.to(roomId).emit('mic-request', requestPayload);
-        } catch (err) {
-          console.error('Error handling mic-request in socket:', err);
-        }
-      };
-
-      socket.on('mic-request', handleMicRequest);
-      socket.on('request-mic', handleMicRequest);
-
-      // Leave seat event from user (only seated occupant or room host)
       socket.on('leave-seat', async (data: any) => {
         try {
           const roomId = data?.roomId;
@@ -948,6 +847,7 @@ export class SocketService {
           }
           if (Object.keys(updateFields).length > 0) {
             await Room.updateOne({ roomId }, { $set: updateFields });
+            if (data.title || data.cover) this.emitHomeFeedChanged('rooms');
             console.log(`💾 [Socket] Room settings persisted to MongoDB for ${roomId}`);
           }
         } catch (err) {
@@ -963,113 +863,49 @@ export class SocketService {
           const seatNumber = Number(data?.seatNumber ?? 1);
           if (!roomId || !targetUserId || !socket.data.isAuthenticated) return;
           const callerId = String(socket.data.userId || '');
-          const roomDoc = await Room.findOne({ roomId }).select('owner host roomAdmins');
-          if (!roomDoc) return;
-          const isHostOrRoomAdmin =
-            socket.data.role === 'admin' ||
-            socket.data.role === 'superadmin' ||
-            String(roomDoc.owner) === callerId ||
-            String(roomDoc.host) === callerId ||
-            (Array.isArray(roomDoc.roomAdmins) && roomDoc.roomAdmins.some((a: any) => String(a.userId) === callerId));
-          if (!isHostOrRoomAdmin) return;
+          const room = await Room.findOne({ roomId });
+          if (!room || !canManageRoom(room, identity) || !Number.isInteger(seatNumber) || seatNumber <= 0) return;
+          const seat = room.seats.find(s => s.seatNumber === seatNumber && !s.isHost);
+          const targetSocketId = userSockets.get(targetUserId);
+          const target = targetSocketId ? this.io.sockets.sockets.get(targetSocketId) : undefined;
+          if (!seat?.isEmpty || !target?.rooms.has(roomId) || !target.data.isAuthenticated) return;
 
-          console.log(`✉️ [Socket] Invite to seat #${seatNumber} sent to user ${targetUserId} in room ${roomId}`);
-
+          const targetId = String(target.data.userId);
+          const expiresAt = new Date(Date.now() + 60_000);
+          await Room.updateOne({ _id: room._id }, {
+            $push: { seatInvitations: { $each: [{ userId: targetId, seatNumber, expiresAt }], $slice: -50 } },
+            $inc: { __v: 1 },
+          });
           const invitationPayload = {
             roomId,
             seatNumber,
             targetUserId,
             targetUserName: data?.targetUserName || 'Viewer',
-            inviterId: String(data?.inviterId || userId),
-            inviterName: data?.inviterName || userName,
+            inviterId: callerId,
+            inviterName: userName,
             inviterAvatar: data?.inviterAvatar || '',
             timestamp: new Date().toISOString(),
           };
 
-          const targetSocketId = userSockets.get(targetUserId);
-          if (targetSocketId) {
-            this.io.to(targetSocketId).emit('seat-invitation', invitationPayload);
-          }
-          // Broadcast to room as fallback so user receives it reliably
-          this.io.to(roomId).emit('seat-invitation', invitationPayload);
+          target.emit('seat-invitation', invitationPayload);
         } catch (err) {
           console.error('Error handling invite-to-seat in socket:', err);
         }
       });
 
       // [TASK] User declines seat invitation
-      socket.on('decline-seat-invitation', (data: any) => {
+      socket.on('decline-seat-invitation', async (data: any) => {
         try {
-          const roomId = data?.roomId;
-          const inviterId = String(data?.inviterId || '');
-          if (!roomId) return;
-
-          console.log(`🚫 [Socket] Seat invitation declined by ${data?.targetUserName || userId}`);
-
-          const declinePayload = {
-            roomId,
-            seatNumber: data?.seatNumber,
-            targetUserId: String(data?.targetUserId || userId),
-            targetUserName: data?.targetUserName || userName,
-            inviterId,
-            timestamp: new Date().toISOString(),
-          };
-
-          const inviterSocketId = inviterId ? userSockets.get(inviterId) : null;
-          if (inviterSocketId) {
-            this.io.to(inviterSocketId).emit('seat-invitation-declined', declinePayload);
-          }
-          this.io.to(roomId).emit('seat-invitation-declined', declinePayload);
+          const { roomId, seatNumber } = data;
+          await Room.updateOne({ roomId }, {
+            $pull: { seatInvitations: { userId: identity.id, seatNumber } },
+            $inc: { __v: 1 },
+          });
+          this.io.to(roomId).emit('seat-invitation-declined', {
+            roomId, seatNumber, targetUserId: identity.id, targetUserName: userName,
+          });
         } catch (err) {
-          console.error('Error handling decline-seat-invitation in socket:', err);
-        }
-      });
-
-      // [TASK] User accepts seat invitation
-      socket.on('accept-seat-invitation', async (data: any) => {
-        try {
-          const roomId = data?.roomId;
-          const seatNumber = Number(data?.seatNumber);
-          const acceptUserId = String(data?.userId || userId);
-          const acceptUserName = data?.userName || userName;
-          const acceptUserAvatar = data?.avatar || data?.userAvatar || null;
-
-          if (!roomId || isNaN(seatNumber)) return;
-
-          console.log(`✅ [Socket] User ${acceptUserName} (${acceptUserId}) accepted seat #${seatNumber} invitation in room ${roomId}`);
-
-          const room = await Room.findOne({ roomId });
-          if (room && room.seats) {
-            // Free any previous seat of this user in this room
-            room.seats.forEach((s: any) => {
-              if (String(s.userId) === acceptUserId) {
-                s.isEmpty = true;
-                s.userId = null;
-                s.name = `Seat ${s.seatNumber}`;
-                s.avatar = null;
-                s.isMicOn = false;
-              }
-            });
-
-            // Sit in the invited seat
-            const seat = room.seats.find((s: any) => s.seatNumber === seatNumber);
-            if (seat) {
-              seat.isEmpty = false;
-              seat.userId = acceptUserId;
-              seat.name = acceptUserName;
-              seat.avatar = acceptUserAvatar;
-              seat.isMicOn = true;
-            }
-
-            await room.save();
-
-            this.broadcastToRoom(roomId, 'seats-updated', {
-              roomId,
-              seats: room.seats,
-            });
-          }
-        } catch (err) {
-          console.error('Error handling accept-seat-invitation in socket:', err);
+          console.error('Error declining seat invitation:', err);
         }
       });
 
@@ -1111,7 +947,18 @@ export class SocketService {
             const effectiveLeavingAvatar = disconnectedViewer?.avatar || (socket.data as any)?.effectiveAvatar || null;
 
             // Delegate to centralized leave handler (with duplicate protection)
-            this.handleUserLeave(roomId, effectiveLeavingId, effectiveLeavingName, effectiveLeavingAvatar);
+            if (this.hasMemberSocket(roomId, effectiveLeavingId)) return;
+            const leaveKey = roomId + '_' + effectiveLeavingId;
+            const pendingLeave = pendingRoomLeaves.get(leaveKey);
+            if (pendingLeave) clearTimeout(pendingLeave);
+            const timer = setTimeout(() => {
+              pendingRoomLeaves.delete(leaveKey);
+              if (!this.hasMemberSocket(roomId, effectiveLeavingId)) {
+                this.handleUserLeave(roomId, effectiveLeavingId, effectiveLeavingName, effectiveLeavingAvatar);
+              }
+            }, disconnectGraceMs);
+            timer.unref();
+            pendingRoomLeaves.set(leaveKey, timer);
           }
         });
 
@@ -1119,8 +966,11 @@ export class SocketService {
         for (const [rId, bSocketId] of broadcasterSockets.entries()) {
           if (bSocketId === socket.id) {
             broadcasterSockets.delete(rId);
-            Room.updateOne(
-              { roomId: rId },
+            const timer = setTimeout(async () => {
+              if (broadcasterSockets.has(rId)) return;
+              try {
+                const result = await Room.updateOne(
+              { roomId: rId, isLive: true },
               {
                 $set: {
                   isLive: false,
@@ -1128,19 +978,20 @@ export class SocketService {
                   endedAt: new Date(),
                   viewers: [],
                   viewerCount: 0,
+                  'seats.$[].beansReceived': 0,
+                  broadcastBeanEarnings: [],
                 },
               }
-            ).catch((e) => console.error('Error auto-ending room on broadcaster disconnect:', e));
-
-            this.io.to(rId).emit('stream-ended', {
-              roomId: rId,
-              timestamp: new Date(),
-            });
-            this.io.emit('live-stream-ended', {
-              roomId: rId,
-              timestamp: new Date(),
-            });
-            console.log(`🛑 [Room ${rId}] Broadcaster disconnected, live stream ended in DB`);
+                );
+                if (!result.modifiedCount || broadcasterSockets.has(rId)) return;
+                this.emitHomeFeedChanged('room-list');
+                this.io.to(rId).emit('stream-ended', { roomId: rId, timestamp: new Date() });
+                this.io.emit('live-stream-ended', { roomId: rId, timestamp: new Date() });
+              } catch (error) {
+                console.error('Error ending disconnected broadcast:', error);
+              }
+            }, disconnectGraceMs);
+            timer.unref();
           }
         }
       // Direct 1-on-1 Conversation Handlers (authenticated participants only)
@@ -1290,6 +1141,28 @@ export class SocketService {
   /**
    * Emit user kicked from room
    */
+  private hasMemberSocket(roomId: string, userId: string): boolean {
+    return [...(roomSockets.get(roomId) ?? [])].some(socketId => {
+      const socket = this.io.sockets.sockets.get(socketId);
+      return socket?.connected && String(socket.data.userId) === userId;
+    });
+  }
+
+  public async refreshRoomAdmission(roomId: string) {
+    const room = await roomAccessQuery(roomId);
+    if (!room) return;
+    const denied = new Map<string, string>();
+    for (const socketId of roomSockets.get(roomId) ?? []) {
+      const socket = this.io.sockets.sockets.get(socketId);
+      if (!socket) continue;
+      const id = String(socket.data.userId);
+      const identity = { id, displayId: socket.data.numericUserId, role: socket.data.role };
+      const denial = roomAccessDenial(room, identity, socket.data.roomGrants?.get(roomId));
+      if (denial) denied.set(id, denial.message);
+    }
+    for (const [id, message] of denied) this.emitUserKicked(roomId, id, message);
+  }
+
   public emitUserKicked(
     roomId: string,
     userId: string,
@@ -1312,25 +1185,21 @@ export class SocketService {
       timestamp: new Date(),
     };
 
-    let emittedDirect = false;
-    for (const candidateId of candidateIds) {
-      const userSocketId = userSockets.get(candidateId);
-      if (userSocketId) {
-        this.io.to(userSocketId).emit('user-kicked', payload);
-        const targetSocket = this.io.sockets.sockets.get(userSocketId);
-        if (targetSocket) {
-          targetSocket.leave(roomId);
-        }
-        roomSockets.get(roomId)?.delete(userSocketId);
-        emittedDirect = true;
-      }
+    const leaving = new Map<string, string>();
+    for (const socketId of roomSockets.get(roomId) ?? []) {
+      const socket = this.io.sockets.sockets.get(socketId);
+      if (!socket) continue;
+      const id = String(socket.data.userId);
+      const numericId = String(socket.data.numericUserId || '');
+      if (!candidateIds.includes(id) && !candidateIds.includes(numericId)) continue;
+      socket.emit('user-kicked', payload);
+      socket.leave(roomId);
+      socket.data.roomGrants?.delete(roomId);
+      roomSockets.get(roomId)?.delete(socketId);
+      roomActiveViewers.get(roomId)?.delete(id);
+      leaving.set(id, socket.data.userName);
     }
-
-    // Always broadcast to the room as fallback in case userSockets is keyed by a different ID format
-    this.broadcastToRoom(roomId, 'user-kicked', payload);
-    console.log(
-      `🔴 User ${userId} kicked from room ${roomId} (direct=${emittedDirect}, candidates=${candidateIds.join(',')})`
-    );
+    for (const [id, name] of leaving) this.handleUserLeave(roomId, id, name);
   }
 
   /**
@@ -1342,6 +1211,14 @@ export class SocketService {
       ...giftData,
       timestamp: new Date(),
     });
+    if (!this.homeRankingTimer) {
+      this.homeRankingTimer = setTimeout(() => {
+        this.homeRankingTimer = undefined;
+        invalidateRankingsPreview();
+        this.emitHomeFeedChanged('rankings');
+      }, 5000);
+      this.homeRankingTimer.unref();
+    }
     console.log(`🎁 Gift sent in room ${roomId}: ${giftData.giftName} from ${giftData.senderName}`);
   }
 
@@ -1406,14 +1283,14 @@ export class SocketService {
     });
 
     // 3. Emit live viewer count updated
-    this.io.to(roomId).emit('viewer-count-updated', {
+    this.broadcastToRoom(roomId, 'viewer-count-updated', {
       roomId,
       viewerCount: currentViewerCount,
     });
 
     // 4. Update MongoDB room document exactly once
     Room.updateOne(
-      { roomId },
+      { roomId, status: 'active' },
       {
         $pull: { viewers: effectiveId },
         $set: { viewerCount: currentViewerCount },
@@ -1426,36 +1303,23 @@ export class SocketService {
       }
     ).catch((err) => console.error('Error persisting leave message:', err));
 
-    // 5. Free seat if user was seated
     if (effectiveId) {
-      Room.findOne({ roomId }).then(async (room) => {
-        if (room && room.seats) {
-          let seatFreed = false;
-          room.seats = room.seats.map((seat: any) => {
-            if (seat.userId && String(seat.userId) === effectiveId) {
-              seatFreed = true;
-              return {
-                ...seat,
-                userId: null,
-                name: `Seat ${seat.seatNumber}`,
-                avatar: null,
-                score: null,
-                isMicOn: false,
-                isEmpty: true,
-              };
-            }
-            return seat;
-          });
-          if (seatFreed) {
-            await room.save();
-            this.broadcastToRoom(roomId, 'seats-updated', {
-              roomId,
-              seats: room.seats,
-            });
-          }
-        }
-      }).catch((err) => console.error('Error freeing seat on leave:', err));
+      Room.findOneAndUpdate(
+        { roomId, status: 'active', 'seats.userId': effectiveId },
+        {
+          $set: {
+            'seats.$[seat].userId': null, 'seats.$[seat].name': 'Empty', 'seats.$[seat].avatar': null,
+            'seats.$[seat].avatarFrame': null, 'seats.$[seat].gender': null, 'seats.$[seat].score': '0',
+            'seats.$[seat].isMicOn': false, 'seats.$[seat].isEmpty': true, 'seats.$[seat].joinedAt': null,
+          },
+          $inc: { __v: 1 },
+        },
+        { arrayFilters: [{ 'seat.userId': effectiveId }], new: true, projection: 'seats' },
+      ).then(room => {
+        if (room) this.broadcastToRoom(roomId, 'seats-updated', { roomId, seats: room.seats });
+      }).catch(error => console.error('Error freeing room seats:', error));
     }
+
   }
 
   /**
@@ -1504,11 +1368,45 @@ export class SocketService {
   /**
    * Broadcast to all users in a room
    */
+  public emitGameCatalogChanged() {
+    this.io.emit('games-catalog-changed');
+  }
+
+  public emitHomeFeedChanged(section: 'rooms' | 'room-list' | 'banners' | 'countries' | 'rankings') {
+    this.io.to('feed:home-chat').emit('home-feed-changed', section);
+  }
+
+  public emitHomeCountersChanged(userId: string) {
+    const socketId = userSockets.get(userId);
+    if (socketId) this.io.to(socketId).emit('home-counters-changed');
+  }
+
+  private queueHomeRoomStats(roomId: string, stats: Record<string, unknown>) {
+    if (!this.io.sockets.adapter.rooms.get('feed:home-chat')?.size) return;
+    this.homeRoomStats.set(roomId, { ...this.homeRoomStats.get(roomId), ...stats, roomId });
+    if (this.homeRoomStatsTimer) return;
+    this.homeRoomStatsTimer = setTimeout(() => {
+      this.homeRoomStatsTimer = undefined;
+      const updates = Array.from(this.homeRoomStats.values());
+      this.homeRoomStats.clear();
+      this.io.to('feed:home-chat').emit('home-room-stats', updates);
+    }, 500);
+    this.homeRoomStatsTimer.unref();
+  }
+
   public broadcastToRoom(roomId: string, event: string, data: any) {
     this.io.to(roomId).emit(event, {
       ...data,
       timestamp: new Date(),
     });
+    if (event === 'viewer-count-updated' && typeof data.viewerCount === 'number') {
+      this.queueHomeRoomStats(roomId, { viewerCount: data.viewerCount });
+    } else if (event === 'seats-updated' && Array.isArray(data.seats)) {
+      const occupiedSeats = data.seats.filter((seat: any) => !seat.isEmpty || seat.avatar != null || seat.isHost).length;
+      const seatAvatars = data.seats.map((seat: any) => seat.avatar)
+        .filter((avatar: unknown) => typeof avatar === 'string' && avatar.trim()).slice(0, 3);
+      this.queueHomeRoomStats(roomId, { occupiedSeats, seatAvatars });
+    }
   }
 
   /**

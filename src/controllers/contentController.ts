@@ -3,6 +3,7 @@ import { Banner } from '../models/Banner';
 import { Popup } from '../models/Popup';
 import { Song } from '../models/Song';
 import { Badge } from '../models/Badge';
+import { popupDestinations, popupDestinationByValue, popupDestinationValues, popupStoreCategories } from '../constants/popupDestinations';
 
 /* ==========================================================================
    Banner Controllers
@@ -102,6 +103,7 @@ export const createBanner = async (req: Request, res: Response): Promise<void> =
     });
 
     await banner.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('banners');
     res.status(201).json({
       success: true,
       data: {
@@ -127,6 +129,7 @@ export const updateBanner = async (req: Request, res: Response): Promise<void> =
       res.status(404).json({ success: false, message: 'Banner not found' });
       return;
     }
+    req.app.get('socketService')?.emitHomeFeedChanged('banners');
 
     res.status(200).json({
       success: true,
@@ -148,6 +151,7 @@ export const deleteBanner = async (req: Request, res: Response): Promise<void> =
       res.status(404).json({ success: false, message: 'Banner not found' });
       return;
     }
+    req.app.get('socketService')?.emitHomeFeedChanged('banners');
     res.status(200).json({ success: true, message: 'Banner deleted successfully' });
   } catch (error: any) {
     console.error('Error deleting banner:', error);
@@ -164,6 +168,7 @@ export const toggleBannerStatus = async (req: Request, res: Response): Promise<v
     }
     banner.status = banner.status === 'active' ? 'inactive' : 'active';
     await banner.save();
+    req.app.get('socketService')?.emitHomeFeedChanged('banners');
 
     res.status(200).json({
       success: true,
@@ -210,7 +215,7 @@ export const getPopups = async (req: Request, res: Response): Promise<void> => {
       query.status = status;
     }
     if (search) {
-      const searchRegex = new RegExp(String(search).trim(), 'i');
+      const searchRegex = new RegExp(String(search).trim().slice(0, 120).replace(/[.*+?^{}\x24()|[\]\\]/g, '\\$&'), 'i');
       query.$or = [
         { title: searchRegex },
         { buttonText: searchRegex },
@@ -229,6 +234,10 @@ export const getPopups = async (req: Request, res: Response): Promise<void> => {
     console.error('Error fetching popups:', error);
     res.status(500).json({ success: false, message: error.message });
   }
+};
+
+export const getPopupDestinations = (_req: Request, res: Response): void => {
+  res.json({ success: true, data: { destinations: popupDestinations, storeCategories: popupStoreCategories } });
 };
 
 export const getPopupById = async (req: Request, res: Response): Promise<void> => {
@@ -250,79 +259,174 @@ export const getPopupById = async (req: Request, res: Response): Promise<void> =
   }
 };
 
+function popupWebUrl(value: string, httpsOnly = false): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || (!httpsOnly && url.protocol === 'http:'))
+      && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function popupImageUrl(value: string): boolean {
+  return value.length <= 2048 && (popupWebUrl(value) || /^\/uploads\/[\w./%-]+$/.test(value));
+}
+
+function popupWindow(now: Date) {
+  return {
+    status: 'active',
+    $and: [
+      { $or: [{ startDate: null }, { startDate: { $lte: now } }] },
+      { $or: [{ endDate: null }, { endDate: { $gt: now } }] },
+    ],
+  };
+}
+
+
+
+function publishPopups(req: Request) {
+  homePopupCache.clear();
+  homePopupRequests.clear();
+  req.app.get('socketService')?.getIO().emit('home-popups-changed');
+}
+
+type PopupCatalogVersion = 'v1' | 'legacy';
+
+function validPopupDestination(type: string, value: string): boolean {
+  switch (popupDestinationByValue.get(type)?.kind) {
+    case 'id': return /^[a-zA-Z0-9_-]{1,100}$/.test(value);
+    case 'url': return popupWebUrl(value, true);
+    case 'category': return popupStoreCategories.some((category) => category.value === value);
+    default: return popupDestinationByValue.has(type);
+  }
+}
+
+async function readHomePopups(version: PopupCatalogVersion, limit: number, seenIds: string[]) {
+  const now = new Date();
+  const image = /^(https?:\/\/|\/uploads\/)/i;
+  const targetType = { $in: popupDestinationValues(version) };
+  const excludeFilter = seenIds.length > 0 ? { _id: { $nin: seenIds } } : {};
+  const [popups, next] = await Promise.all([
+    Popup.find({ ...popupWindow(now), image, targetType, ...excludeFilter })
+      .sort({ order: 1, createdAt: -1, _id: 1 })
+      .limit(limit)
+      .select('title image buttonText targetType targetValue triggerEvent endDate').lean(),
+    Popup.findOne({ status: 'active', startDate: { $gt: now }, image, targetType })
+      .sort({ startDate: 1 }).select('startDate').lean(),
+  ]);
+  const data = popups
+    .filter((p) => popupImageUrl(p.image) && validPopupDestination(p.targetType, p.targetValue ?? ''))
+    .map(({ _id, ...p }) => ({ id: String(_id), ...p }));
+  const nextStart = next?.startDate?.getTime();
+  const validUntil = Math.min(Date.now() + 10000, nextStart ?? Infinity,
+    ...data.map((p) => p.endDate?.getTime() ?? Infinity));
+  return { data, nextStart, validUntil };
+}
+
+const homePopupRequests = new Map<string, ReturnType<typeof readHomePopups>>();
+const homePopupCache = new Map<string, Awaited<ReturnType<typeof readHomePopups>>>();
+
+async function getHomePopupSnapshot(version: PopupCatalogVersion, limit = 20, seenIds: string[] = []) {
+  // cache key includes seen IDs so each user gets fresh result
+  const key = `${version}:${limit}:${seenIds.join(',')}`;
+  for (;;) {
+    const cached = homePopupCache.get(key);
+    if (cached && Date.now() < cached.validUntil) return cached;
+    const request = homePopupRequests.get(key) ?? readHomePopups(version, limit, seenIds);
+    homePopupRequests.set(key, request);
+    try {
+      const snapshot = await request;
+      if (homePopupRequests.get(key) === request) homePopupCache.set(key, snapshot);
+    } finally {
+      if (homePopupRequests.get(key) === request) homePopupRequests.delete(key);
+    }
+  }
+}
+
+export const getHomePopups = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const version = req.query.screenTargets === 'v1' ? 'v1' : 'legacy';
+    const limit = Math.min(parseInt(String(req.query.limit ?? '20'), 10) || 20, 20);
+    const seenRaw = String(req.query.seen ?? '').trim();
+    const seenIds = seenRaw
+      ? seenRaw.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 50)
+      : [];
+    const { data, nextStart } = await getHomePopupSnapshot(version, limit, seenIds);
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ success: true, data, nextRefreshMs: nextStart ? Math.max(0, nextStart - Date.now()) : null });
+  } catch (error) {
+    console.error('Error fetching Home popups:', error);
+    res.status(500).json({ success: false, message: 'Could not load Home popups' });
+  }
+};
+
+function applyPopupFields(popup: InstanceType<typeof Popup>, body: Record<string, unknown>) {
+  const textLimits = { title: 120, image: 2048, buttonText: 48, targetType: 24, targetValue: 2048, triggerEvent: 24, status: 16 };
+  for (const field of Object.keys(textLimits) as Array<keyof typeof textLimits>) {
+    const value = body[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.trim().length > textLimits[field]) {
+      throw new Error('Invalid ' + field);
+    }
+    popup.set(field, value.trim());
+  }
+  for (const field of ['startDate', 'endDate'] as const) {
+    const value = body[field];
+    if (value === undefined) continue;
+    if (value === null || value === '') {
+      popup[field] = undefined;
+    } else {
+      if (typeof value !== 'string' || !/(Z|[+-]\d{2}:\d{2})$/i.test(value)) {
+        throw new Error('Set a valid date and time for ' + field);
+      }
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) throw new Error('Invalid ' + field);
+      popup[field] = date;
+    }
+  }
+  if (body.order !== undefined) {
+    if (typeof body.order !== 'number' || !Number.isSafeInteger(body.order) || body.order < 0 || body.order > 999999) {
+      throw new Error('Priority must be a whole number between 0 and 999999');
+    }
+    popup.order = body.order;
+  }
+  if (!popupImageUrl(popup.image ?? '')) throw new Error('Upload an image or enter a valid image URL');
+  if (popup.startDate && popup.endDate && popup.startDate >= popup.endDate) {
+    throw new Error('End time must be later than start time');
+  }
+  const destination = popupDestinationByValue.get(popup.targetType);
+  if (!destination) throw new Error('Select an available app destination');
+  if (!validPopupDestination(popup.targetType, popup.targetValue ?? '')) {
+    throw new Error(`Enter a valid ${destination.field ?? 'destination'}`);
+  }
+  if (!destination.field) popup.targetValue = '';
+}
+
 export const createPopup = async (req: Request, res: Response): Promise<void> => {
   try {
-    const {
-      title,
-      image,
-      buttonText = 'Join Now',
-      targetType = 'live_room',
-      targetValue = '',
-      triggerEvent = 'app_launch',
-      status = 'active',
-      startDate,
-      endDate,
-      order,
-    } = req.body;
-
-    if (!image || !image.trim()) {
-      res.status(400).json({ success: false, message: 'Popup image is required' });
-      return;
-    }
-
-    const count = await Popup.countDocuments();
-    const finalTitle = (title && title.trim()) || `Popup Notification ${count + 1}`;
-
-    const popup = new Popup({
-      title: finalTitle,
-      image: image.trim(),
-      buttonText: (buttonText && buttonText.trim()) || 'Join Now',
-      targetType,
-      targetValue: targetValue ? targetValue.trim() : '',
-      triggerEvent,
-      status,
-      startDate: startDate ? new Date(startDate) : undefined,
-      endDate: endDate ? new Date(endDate) : undefined,
-      order: order !== undefined && order !== null ? Number(order) : count + 1,
-    });
-
+    const popup = new Popup({ targetType: 'none' });
+    applyPopupFields(popup, req.body ?? {});
     await popup.save();
-    res.status(201).json({
-      success: true,
-      data: {
-        ...popup.toObject(),
-        id: popup._id.toString(),
-      },
-    });
+    publishPopups(req);
+    res.status(201).json({ success: true, data: { ...popup.toObject(), id: String(popup._id) } });
   } catch (error: any) {
-    console.error('Error creating popup:', error);
     res.status(400).json({ success: false, message: error.message });
   }
 };
 
 export const updatePopup = async (req: Request, res: Response): Promise<void> => {
   try {
-    const updateData: any = { ...req.body };
-    if (updateData.title) updateData.title = updateData.title.trim();
-    if (updateData.image) updateData.image = updateData.image.trim();
-    if (updateData.buttonText) updateData.buttonText = updateData.buttonText.trim();
-    if (updateData.targetValue !== undefined) updateData.targetValue = updateData.targetValue.trim();
-
-    const popup = await Popup.findByIdAndUpdate(req.params.id, updateData, { new: true });
+    const popup = await Popup.findById(req.params.id);
     if (!popup) {
       res.status(404).json({ success: false, message: 'Popup not found' });
       return;
     }
-
-    res.status(200).json({
-      success: true,
-      data: {
-        ...popup.toObject(),
-        id: popup._id.toString(),
-      },
-    });
+    applyPopupFields(popup, req.body ?? {});
+    await popup.save();
+    publishPopups(req);
+    res.json({ success: true, data: { ...popup.toObject(), id: String(popup._id) } });
   } catch (error: any) {
-    console.error('Error updating popup:', error);
     res.status(400).json({ success: false, message: error.message });
   }
 };
@@ -334,9 +438,9 @@ export const deletePopup = async (req: Request, res: Response): Promise<void> =>
       res.status(404).json({ success: false, message: 'Popup not found' });
       return;
     }
-    res.status(200).json({ success: true, message: 'Popup deleted successfully' });
+    publishPopups(req);
+    res.json({ success: true });
   } catch (error: any) {
-    console.error('Error deleting popup:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -348,37 +452,33 @@ export const togglePopupStatus = async (req: Request, res: Response): Promise<vo
       res.status(404).json({ success: false, message: 'Popup not found' });
       return;
     }
+    if (popup.status === 'inactive') applyPopupFields(popup, {});
     popup.status = popup.status === 'active' ? 'inactive' : 'active';
     await popup.save();
-
-    res.status(200).json({
-      success: true,
-      data: {
-        ...popup.toObject(),
-        id: popup._id.toString(),
-      },
-    });
+    publishPopups(req);
+    res.json({ success: true, data: { ...popup.toObject(), id: String(popup._id) } });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(400).json({ success: false, message: error.message });
   }
 };
 
-export const trackPopupClick = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const popup = await Popup.findByIdAndUpdate(
-      req.params.id,
-      { $inc: { clicksCount: 1 } },
-      { new: true }
-    );
-    if (!popup) {
-      res.status(404).json({ success: false, message: 'Popup not found' });
-      return;
+export const trackPopupEngagement = (field: 'viewsCount' | 'clicksCount') =>
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const popup = await Popup.findOneAndUpdate(
+        { _id: req.params.id, ...popupWindow(new Date()) },
+        { $inc: { [field]: 1 } },
+        { new: true, timestamps: false, projection: { [field]: 1 } },
+      );
+      if (!popup) {
+        res.status(404).json({ success: false, message: 'Popup not available' });
+        return;
+      }
+      res.json({ success: true, data: { [field]: popup[field] } });
+    } catch {
+      res.status(400).json({ success: false, message: 'Invalid popup' });
     }
-    res.status(200).json({ success: true, data: { clicksCount: popup.clicksCount } });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
+  };
 
 /* ==========================================================================
    Song Controllers
