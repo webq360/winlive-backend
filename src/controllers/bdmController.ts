@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import type { AuthenticatedRequest } from '../types';
 import { BDM } from '../models/BDM';
 import BD from '../models/BD';
 import { User } from '../models/User';
@@ -117,17 +118,18 @@ export const getBDMs = asyncHandler(async (req: Request, res: Response) => {
 
   const query: Record<string, any> = {};
 
-  if (status && status !== 'all') {
+  if (typeof status === 'string' && status !== 'all') {
     query.status = status;
   }
-  if (region && region !== 'all') {
+  if (typeof region === 'string' && region !== 'all') {
     query.region = region;
   }
-  if (country && country !== 'all') {
+  if (typeof country === 'string' && country !== 'all') {
     query.country = country;
   }
-  if (search) {
-    const searchRegex = new RegExp(String(search).trim(), 'i');
+  if (typeof search === 'string' && search.trim()) {
+    const searchText = search.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const searchRegex = new RegExp(searchText, 'i');
     query.$or = [
       { name: searchRegex },
       { bdmId: searchRegex },
@@ -140,8 +142,8 @@ export const getBDMs = asyncHandler(async (req: Request, res: Response) => {
     ];
   }
 
-  const pageNum = parseInt(page as string, 10) || 1;
-  const limitNum = parseInt(limit as string, 10) || 50;
+  const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
+  const limitNum = Math.max(1, Math.min(100, parseInt(limit as string, 10) || 50));
   const skip = (pageNum - 1) * limitNum;
 
   const [bdms, total, totalAll, activeCount, pendingCount, suspendedCount] = await Promise.all([
@@ -266,7 +268,16 @@ export const updateBDM = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  const bdm = await BDM.findByIdAndUpdate(req.params.id, req.body, { new: true });
+  const isEmployee = (req as AuthenticatedRequest).user?.type === 'employee';
+  const editableFields = [
+    'bdmId', 'code', 'userId', 'userNumericId', 'name', 'email', 'phone', 'whatsapp',
+    'region', 'country', 'commissionRate', 'targetAchievement', 'totalBDs', 'totalAgencies',
+    'totalRevenue', 'status',
+  ];
+  const update = isEmployee
+    ? { $set: Object.fromEntries(Object.entries(req.body).filter(([field]) => editableFields.includes(field))) }
+    : req.body;
+  const bdm = await BDM.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: isEmployee });
   if (!bdm) {
     return responses.notFound(res, 'BDM not found');
   }

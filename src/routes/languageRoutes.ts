@@ -9,7 +9,7 @@ import {
   setDefaultLanguage,
   deleteLanguage,
 } from '../controllers/languageController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -17,12 +17,12 @@ const router = Router();
 router.get('/', getActiveLanguages);
 
 // Admin endpoints (strictly require Admin/Superadmin JWT)
-router.get('/admin', authMiddleware as any, adminOnly as any, getAllLanguages);
-router.get('/admin/:id', authMiddleware as any, adminOnly as any, getLanguageById);
-router.post('/admin', authMiddleware as any, adminOnly as any, createLanguage);
-router.put('/admin/:id', authMiddleware as any, adminOnly as any, updateLanguage);
-router.patch('/admin/:id/toggle-status', authMiddleware as any, adminOnly as any, toggleLanguageStatus);
-router.patch('/admin/:id/set-default', authMiddleware as any, adminOnly as any, setDefaultLanguage);
-router.delete('/admin/:id', authMiddleware as any, adminOnly as any, deleteLanguage);
+router.get('/admin', authMiddleware, adminOrEmployeePermission('languages', 'view'), getAllLanguages);
+router.get('/admin/:id', authMiddleware, adminOrEmployeePermission('languages', 'view'), getLanguageById);
+router.post('/admin', authMiddleware, adminOrEmployeePermission('languages', 'create'), createLanguage);
+router.put('/admin/:id', authMiddleware, adminOrEmployeePermission('languages', 'edit'), updateLanguage);
+router.patch('/admin/:id/toggle-status', authMiddleware, adminOrEmployeePermission('languages', 'edit'), toggleLanguageStatus);
+router.patch('/admin/:id/set-default', authMiddleware, adminOrEmployeePermission('languages', 'edit'), setDefaultLanguage);
+router.delete('/admin/:id', authMiddleware, adminOrEmployeePermission('languages', 'delete'), deleteLanguage);
 
 export default router;

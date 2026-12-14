@@ -15,6 +15,7 @@ import {
   getRoomList,
   createRoomAdmin,
   updateRoomAdmin,
+  deleteRoomAdmin,
   getRoomMusic,
   uploadRoomMusic,
   deleteRoomMusic,
@@ -56,7 +57,7 @@ import {
   leaveLiveStream,
 } from '../controllers/liveController';
 import { getAgoraToken } from '../controllers/agoraController';
-import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly, adminOrEmployeePermission, optionalAuth } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
@@ -74,6 +75,9 @@ router.get('/countries', getAvailableCountries);
 
 // Room routes
 router.get('/', optionalAuth as any, getRoomList);
+router.get('/employee/list', authMiddleware, adminOrEmployeePermission('liveRooms', 'view'), getRoomList);
+router.put('/employee/:roomId', authMiddleware, adminOrEmployeePermission('liveRooms', 'moderate'), updateRoomAdmin);
+router.delete('/employee/:roomId', authMiddleware, adminOrEmployeePermission('liveRooms', 'delete'), deleteRoomAdmin);
 router.get('/red-packets/active', optionalAuth as any, getActiveGlobalRedPackets);
 router.get('/:roomId/gifter-ranking', optionalAuth as any, requireRoomAccess, getRoomHostGifterRanking);
 router.post('/', authMiddleware as any, adminOnly as any, createRoomAdmin);

@@ -62,9 +62,12 @@ function isGameAdmin(req: Request): boolean {
   return role === 'admin' || role === 'superadmin';
 }
 
-export const getGames = async (req: Request, res: Response): Promise<void> => {
+export const getGames = (req: Request, res: Response): Promise<void> => listGames(req, res, isGameAdmin(req));
+
+export const getManagedGames = (req: Request, res: Response): Promise<void> => listGames(req, res, true);
+
+async function listGames(req: Request, res: Response, isAdmin: boolean): Promise<void> {
   res.set('Cache-Control', 'no-store');
-  const isAdmin = isGameAdmin(req);
   if (!isAdmin && !(await isGameCatalogEnabled())) {
     res.json({ success: true, data: [] });
     return;

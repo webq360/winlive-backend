@@ -49,7 +49,7 @@ import {
   validateEmailVerification,
   validate,
 } from '../utils/validators';
-import { authMiddleware, userOnly, adminOnly } from '../middleware/auth';
+import { authMiddleware, userOnly, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -147,9 +147,9 @@ router.post('/user/submit-verification', authMiddleware as any, userOnly as any,
 /**
  * ADMIN VERIFICATION ROUTES
  */
-router.get('/admin/verifications', authMiddleware as any, adminOnly as any, adminGetVerifications);
-router.post('/admin/verifications/:id/approve', authMiddleware as any, adminOnly as any, adminApproveVerification);
-router.post('/admin/verifications/:id/reject', authMiddleware as any, adminOnly as any, adminRejectVerification);
+router.get('/admin/verifications', authMiddleware, adminOrEmployeePermission('hostVerifications', 'view'), adminGetVerifications);
+router.post('/admin/verifications/:id/approve', authMiddleware, adminOrEmployeePermission('hostVerifications', 'approve'), adminApproveVerification);
+router.post('/admin/verifications/:id/reject', authMiddleware, adminOrEmployeePermission('hostVerifications', 'reject'), adminRejectVerification);
 
 /**
  * GET /api/auth/user/referral-stats

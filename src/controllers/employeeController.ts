@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { Employee } from '../models/Employee';
 import { Admin } from '../models/Admin';
 import crypto from 'crypto';
-import jwt from 'jsonwebtoken';
+import { generateTokens } from '../utils/jwt';
 
 // Types
 interface CreateEmployeeRequest {
@@ -26,6 +26,10 @@ export const createEmployee = async (req: Request, res: Response) => {
         success: false,
         message: 'All fields are required',
       });
+    }
+
+    if (typeof password !== 'string' || password.length < 6) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
     }
 
     if (password !== confirmPassword) {
@@ -54,7 +58,7 @@ export const createEmployee = async (req: Request, res: Response) => {
       email: email.toLowerCase(),
       password,
       role,
-      permissions: Array.isArray(permissions) ? permissions : [],
+      permissions: Array.isArray(permissions) ? [...new Set(permissions.filter((value) => typeof value === 'string' && value.trim()))] : [],
       isActive: true,
       createdBy: (req as any).user?.id || 'admin', // Assuming auth middleware sets req.user
     });
@@ -117,13 +121,14 @@ export const getEmployeesByRole = async (req: Request, res: Response) => {
       });
     }
 
-    // Build search filter
-    const searchFilter = search
+    const searchText = typeof search === 'string' ? search.trim().slice(0, 100) : '';
+    const searchPattern = searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const searchFilter = searchPattern
       ? {
           $or: [
-            { name: { $regex: search, $options: 'i' } },
-            { email: { $regex: search, $options: 'i' } },
-            { mobileNumber: { $regex: search, $options: 'i' } },
+            { name: { $regex: searchPattern, $options: 'i' } },
+            { email: { $regex: searchPattern, $options: 'i' } },
+            { mobileNumber: { $regex: searchPattern, $options: 'i' } },
           ],
         }
       : {};
@@ -194,22 +199,59 @@ export const getEmployeesByRole = async (req: Request, res: Response) => {
 
 // Get Single Employee
 export const getEmployeeSession = async (req: Request, res: Response) => {
-  const identity = (req as Request & { user?: { id: string; type?: string } }).user;
+  const identity = (req as Request & { user?: { id: string; type?: string; sessionVersion?: string } }).user;
   if (identity?.type !== 'employee' || !identity.id) {
     return res.status(401).json({ success: false, message: 'Employee sign-in required' });
   }
   try {
     const employee = await Employee.findOne({ _id: identity.id, deletedAt: null, isActive: true })
-      .select('name email mobileNumber role permissions isActive lastLoginAt createdAt')
+      .select('name email mobileNumber role permissions isActive lastLoginAt createdAt sessionVersion')
       .lean();
-    if (!employee) {
+    if (!employee || employee.sessionVersion !== identity.sessionVersion) {
       return res.status(403).json({ success: false, message: 'Employee account is unavailable' });
     }
     res.set('Cache-Control', 'private, no-store');
-    return res.json({ success: true, data: employee });
+    return res.json({ success: true, data: { ...employee, sessionVersion: undefined } });
   } catch (error) {
     console.error('Loading employee session failed:', error);
     return res.status(500).json({ success: false, message: 'Could not load employee session' });
+  }
+};
+
+export const updateOwnEmployeeProfile = async (req: Request, res: Response) => {
+  const identity = (req as Request & { user?: { id: string; type?: string; sessionVersion?: string } }).user;
+  if (identity?.type !== 'employee' || !identity.id) {
+    return res.status(401).json({ success: false, message: 'Employee sign-in required' });
+  }
+  const { name, currentPassword, newPassword } = req.body ?? {};
+  try {
+    const employee = await Employee.findOne({ _id: identity.id, deletedAt: null, isActive: true })
+      .select('+password');
+    if (!employee || employee.sessionVersion !== identity.sessionVersion) {
+      return res.status(401).json({ success: false, message: 'Employee session is unavailable' });
+    }
+    if (!employee.permissions.includes('profile') && !employee.permissions.includes('profile:edit')) {
+      return res.status(403).json({ success: false, message: 'Profile edit access is required' });
+    }
+    if (typeof name !== 'string' || name.trim().length < 3 || name.trim().length > 100) {
+      return res.status(400).json({ success: false, message: 'Name must be between 3 and 100 characters' });
+    }
+    if (newPassword !== undefined) {
+      if (typeof newPassword !== 'string' || newPassword.length < 6 || typeof currentPassword !== 'string') {
+        return res.status(400).json({ success: false, message: 'Enter your current password and a new password of at least 6 characters' });
+      }
+      if (!(await employee.comparePassword(currentPassword))) {
+        return res.status(400).json({ success: false, message: 'Current password is incorrect' });
+      }
+      employee.password = newPassword;
+      employee.sessionVersion = crypto.randomUUID();
+      employee.loginTokens = [];
+    }
+    employee.name = name.trim();
+    await employee.save();
+    return res.json({ success: true, message: 'Profile updated', data: { name: employee.name } });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Could not update employee profile' });
   }
 };
 
@@ -218,14 +260,17 @@ const directoryRoles = new Map([
 ]);
 
 export const getEmployeeModule = async (req: Request, res: Response) => {
-  const identity = (req as Request & { user?: { id: string; type?: string } }).user;
+  const identity = (req as Request & { user?: { id: string; type?: string; sessionVersion?: string } }).user;
   if (identity?.type !== 'employee' || !identity.id) {
     return res.status(401).json({ success: false, message: 'Employee sign-in required' });
   }
   const { moduleKey } = req.params;
   try {
     const employee = await Employee.findOne({ _id: identity.id, deletedAt: null, isActive: true })
-      .select('permissions').lean();
+      .select('permissions sessionVersion').lean();
+    if (!employee || employee.sessionVersion !== identity.sessionVersion) {
+      return res.status(401).json({ success: false, message: 'Employee session is unavailable' });
+    }
     const permissions = employee?.permissions?.filter(
       (permission) => permission === moduleKey || permission.startsWith(`${moduleKey}:`)
     ) ?? [];
@@ -318,10 +363,19 @@ export const updateEmployee = async (req: Request, res: Response) => {
     if (name) employee.name = name;
     if (email) employee.email = email.toLowerCase();
     if (mobileNumber) employee.mobileNumber = mobileNumber;
-    if (typeof isActive === 'boolean') employee.isActive = isActive;
-    if (Array.isArray(permissions)) employee.permissions = permissions;
-    if (password && password.trim().length > 0) {
-      employee.password = password.trim();
+    if (typeof isActive === 'boolean' && isActive !== employee.isActive) {
+      employee.isActive = isActive;
+      employee.sessionVersion = crypto.randomUUID();
+      employee.loginTokens = [];
+    }
+    if (Array.isArray(permissions)) employee.permissions = [...new Set(permissions.filter((value: unknown) => typeof value === 'string' && value.trim()))] as string[];
+    if (password !== undefined && password !== '') {
+      if (typeof password !== 'string' || password.length < 6) {
+        return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
+      }
+      employee.password = password;
+      employee.sessionVersion = crypto.randomUUID();
+      employee.loginTokens = [];
     }
     employee.updatedBy = (req as any).user?.id || 'admin';
 
@@ -368,6 +422,8 @@ export const toggleEmployeeStatus = async (req: Request, res: Response) => {
     }
 
     employee.isActive = !employee.isActive;
+    employee.sessionVersion = crypto.randomUUID();
+    employee.loginTokens = [];
     employee.updatedBy = (req as any).user?.id || 'admin';
     await employee.save();
 
@@ -429,14 +485,16 @@ export const generateLoginLink = async (req: Request, res: Response) => {
 
     await employee.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const loginLink = `${frontendUrl}/employee-login?token=${token}&role=${employee.role}`;
+    const frontendUrl = process.env.ADMIN_DASHBOARD_URL || process.env.FRONTEND_URL || 'http://localhost:3000';
+    const loginLink = new URL('/employee-login', frontendUrl);
+    loginLink.searchParams.set('token', token);
+    loginLink.searchParams.set('role', employee.role);
 
     return res.status(200).json({
       success: true,
       message: 'Login link generated',
       data: {
-        loginLink,
+        loginLink: loginLink.toString(),
         token,
         expiresAt,
         expiresIn: '24 hours',
@@ -457,92 +515,34 @@ export const verifyLoginToken = async (req: Request, res: Response) => {
   try {
     const { token } = req.body;
 
-    if (!token) {
+    if (typeof token !== 'string' || !token) {
       return res.status(400).json({
         success: false,
         message: 'Token is required',
       });
     }
 
-    // Find employee with this token
-    const employee = await Employee.findOne({
-      'loginTokens.token': token,
-      deletedAt: null,
-    });
+    const now = new Date();
+    const employee = await Employee.findOneAndUpdate(
+      { deletedAt: null, isActive: true, loginTokens: { $elemMatch: {
+        token, isUsed: false, expiresAt: { $gt: now },
+      } } },
+      { $set: { 'loginTokens.$.isUsed': true, 'loginTokens.$.usedAt': now, lastLoginAt: now } },
+      { new: true },
+    );
 
     if (!employee) {
-      return res.status(404).json({
-        success: false,
-        message: 'Invalid or expired token',
-      });
+      return res.status(401).json({ success: false, message: 'Login link is invalid, expired, or already used' });
     }
-
-    if (!employee.isActive) {
-      return res.status(403).json({
-        success: false,
-        message: 'Employee account is inactive',
-      });
-    }
-
-    // Find the specific token
-    const loginToken = employee.loginTokens?.find((lt) => lt.token === token);
-
-    if (!loginToken) {
-      return res.status(404).json({
-        success: false,
-        message: 'Token not found',
-      });
-    }
-
-    // Check if token is expired
-    if (new Date() > loginToken.expiresAt) {
-      return res.status(401).json({
-        success: false,
-        message: 'Token has expired',
-      });
-    }
-
-    // Check if token already used
-    if (loginToken.isUsed) {
-      return res.status(401).json({
-        success: false,
-        message: 'Token has already been used',
-      });
-    }
-
-    // Mark token as used
-    if (employee.loginTokens) {
-      const tokenIndex = employee.loginTokens.findIndex((lt) => lt.token === token);
-      if (tokenIndex !== -1) {
-        employee.loginTokens[tokenIndex].isUsed = true;
-        employee.loginTokens[tokenIndex].usedAt = new Date();
-      }
-    }
-
-    // Update last login
-    employee.lastLoginAt = new Date();
-    await employee.save();
 
     // Generate JWT tokens
-    const accessToken = jwt.sign(
-      {
-        id: employee._id,
-        email: employee.email,
-        role: employee.role,
-        type: 'employee',
-      },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '7d' }
-    );
-
-    const refreshToken = jwt.sign(
-      {
-        id: employee._id,
-        type: 'employee',
-      },
-      process.env.JWT_REFRESH_SECRET || 'your-refresh-secret',
-      { expiresIn: '30d' }
-    );
+    const { accessToken, refreshToken } = generateTokens({
+      id: String(employee._id),
+      email: employee.email,
+      role: employee.role,
+      type: 'employee',
+      sessionVersion: employee.sessionVersion,
+    });
 
     return res.status(200).json({
       success: true,
@@ -606,7 +606,7 @@ export const deleteEmployee = async (req: Request, res: Response) => {
   }
 };
 
-// One-Click Login (Super Admin only - works regardless of employee active/suspended status)
+// One-click portal login for administrators
 export const oneClickLogin = async (req: Request, res: Response) => {
   try {
     const requesterId = (req as any).user?.id;
@@ -623,7 +623,7 @@ export const oneClickLogin = async (req: Request, res: Response) => {
     if (!isAuthorizedSuperAdmin) {
       return res.status(403).json({
         success: false,
-        message: 'Only Super Admin can perform one-click portal login',
+        message: 'Administrator access is required for one-click portal login',
       });
     }
 
@@ -638,30 +638,22 @@ export const oneClickLogin = async (req: Request, res: Response) => {
       });
     }
 
+    if (!employee.isActive) {
+      return res.status(403).json({ success: false, message: 'Employee account is suspended' });
+    }
+
     // Update last login
     employee.lastLoginAt = new Date();
     await employee.save();
 
     // Generate JWT tokens
-    const accessToken = jwt.sign(
-      {
-        id: employee._id,
-        email: employee.email,
-        role: employee.role,
-        type: 'employee',
-      },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '7d' }
-    );
-
-    const refreshToken = jwt.sign(
-      {
-        id: employee._id,
-        type: 'employee',
-      },
-      process.env.JWT_REFRESH_SECRET || 'your-refresh-secret',
-      { expiresIn: '30d' }
-    );
+    const { accessToken, refreshToken } = generateTokens({
+      id: String(employee._id),
+      email: employee.email,
+      role: employee.role,
+      type: 'employee',
+      sessionVersion: employee.sessionVersion,
+    });
 
     return res.status(200).json({
       success: true,
@@ -698,7 +690,7 @@ export const employeeLogin = async (req: Request, res: Response) => {
   try {
     const { identifier, password } = req.body;
 
-    if (!identifier || !password) {
+    if (typeof identifier !== 'string' || !identifier.trim() || typeof password !== 'string' || !password) {
       return res.status(400).json({
         success: false,
         message: 'Email/mobile number and password are required',
@@ -741,26 +733,13 @@ export const employeeLogin = async (req: Request, res: Response) => {
     employee.lastLoginAt = new Date();
     await employee.save();
 
-    const accessToken = jwt.sign(
-      {
-        id: employee._id,
-        email: employee.email,
-        role: employee.role,
-        permissions: employee.permissions || [],
-        type: 'employee',
-      },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '7d' }
-    );
-
-    const refreshToken = jwt.sign(
-      {
-        id: employee._id,
-        type: 'employee',
-      },
-      process.env.JWT_REFRESH_SECRET || 'your-refresh-secret',
-      { expiresIn: '30d' }
-    );
+    const { accessToken, refreshToken } = generateTokens({
+      id: String(employee._id),
+      email: employee.email,
+      role: employee.role,
+      type: 'employee',
+      sessionVersion: employee.sessionVersion,
+    });
 
     return res.status(200).json({
       success: true,

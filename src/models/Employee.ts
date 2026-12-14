@@ -17,6 +17,7 @@ export interface IEmployeeDocument extends Document {
   role: 'RJ_CO_DIRECTOR' | 'GM' | 'AGM' | 'OFFICIAL_ADMIN';
   permissions: string[];
   isActive: boolean;
+  sessionVersion?: string;
   loginTokens?: IEmployeeLoginToken[];
   lastLoginAt?: Date;
   createdBy?: string;
@@ -97,6 +98,7 @@ const employeeSchema = new Schema<IEmployeeDocument>(
       default: true,
     },
     loginTokens: [employeeLoginTokenSchema],
+    sessionVersion: String,
     lastLoginAt: {
       type: Date,
       default: null,
@@ -159,6 +161,7 @@ employeeSchema.statics.hashToken = async function (token: string): Promise<strin
 employeeSchema.methods.toJSON = function () {
   const employee = this.toObject();
   delete employee.password;
+  delete employee.sessionVersion;
   // Don't expose login tokens
   if (employee.loginTokens) {
     employee.loginTokens = [];

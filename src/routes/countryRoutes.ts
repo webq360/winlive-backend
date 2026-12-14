@@ -9,7 +9,7 @@ import {
   setDefaultCountry,
   deleteCountry,
 } from '../controllers/countryController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -17,13 +17,13 @@ const router = Router();
 router.get('/', getActiveCountries);
 
 // Admin endpoints (strictly require Admin/Superadmin JWT)
-router.get('/admin', authMiddleware as any, adminOnly as any, getAllCountries);
-router.get('/admin/:id', authMiddleware as any, adminOnly as any, getCountryById);
-router.post('/admin', authMiddleware as any, adminOnly as any, createCountry);
-router.put('/admin/:id', authMiddleware as any, adminOnly as any, updateCountry);
-router.patch('/admin/:id/toggle-status', authMiddleware as any, adminOnly as any, toggleCountryStatus);
-router.patch('/admin/:id/set-default', authMiddleware as any, adminOnly as any, setDefaultCountry);
-router.delete('/admin/:id', authMiddleware as any, adminOnly as any, deleteCountry);
+router.get('/admin', authMiddleware, adminOrEmployeePermission('countries', 'view'), getAllCountries);
+router.get('/admin/:id', authMiddleware, adminOrEmployeePermission('countries', 'view'), getCountryById);
+router.post('/admin', authMiddleware, adminOrEmployeePermission('countries', 'create'), createCountry);
+router.put('/admin/:id', authMiddleware, adminOrEmployeePermission('countries', 'edit'), updateCountry);
+router.patch('/admin/:id/toggle-status', authMiddleware, adminOrEmployeePermission('countries', 'edit'), toggleCountryStatus);
+router.patch('/admin/:id/set-default', authMiddleware, adminOrEmployeePermission('countries', 'edit'), setDefaultCountry);
+router.delete('/admin/:id', authMiddleware, adminOrEmployeePermission('countries', 'delete'), deleteCountry);
 
 export default router;
 

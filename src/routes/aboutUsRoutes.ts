@@ -4,7 +4,7 @@ import {
   getAdminAboutUs,
   updateAdminAboutUs,
 } from '../controllers/aboutUsController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -12,7 +12,7 @@ const router = Router();
 router.get('/', getPublicAboutUs);
 
 // Admin endpoints
-router.get('/admin', authMiddleware as any, adminOnly as any, getAdminAboutUs);
-router.put('/admin', authMiddleware as any, adminOnly as any, updateAdminAboutUs);
+router.get('/admin', authMiddleware, adminOrEmployeePermission('aboutUs', 'view'), getAdminAboutUs);
+router.put('/admin', authMiddleware, adminOrEmployeePermission('aboutUs', 'edit'), updateAdminAboutUs);
 
 export default router;

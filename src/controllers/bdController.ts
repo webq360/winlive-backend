@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import type { AuthenticatedRequest } from '../types';
 import mongoose from 'mongoose';
 import BDApplication from '../models/BDApplication';
 import BD from '../models/BD';
@@ -757,8 +758,16 @@ export const getBDs = asyncHandler(async (req: Request, res: Response) => {
  * ADMIN: Create Active BD Member Manually
  * POST /api/bd/create
  */
+const BD_FORM_FIELDS = [
+  'bdId', 'userId', 'userNumericId', 'name', 'email', 'phone', 'whatsapp',
+  'agencyId', 'agencyCode', 'agencyName', 'bdmId', 'bdmName', 'country',
+  'commissionRate', 'monthlyTarget', 'status',
+];
+
 export const createBD = asyncHandler(async (req: Request, res: Response) => {
-  const data = req.body;
+  const data = (req as AuthenticatedRequest).user?.type === 'employee'
+    ? Object.fromEntries(Object.entries(req.body).filter(([field]) => BD_FORM_FIELDS.includes(field)))
+    : req.body;
 
   if (!data.bdId) {
     let bdId = Math.floor(100000 + Math.random() * 900000).toString();
@@ -788,7 +797,11 @@ export const createBD = asyncHandler(async (req: Request, res: Response) => {
  */
 export const updateBD = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const updated = await BD.findByIdAndUpdate(id, req.body, { new: true });
+  const isEmployee = (req as AuthenticatedRequest).user?.type === 'employee';
+  const update = isEmployee
+    ? { $set: Object.fromEntries(Object.entries(req.body).filter(([field]) => BD_FORM_FIELDS.includes(field) && field !== 'userId' && field !== 'userNumericId')) }
+    : req.body;
+  const updated = await BD.findByIdAndUpdate(id, update, { new: true, runValidators: isEmployee });
 
   if (!updated) {
     return responses.notFound(res, 'BD not found');

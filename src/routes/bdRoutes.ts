@@ -21,7 +21,7 @@ import {
   cancelBDMJoinRequest,
   updateMyBDSettings,
 } from '../controllers/bdController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
@@ -90,42 +90,42 @@ router.post('/agencies/:agencyId/reject', authMiddleware, rejectAgencyJoinReques
  * @desc    Get all active BD members
  * @access  Private (Admin)
  */
-router.get('/list', authMiddleware as any, adminOnly as any, getBDs);
+router.get('/list', authMiddleware, adminOrEmployeePermission('bd', 'view'), getBDs);
 
 /**
  * @route   POST /api/bd/create
  * @desc    Create BD member manually
  * @access  Private (Admin)
  */
-router.post('/create', authMiddleware as any, adminOnly as any, createBD);
+router.post('/create', authMiddleware, adminOrEmployeePermission('bd', 'create'), createBD);
 
 /**
  * @route   GET /api/bd/eligible-agency-owners
  * @desc    Get eligible agency owners for BD creation
  * @access  Private (Admin)
  */
-router.get('/eligible-agency-owners', authMiddleware as any, adminOnly as any, getEligibleAgencyOwnersForBD);
+router.get('/eligible-agency-owners', authMiddleware, adminOrEmployeePermission('bd', 'create'), getEligibleAgencyOwnersForBD);
 
 /**
  * @route   PUT /api/bd/:id
  * @desc    Update BD member
  * @access  Private (Admin)
  */
-router.put('/:id', authMiddleware as any, adminOnly as any, updateBD);
+router.put('/:id', authMiddleware, adminOrEmployeePermission('bd', 'edit'), updateBD);
 
 /**
  * @route   PATCH /api/bd/:id/status
  * @desc    Update BD member status
  * @access  Private (Admin)
  */
-router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateBDStatus);
+router.patch('/:id/status', authMiddleware, adminOrEmployeePermission('bd', 'edit'), updateBDStatus);
 
 /**
  * @route   DELETE /api/bd/member/:id
  * @desc    Delete BD member
  * @access  Private (Admin)
  */
-router.delete('/member/:id', authMiddleware as any, adminOnly as any, deleteBD);
+router.delete('/member/:id', authMiddleware, adminOrEmployeePermission('bd', 'delete'), deleteBD);
 
 // ==================== ADMIN APPLICATION ROUTES ====================
 

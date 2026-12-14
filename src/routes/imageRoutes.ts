@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 import {
   isCloudinaryConfigured,
@@ -15,14 +15,14 @@ const router = Router();
  * Directly streamed to Cloudinary CDN with automatic WebP/AVIF auto-format & auto-quality optimization
  * POST /api/images/upload
  */
-router.post('/upload', authMiddleware as any, uploadImage.single('image'), async (req: any, res: Response): Promise<void> => {
+async function handleImageUpload(req: Request, res: Response, fixedFolder?: string): Promise<void> {
   try {
     if (!req.file) {
       res.status(400).json({ success: false, message: 'No image file provided' });
       return;
     }
 
-    const { folder = 'general' } = req.body;
+    const folder = fixedFolder ?? req.body?.folder ?? 'general';
 
     if (!isCloudinaryConfigured()) {
       res.status(500).json({
@@ -62,7 +62,41 @@ router.post('/upload', authMiddleware as any, uploadImage.single('image'), async
     console.error('❌ Error uploading image to Cloudinary:', error);
     res.status(500).json({ success: false, message: error.message || 'Image upload failed' });
   }
-});
+}
+
+router.post('/upload', authMiddleware, uploadImage.single('image'), (req, res) => handleImageUpload(req, res));
+router.post('/games/upload', authMiddleware, adminOrEmployeePermission('games', 'create', 'edit'),
+  uploadImage.single('image'), (req, res) => handleImageUpload(req, res, 'games'));
+
+const employeeMediaFolders = {
+  banners: 'banner',
+  events: 'events',
+  'wealth-levels': 'wealthLevels',
+  'charm-levels': 'charmLevels',
+  moments: 'post',
+  'vip-packages': 'vipPackages',
+  'payment-methods': 'payment-methods',
+  'store/theme': 'storeThemes',
+  'store/avatar_frame': 'storeAvatarFrames',
+  'store/entry_effect': 'storeEntryEffects',
+  'store/special_badge': 'storeSpecialBadges',
+  'store/chat_bubble': 'storeChatBubbles',
+  badges: 'badges',
+  popups: 'popups',
+  songs: 'song',
+  'song-covers': 'song',
+  categories: 'category',
+  reactions: 'reaction',
+  gifts: 'giftItem',
+  'gifts/videos': 'giftItem',
+  'gifts/sounds': 'giftItem',
+};
+
+for (const [folder, moduleKey] of Object.entries(employeeMediaFolders)) {
+  router.post(`/employee/${encodeURIComponent(folder)}/upload`, authMiddleware,
+    adminOrEmployeePermission(moduleKey, 'create', 'edit'), uploadImage.single('image'),
+    (req, res) => handleImageUpload(req, res, folder));
+}
 
 /**
  * Upload multiple images at once to Cloudinary (up to 10 images)

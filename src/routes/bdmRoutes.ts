@@ -17,7 +17,7 @@ import {
   updateBDMTargetRegions,
   updateMyBDMSettings,
 } from '../controllers/bdmController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
@@ -44,14 +44,14 @@ router.get('/target-regions', getBDMTargetRegions);
 router.put('/target-regions', authMiddleware as any, adminOnly as any, updateBDMTargetRegions);
 
 // Admin Routes
-router.get('/', authMiddleware as any, adminOnly as any, getBDMs);
-router.get('/list', authMiddleware as any, adminOnly as any, getBDMs);
-router.get('/eligible-users', authMiddleware as any, adminOnly as any, getEligibleBDMUsers);
-router.get('/:id', authMiddleware as any, adminOnly as any, getBDMById);
-router.post('/', authMiddleware as any, adminOnly as any, createBDM);
-router.post('/create', authMiddleware as any, adminOnly as any, createBDM);
-router.put('/:id', authMiddleware as any, adminOnly as any, updateBDM);
-router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateBDMStatus);
-router.delete('/:id', authMiddleware as any, adminOnly as any, deleteBDM);
+router.get('/', authMiddleware, adminOrEmployeePermission('bdm', 'view'), getBDMs);
+router.get('/list', authMiddleware, adminOrEmployeePermission('bdm', 'view'), getBDMs);
+router.get('/eligible-users', authMiddleware, adminOrEmployeePermission('bdm', 'create'), getEligibleBDMUsers);
+router.get('/:id', authMiddleware, adminOrEmployeePermission('bdm', 'view'), getBDMById);
+router.post('/', authMiddleware, adminOrEmployeePermission('bdm', 'create'), createBDM);
+router.post('/create', authMiddleware, adminOrEmployeePermission('bdm', 'create'), createBDM);
+router.put('/:id', authMiddleware, adminOrEmployeePermission('bdm', 'edit'), updateBDM);
+router.patch('/:id/status', authMiddleware, adminOrEmployeePermission('bdm', 'edit'), updateBDMStatus);
+router.delete('/:id', authMiddleware, adminOrEmployeePermission('bdm', 'delete'), deleteBDM);
 
 export default router;

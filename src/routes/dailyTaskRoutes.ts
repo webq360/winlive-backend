@@ -11,7 +11,7 @@ import {
   deleteAdminTask,
   updateCheckInConfig,
 } from '../controllers/dailyTaskController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -22,12 +22,12 @@ router.post('/claim/:taskKey', authMiddleware as any, claimTaskReward);
 router.post('/progress', authMiddleware as any, reportTaskProgress);
 
 // Admin Endpoints
-router.get('/admin', authMiddleware as any, adminOnly as any, getAdminTasksAndConfig);
-router.post('/admin/task', authMiddleware as any, adminOnly as any, createAdminTask);
-router.put('/admin/task/:id', authMiddleware as any, adminOnly as any, updateAdminTask);
-router.patch('/admin/task/:id/toggle', authMiddleware as any, adminOnly as any, toggleAdminTask);
-router.delete('/admin/task/:id', authMiddleware as any, adminOnly as any, deleteAdminTask);
-router.put('/admin/check-in-config', authMiddleware as any, adminOnly as any, updateCheckInConfig);
+router.get('/admin', authMiddleware, adminOrEmployeePermission('dailyTasks', 'view'), getAdminTasksAndConfig);
+router.post('/admin/task', authMiddleware, adminOrEmployeePermission('dailyTasks', 'create'), createAdminTask);
+router.put('/admin/task/:id', authMiddleware, adminOrEmployeePermission('dailyTasks', 'edit'), updateAdminTask);
+router.patch('/admin/task/:id/toggle', authMiddleware, adminOrEmployeePermission('dailyTasks', 'edit'), toggleAdminTask);
+router.delete('/admin/task/:id', authMiddleware, adminOrEmployeePermission('dailyTasks', 'delete'), deleteAdminTask);
+router.put('/admin/check-in-config', authMiddleware, adminOrEmployeePermission('dailyTasks', 'edit'), updateCheckInConfig);
 
 export default router;
 

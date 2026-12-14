@@ -31,47 +31,50 @@ import {
   toggleBadgeStatus,
 } from '../controllers/contentController';
 
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
 // Banner routes
+router.get('/employee/banners', authMiddleware, adminOrEmployeePermission('banner', 'view'), getBanners);
 router.get('/banners', getBanners);
 router.get('/banners/:id', getBannerById);
-router.post('/banners', authMiddleware as any, adminOnly as any, createBanner);
-router.put('/banners/:id', authMiddleware as any, adminOnly as any, updateBanner);
-router.delete('/banners/:id', authMiddleware as any, adminOnly as any, deleteBanner);
-router.patch('/banners/:id/status', authMiddleware as any, adminOnly as any, toggleBannerStatus);
+router.post('/banners', authMiddleware, adminOrEmployeePermission('banner', 'create'), createBanner);
+router.put('/banners/:id', authMiddleware, adminOrEmployeePermission('banner', 'edit'), updateBanner);
+router.delete('/banners/:id', authMiddleware, adminOrEmployeePermission('banner', 'delete'), deleteBanner);
+router.patch('/banners/:id/status', authMiddleware, adminOrEmployeePermission('banner', 'edit'), toggleBannerStatus);
 router.post('/banners/:id/click', trackBannerClick);
 
 // Popup routes
 router.get('/popups/home', authMiddleware as any, getHomePopups);
-router.get('/popups/destinations', authMiddleware as any, adminOnly as any, getPopupDestinations);
-router.get('/popups', authMiddleware as any, adminOnly as any, getPopups);
-router.get('/popups/:id', authMiddleware as any, adminOnly as any, getPopupById);
-router.post('/popups', authMiddleware as any, adminOnly as any, createPopup);
-router.put('/popups/:id', authMiddleware as any, adminOnly as any, updatePopup);
-router.delete('/popups/:id', authMiddleware as any, adminOnly as any, deletePopup);
-router.patch('/popups/:id/status', authMiddleware as any, adminOnly as any, togglePopupStatus);
+router.get('/popups/destinations', authMiddleware, adminOrEmployeePermission('popups', 'view', 'create', 'edit'), getPopupDestinations);
+router.get('/popups', authMiddleware, adminOrEmployeePermission('popups', 'view'), getPopups);
+router.get('/popups/:id', authMiddleware, adminOrEmployeePermission('popups', 'view'), getPopupById);
+router.post('/popups', authMiddleware, adminOrEmployeePermission('popups', 'create'), createPopup);
+router.put('/popups/:id', authMiddleware, adminOrEmployeePermission('popups', 'edit'), updatePopup);
+router.delete('/popups/:id', authMiddleware, adminOrEmployeePermission('popups', 'delete'), deletePopup);
+router.patch('/popups/:id/status', authMiddleware, adminOrEmployeePermission('popups', 'edit'), togglePopupStatus);
 router.post('/popups/:id/click', authMiddleware as any, trackPopupEngagement('clicksCount'));
 router.post('/popups/:id/view', authMiddleware as any, trackPopupEngagement('viewsCount'));
 
 // Song routes
+router.get('/employee/songs', authMiddleware, adminOrEmployeePermission('song', 'view'), getSongs);
 router.get('/songs', getSongs);
 router.get('/songs/:id', getSongById);
-router.post('/songs', authMiddleware as any, adminOnly as any, createSong);
-router.put('/songs/:id', authMiddleware as any, adminOnly as any, updateSong);
-router.delete('/songs/:id', authMiddleware as any, adminOnly as any, deleteSong);
-router.patch('/songs/:id/status', authMiddleware as any, adminOnly as any, toggleSongStatus);
+router.post('/songs', authMiddleware, adminOrEmployeePermission('song', 'create'), createSong);
+router.put('/songs/:id', authMiddleware, adminOrEmployeePermission('song', 'edit'), updateSong);
+router.delete('/songs/:id', authMiddleware, adminOrEmployeePermission('song', 'delete'), deleteSong);
+router.patch('/songs/:id/status', authMiddleware, adminOrEmployeePermission('song', 'edit'), toggleSongStatus);
 router.post('/songs/:id/play', trackSongPlay);
 
 // Badge routes
+router.get('/employee/badges', authMiddleware, adminOrEmployeePermission('badges', 'view'), getBadges);
 router.get('/badges', getBadges);
 router.get('/badges/:id', getBadgeById);
-router.post('/badges', authMiddleware as any, adminOnly as any, createBadge);
-router.put('/badges/:id', authMiddleware as any, adminOnly as any, updateBadge);
-router.delete('/badges/:id', authMiddleware as any, adminOnly as any, deleteBadge);
-router.patch('/badges/:id/status', authMiddleware as any, adminOnly as any, toggleBadgeStatus);
+router.post('/badges', authMiddleware, adminOrEmployeePermission('badges', 'create'), createBadge);
+router.put('/badges/:id', authMiddleware, adminOrEmployeePermission('badges', 'edit'), updateBadge);
+router.delete('/badges/:id', authMiddleware, adminOrEmployeePermission('badges', 'delete'), deleteBadge);
+router.patch('/badges/:id/status', authMiddleware, adminOrEmployeePermission('badges', 'edit'), toggleBadgeStatus);
 
 export default router;
 

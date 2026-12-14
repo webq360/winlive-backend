@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
+import type { AuthenticatedRequest } from '../types';
+import { authMiddleware, adminOrEmployeePermission, optionalAuth } from '../middleware/auth';
 import {
   getMoments,
   createMoment,
@@ -21,13 +22,24 @@ const router = Router();
 router.get('/:id/preview', getMomentWebPreview);
 
 // Admin routes
-router.get('/admin/all', authMiddleware as any, adminOnly as any, getAllMomentsAdmin);
-router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateMomentStatusAdmin);
-router.delete('/:id', authMiddleware as any, adminOnly as any, deleteMomentAdmin);
+router.get('/admin/all', authMiddleware, adminOrEmployeePermission('post', 'view'), getAllMomentsAdmin);
+router.patch('/:id/status', authMiddleware, adminOrEmployeePermission('post', 'edit'), updateMomentStatusAdmin);
+router.delete('/:id', authMiddleware, adminOrEmployeePermission('post', 'delete'), deleteMomentAdmin);
 
 // Public reads (with optional auth for privacy/follow state) & authenticated mutations
 router.get('/', optionalAuth as any, getMoments);
-router.post('/create', authMiddleware as any, createMoment);
+router.post('/create', authMiddleware, (req, res, next) => {
+  if ((req as AuthenticatedRequest).user?.type === 'employee') {
+    res.status(403).json({ success: false, message: 'Employee posts must use the official post route' });
+    return;
+  }
+  next();
+}, createMoment);
+router.post('/employee/create', authMiddleware, adminOrEmployeePermission('post', 'create'), (req, _res, next) => {
+  const { caption, image, images, hashtag, music, location } = req.body ?? {};
+  req.body = { caption, image, images, hashtag, music, location, username: 'WinLive Official', privacy: 'public' };
+  next();
+}, createMoment);
 router.post('/:id/like', authMiddleware as any, toggleLikeMoment);
 router.get('/:id/comments', optionalAuth as any, getMomentComments);
 router.post('/:id/comment', authMiddleware as any, addMomentComment);

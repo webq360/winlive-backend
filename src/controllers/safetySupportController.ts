@@ -164,12 +164,12 @@ export const createReport = async (req: AuthenticatedRequest, res: Response): Pr
   }
 };
 
-export const takeReportAction = async (req: Request, res: Response): Promise<void> => {
+export const takeReportAction = async (req: Request, res: Response, reportType?: string): Promise<void> => {
   try {
     const { id } = req.params;
     const { action, status = 'resolved', notes } = req.body;
 
-    const report = await Report.findById(id);
+    const report = await Report.findOne(reportType ? { _id: id, reportType } : { _id: id });
     if (!report) {
       res.status(404).json({ success: false, message: 'Report not found' });
       return;
@@ -216,10 +216,10 @@ export const takeReportAction = async (req: Request, res: Response): Promise<voi
   }
 };
 
-export const deleteReport = async (req: Request, res: Response): Promise<void> => {
+export const deleteReport = async (req: Request, res: Response, reportType?: string): Promise<void> => {
   try {
     const { id } = req.params;
-    const report = await Report.findByIdAndDelete(id);
+    const report = await Report.findOneAndDelete(reportType ? { _id: id, reportType } : { _id: id });
 
     if (!report) {
       res.status(404).json({ success: false, message: 'Report not found' });

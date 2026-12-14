@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { authMiddleware, adminOnly, optionalAuth } from '../middleware/auth';
+import type { AuthenticatedRequest } from '../types';
+import { authMiddleware, adminOnly, adminOrEmployeePermission, optionalAuth } from '../middleware/auth';
 import {
   getUsers,
   getAdminHosts,
@@ -25,9 +26,39 @@ import {
 const router = Router();
 
 // User & Host management endpoints
-router.get('/', authMiddleware as any, getUsers);
-router.get('/hosts', authMiddleware as any, adminOnly as any, getAdminHosts);
-router.delete('/hosts/:id', authMiddleware as any, adminOnly as any, deleteAdminHost);
+router.get('/', authMiddleware, (req, res, next) => {
+  if ((req as AuthenticatedRequest).user?.type === 'employee') {
+    res.status(403).json({ success: false, message: 'Use the employee users workspace' });
+    return;
+  }
+  next();
+}, getUsers);
+
+router.get('/employee', authMiddleware, adminOrEmployeePermission('users', 'view'), getUsers);
+router.post('/employee', authMiddleware, adminOrEmployeePermission('users', 'create'), (req, res) => {
+  if (res.locals.employeePermissions) {
+    req.body = { ...req.body, coins: 0, beans: 0, vipStatus: 'none', status: 'active', level: 1 };
+  }
+  return createUser(req, res);
+});
+router.put('/employee/:id', authMiddleware, adminOrEmployeePermission('users', 'edit', 'role'), (req, res) => {
+  const permissions: string[] | undefined = res.locals.employeePermissions;
+  if (permissions) {
+    const allows = (action: string) => permissions.includes('users') || permissions.includes(`users:${action}`);
+    const editable = ['username', 'fullName', 'email', 'phone', 'gender', 'country', 'dateOfBirth', 'password'];
+    const update = allows('edit')
+      ? Object.fromEntries(Object.entries(req.body ?? {}).filter(([field]) => editable.includes(field)))
+      : {};
+    req.body = { ...update, ...(allows('role') && req.body?.vipStatus ? { vipStatus: req.body.vipStatus } : {}) };
+  }
+  return updateUser(req, res);
+});
+router.patch('/employee/:id/status', authMiddleware, adminOrEmployeePermission('users', 'status'), updateUserStatus);
+router.patch('/employee/:id/coins', authMiddleware, adminOrEmployeePermission('users', 'coins'), updateUserCoins);
+router.post('/employee/:id/change-password', authMiddleware, adminOrEmployeePermission('users', 'edit'), changeUserPassword);
+router.delete('/employee/:id', authMiddleware, adminOrEmployeePermission('users', 'delete'), deleteUser);
+router.get('/hosts', authMiddleware, adminOrEmployeePermission('hosts', 'view'), getAdminHosts);
+router.delete('/hosts/:id', authMiddleware, adminOrEmployeePermission('hosts', 'delete'), deleteAdminHost);
 router.get('/me/blocked', authMiddleware as any, getMyBlockedUsers);
 router.get('/:id', optionalAuth, getUserById);
 router.get('/:id/relations', optionalAuth, getUserRelations);

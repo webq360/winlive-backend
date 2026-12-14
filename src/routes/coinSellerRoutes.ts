@@ -27,7 +27,7 @@ import {
   updateCoinSellerSaleRate,
   getPublicCoinSellers,
 } from '../controllers/coinSellerController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -46,16 +46,16 @@ router.get('/my-application', authMiddleware, getMyCoinSellerApplication);
 router.get('/dashboard', authMiddleware, getCoinSellerDashboard);
 
 // ========== ADMIN ROUTES (Coin Seller Management) ==========
-router.get('/', authMiddleware as any, adminOnly as any, getCoinSellers);
-router.get('/list', authMiddleware as any, adminOnly as any, getCoinSellers);
-router.get('/eligible-agency-owners', authMiddleware as any, adminOnly as any, getEligibleAgencyOwnersForCoinSeller);
-router.get('/:id', authMiddleware as any, adminOnly as any, getCoinSellerById);
-router.post('/', authMiddleware as any, adminOnly as any, createCoinSeller);
-router.post('/create', authMiddleware as any, adminOnly as any, createCoinSeller);
-router.post('/:id/transfer-stock', authMiddleware as any, adminOnly as any, transferStock);
-router.put('/:id', authMiddleware as any, adminOnly as any, updateCoinSeller);
-router.patch('/:id/status', authMiddleware as any, adminOnly as any, updateCoinSellerStatus);
-router.delete('/:id', authMiddleware as any, adminOnly as any, deleteCoinSeller);
+router.get('/', authMiddleware, adminOrEmployeePermission('coinSeller', 'view'), getCoinSellers);
+router.get('/list', authMiddleware, adminOrEmployeePermission('coinSeller', 'view'), getCoinSellers);
+router.get('/eligible-agency-owners', authMiddleware, adminOrEmployeePermission('coinSeller', 'create'), getEligibleAgencyOwnersForCoinSeller);
+router.get('/:id', authMiddleware, adminOrEmployeePermission('coinSeller', 'view'), getCoinSellerById);
+router.post('/', authMiddleware, adminOrEmployeePermission('coinSeller', 'create'), createCoinSeller);
+router.post('/create', authMiddleware, adminOrEmployeePermission('coinSeller', 'create'), createCoinSeller);
+router.post('/:id/transfer-stock', authMiddleware, adminOrEmployeePermission('coinSeller', 'coins'), transferStock);
+router.put('/:id', authMiddleware, adminOrEmployeePermission('coinSeller', 'edit'), updateCoinSeller);
+router.patch('/:id/status', authMiddleware, adminOrEmployeePermission('coinSeller', 'edit'), updateCoinSellerStatus);
+router.delete('/:id', authMiddleware, adminOrEmployeePermission('coinSeller', 'delete'), deleteCoinSeller);
 
 // ========== ADMIN ROUTES (Application Management) ==========
 router.get('/applications/list', authMiddleware as any, adminOnly as any, getCoinSellerApplications); // Must be before /:id to avoid conflict

@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import type { AuthenticatedRequest } from '../types';
 import mongoose from 'mongoose';
 import { Agency } from '../models/Agency';
 import { User } from '../models/User';
@@ -1246,8 +1247,9 @@ export const createAdminAgency = asyncHandler(async (req: Request, res: Response
     country,
     commissionRate,
     monthlyTarget,
-    status = 'approved',
+    status: requestedStatus = 'approved',
   } = req.body;
+  const status = (req as AuthenticatedRequest).user?.type === 'employee' ? 'pending' : requestedStatus;
 
   if (!agencyName || !ownerName || !ownerPhone) {
     return responses.badRequest(res, 'Agency name, owner name, and owner phone are required');

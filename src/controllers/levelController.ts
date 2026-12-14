@@ -119,7 +119,13 @@ export const createLevel = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const updateLevel = async (req: Request, res: Response): Promise<void> => {
+function scopedLevelFilter(id: string, type?: 'wealth' | 'charm') {
+  if (type === 'wealth') return { _id: id, $or: [{ type }, { type: null }] };
+  if (type === 'charm') return { _id: id, type };
+  return { _id: id };
+}
+
+export const updateLevel = async (req: Request, res: Response, scope?: 'wealth' | 'charm'): Promise<void> => {
   try {
     const { id } = req.params;
     const {
@@ -132,7 +138,8 @@ export const updateLevel = async (req: Request, res: Response): Promise<void> =>
       type,
     } = req.body;
 
-    const level = await Level.findById(id);
+    const filter = scopedLevelFilter(id, scope);
+    const level = await Level.findOne(filter);
     if (!level) {
       res.status(404).json({ success: false, message: 'Level not found' });
       return;
@@ -144,11 +151,26 @@ export const updateLevel = async (req: Request, res: Response): Promise<void> =>
     if (accessibleFunction !== undefined) level.accessibleFunction = accessibleFunction.trim();
     if (order !== undefined) level.order = Number(order);
     if (status !== undefined) level.status = status;
-    if (type !== undefined && ['wealth', 'charm'].includes(String(type).toLowerCase())) {
+    if (!scope && type !== undefined && ['wealth', 'charm'].includes(String(type).toLowerCase())) {
       level.type = String(type).toLowerCase() as 'wealth' | 'charm';
     }
 
-    await level.save();
+    if (scope) {
+      const updated = await Level.findOneAndUpdate(filter, { $set: {
+        name: level.name,
+        coin: level.coin,
+        image: level.image,
+        accessibleFunction: level.accessibleFunction,
+        order: level.order,
+        status: level.status,
+      } }, { runValidators: true });
+      if (!updated) {
+        res.status(404).json({ success: false, message: 'Level not found' });
+        return;
+      }
+    } else {
+      await level.save();
+    }
 
     res.status(200).json({
       success: true,
@@ -164,10 +186,10 @@ export const updateLevel = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-export const deleteLevel = async (req: Request, res: Response): Promise<void> => {
+export const deleteLevel = async (req: Request, res: Response, scope?: 'wealth' | 'charm'): Promise<void> => {
   try {
     const { id } = req.params;
-    const level = await Level.findByIdAndDelete(id);
+    const level = await Level.findOneAndDelete(scopedLevelFilter(id, scope));
 
     if (!level) {
       res.status(404).json({ success: false, message: 'Level not found' });

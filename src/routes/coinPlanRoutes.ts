@@ -9,20 +9,21 @@ import {
   getPlanStats,
 } from '../controllers/coinPlanController';
 
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
 // Stats
-router.get('/stats', authMiddleware as any, adminOnly as any, getPlanStats);
+router.get('/stats', authMiddleware, adminOrEmployeePermission('plan', 'view'), getPlanStats);
 
 // Public catalog GET; Admin-only mutations
 router.get('/', getAllPlans);
+router.get('/employee', authMiddleware, adminOrEmployeePermission('plan', 'view'), getAllPlans);
 router.get('/:id', getPlanById);
-router.post('/', authMiddleware as any, adminOnly as any, createPlan);
-router.put('/:id', authMiddleware as any, adminOnly as any, updatePlan);
-router.delete('/:id', authMiddleware as any, adminOnly as any, deletePlan);
-router.patch('/:id/toggle-status', authMiddleware as any, adminOnly as any, togglePlanStatus);
+router.post('/', authMiddleware, adminOrEmployeePermission('plan', 'create'), createPlan);
+router.put('/:id', authMiddleware, adminOrEmployeePermission('plan', 'edit'), updatePlan);
+router.delete('/:id', authMiddleware, adminOrEmployeePermission('plan', 'delete'), deletePlan);
+router.patch('/:id/toggle-status', authMiddleware, adminOrEmployeePermission('plan', 'edit'), togglePlanStatus);
 
 export default router;
 

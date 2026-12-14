@@ -69,9 +69,10 @@ const resolveToObjectId = async (val: any): Promise<mongoose.Types.ObjectId | nu
  * Get all store items (with category, status, search filtering)
  * GET /api/store/items
  */
-export const getStoreItems = async (req: Request, res: Response): Promise<void> => {
+export const getStoreItems = async (req: Request, res: Response, employeeCategory?: string): Promise<void> => {
   try {
-    const { category, status, search, scope, userId, displayUserId } = req.query;
+    const { status, search, userId, displayUserId } = req.query;
+    const category = employeeCategory ?? req.query.category;
     const query: Record<string, any> = {};
 
     if (category && category !== 'all') {
@@ -85,7 +86,7 @@ export const getStoreItems = async (req: Request, res: Response): Promise<void> 
     }
 
     const isAdmin =
-      scope === 'admin' ||
+      !!employeeCategory ||
       (req as any).user?.role === 'admin' ||
       (req as any).user?.role === 'superadmin';
 
@@ -126,9 +127,10 @@ export const getStoreItems = async (req: Request, res: Response): Promise<void> 
       query.$or = orConditions;
     }
 
-    const items = await StoreItem.find(query)
-      .populate('allowedUsers', '_id userId username fullName avatar email')
-      .sort({ order: 1, createdAt: -1 });
+    const storeItems = StoreItem.find(query).sort({ order: 1, createdAt: -1 });
+    const items = await (employeeCategory
+      ? storeItems.select('-allowedUsers')
+      : storeItems.populate('allowedUsers', '_id userId username fullName avatar email'));
 
     const formatted = items.map((item) => ({
       ...item.toObject(),
@@ -269,14 +271,18 @@ export const createStoreItem = async (req: Request, res: Response): Promise<void
  * Update store item
  * PUT /api/store/items/:id
  */
-export const updateStoreItem = async (req: Request, res: Response): Promise<void> => {
+export const updateStoreItem = async (req: Request, res: Response, employeeCategory?: string): Promise<void> => {
   try {
-    const existingItem = await StoreItem.findById(req.params.id);
+    const filter = employeeCategory ? { _id: req.params.id, category: employeeCategory } : { _id: req.params.id };
+    const existingItem = await StoreItem.findOne(filter);
     if (!existingItem) {
       res.status(404).json({ success: false, message: 'Store item not found' });
       return;
     }
-    const updateData: any = { ...req.body };
+    const editable = ['name', 'image', 'previewUrl', 'entryMedia', 'price', 'validityDays', 'badge', 'order', 'status', 'description'];
+    const updateData: any = employeeCategory
+      ? Object.fromEntries(Object.entries(req.body).filter(([key]) => editable.includes(key)))
+      : { ...req.body };
     if ((updateData.category ?? existingItem.category) === 'entry_effect') {
       const changesMedia = ['entryMedia', 'image', 'previewUrl'].some(key => key in updateData);
       if (changesMedia || existingItem.category !== 'entry_effect') {
@@ -322,8 +328,10 @@ export const updateStoreItem = async (req: Request, res: Response): Promise<void
       }
     }
 
-    const item = await StoreItem.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true })
-      .populate('allowedUsers', '_id userId username fullName avatar email');
+    const update = StoreItem.findOneAndUpdate(filter, updateData, { new: true, runValidators: true });
+    const item = await (employeeCategory
+      ? update.select('-allowedUsers')
+      : update.populate('allowedUsers', '_id userId username fullName avatar email'));
     if (!item) {
       res.status(404).json({ success: false, message: 'Store item not found' });
       return;
@@ -352,9 +360,9 @@ export const updateStoreItem = async (req: Request, res: Response): Promise<void
  * Delete store item
  * DELETE /api/store/items/:id
  */
-export const deleteStoreItem = async (req: Request, res: Response): Promise<void> => {
+export const deleteStoreItem = async (req: Request, res: Response, employeeCategory?: string): Promise<void> => {
   try {
-    const item = await StoreItem.findByIdAndDelete(req.params.id);
+    const item = await StoreItem.findOneAndDelete(employeeCategory ? { _id: req.params.id, category: employeeCategory } : { _id: req.params.id });
     if (!item) {
       res.status(404).json({ success: false, message: 'Store item not found' });
       return;
@@ -370,16 +378,23 @@ export const deleteStoreItem = async (req: Request, res: Response): Promise<void
  * Toggle store item active status
  * PATCH /api/store/items/:id/status
  */
-export const toggleStoreItemStatus = async (req: Request, res: Response): Promise<void> => {
+export const toggleStoreItemStatus = async (req: Request, res: Response, employeeCategory?: string): Promise<void> => {
   try {
-    const item = await StoreItem.findById(req.params.id);
+    const filter = employeeCategory ? { _id: req.params.id, category: employeeCategory } : { _id: req.params.id };
+    const item = employeeCategory
+      ? await StoreItem.findOneAndUpdate(filter, [
+          { $set: { status: { $cond: [{ $eq: ['$status', 'active'] }, 'inactive', 'active'] } } },
+        ], { new: true }).select('-allowedUsers')
+      : await StoreItem.findOne(filter);
     if (!item) {
       res.status(404).json({ success: false, message: 'Store item not found' });
       return;
     }
 
-    item.status = item.status === 'active' ? 'inactive' : 'active';
-    await item.save();
+    if (!employeeCategory) {
+      item.status = item.status === 'active' ? 'inactive' : 'active';
+      await item.save();
+    }
 
     res.status(200).json({
       success: true,

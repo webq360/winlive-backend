@@ -20,7 +20,7 @@ import {
   requestJoinBD,
   cancelBDJoinRequest,
 } from '../controllers/agencyController';
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 
 const router = Router();
@@ -50,12 +50,12 @@ router.post('/hosts/:hostUserId/remove', authMiddleware as any, removeHostFromAg
 // Admin Dashboard Endpoints
 
 // ==========================================
-router.get('/admin/list', authMiddleware as any, adminOnly as any, getAdminAgencies);
-router.get('/admin/:id', authMiddleware as any, adminOnly as any, getAgencyById);
-router.post('/admin/create', authMiddleware as any, adminOnly as any, createAdminAgency);
-router.put('/admin/:id', authMiddleware as any, adminOnly as any, updateAdminAgency);
-router.patch('/admin/:id/status', authMiddleware as any, adminOnly as any, updateAgencyStatus);
-router.delete('/admin/:id', authMiddleware as any, adminOnly as any, deleteAgency);
+router.get('/admin/list', authMiddleware, adminOrEmployeePermission('agencyOwners', 'view'), getAdminAgencies);
+router.get('/admin/:id', authMiddleware, adminOrEmployeePermission('agencyOwners', 'view'), getAgencyById);
+router.post('/admin/create', authMiddleware, adminOrEmployeePermission('agencyOwners', 'create'), createAdminAgency);
+router.put('/admin/:id', authMiddleware, adminOrEmployeePermission('agencyOwners', 'edit'), updateAdminAgency);
+router.patch('/admin/:id/status', authMiddleware, adminOrEmployeePermission('agencyOwners', 'approve'), updateAgencyStatus);
+router.delete('/admin/:id', authMiddleware, adminOrEmployeePermission('agencyOwners', 'delete'), deleteAgency);
 
 export default router;
 

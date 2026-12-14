@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken } from '../utils/jwt';
+import { Employee } from '../models/Employee';
 import { responses } from '../utils/response';
 import { AuthenticatedRequest } from '../types';
 
@@ -86,3 +87,31 @@ export const optionalAuth = (
     next();
   }
 };
+
+/** Verify the current employee grant for a delegated management action. */
+export const adminOrEmployeePermission = (moduleKey: string, ...actions: string[]) =>
+  async (req: Request, res: Response, next: NextFunction) => {
+    const identity = (req as AuthenticatedRequest).user;
+    if (identity?.type !== 'employee') {
+      return adminOnly(req, res, next);
+    }
+
+    try {
+      const employee = await Employee.findOne({ _id: identity.id, deletedAt: null, isActive: true })
+        .select('permissions sessionVersion').lean();
+      if (!employee || employee.sessionVersion !== identity.sessionVersion) {
+        return responses.unauthorized(res, 'Employee session is unavailable');
+      }
+      if (!employee.permissions.includes(moduleKey) && !actions.some((action) => employee.permissions.includes(`${moduleKey}:${action}`))) {
+        return responses.forbidden(res, 'This action is not assigned to your account');
+      }
+      if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.body &&
+        Object.keys(req.body).some((key) => key.startsWith('$') || key.includes('.'))) {
+        return responses.badRequest(res, 'Invalid update fields');
+      }
+      res.locals.employeePermissions = employee.permissions;
+      next();
+    } catch {
+      return responses.serverError(res, 'Authorization error');
+    }
+  };

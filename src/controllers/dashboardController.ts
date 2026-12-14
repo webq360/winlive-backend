@@ -10,7 +10,7 @@ import { CoinSeller } from '../models/CoinSeller';
 import { SupportTicket } from '../models/SupportTicket';
 import { Report } from '../models/Report';
 
-export const getDashboardOverview = async (_req: Request, res: Response): Promise<void> => {
+export const getDashboardOverview = async (_req: Request, res: Response, includeAnalytics = true): Promise<void> => {
   try {
     // 1. Total counts in parallel
     const [
@@ -151,7 +151,7 @@ export const getDashboardOverview = async (_req: Request, res: Response): Promis
       .select('title category onlineUsers hostInfo cover status');
 
     // Fallback if no live rooms, grab recent rooms
-    const activeRooms = topLiveRooms.length > 0 ? topLiveRooms : await Room.find().sort({ createdAt: -1 }).limit(4);
+    const activeRooms = topLiveRooms.length > 0 ? topLiveRooms : await Room.find().sort({ createdAt: -1 }).limit(4).select('title category onlineUsers hostInfo cover status');
 
     res.json({
       success: true,
@@ -161,28 +161,28 @@ export const getDashboardOverview = async (_req: Request, res: Response): Promis
           activeUsers,
           totalRooms,
           liveRooms,
-          totalRevenue,
-          totalWithdrawn,
-          totalCoinsDistributed,
+          totalRevenue: includeAnalytics ? totalRevenue : 0,
+          totalWithdrawn: includeAnalytics ? totalWithdrawn : 0,
+          totalCoinsDistributed: includeAnalytics ? totalCoinsDistributed : 0,
           totalGifts,
           vipMembersCount,
           agenciesCount,
           coinSellersCount,
-          pendingWithdrawalsCount,
-          pendingRechargesCount,
+          pendingWithdrawalsCount: includeAnalytics ? pendingWithdrawalsCount : 0,
+          pendingRechargesCount: includeAnalytics ? pendingRechargesCount : 0,
           openTicketsCount,
           pendingReportsCount,
         },
-        revenueTrend,
-        paymentMethodStats,
+        revenueTrend: includeAnalytics ? revenueTrend : [],
+        paymentMethodStats: includeAnalytics ? paymentMethodStats : [],
         roomCategories: roomCategories.length > 0 ? roomCategories : [
           { _id: 'Live Chat', count: 12 },
           { _id: 'Music', count: 8 },
           { _id: 'Gaming', count: 5 },
           { _id: 'Party', count: 4 },
         ],
-        recentRecharges,
-        recentWithdrawals,
+        recentRecharges: includeAnalytics ? recentRecharges : [],
+        recentWithdrawals: includeAnalytics ? recentWithdrawals : [],
         activeRooms,
       },
     });

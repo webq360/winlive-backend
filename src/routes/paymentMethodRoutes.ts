@@ -9,16 +9,17 @@ import {
   deletePaymentMethod,
 } from '../controllers/paymentMethodController';
 
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
-router.get('/stats', authMiddleware as any, adminOnly as any, getPaymentMethodStats);
+router.get('/stats', authMiddleware, adminOrEmployeePermission('payment-methods', 'view'), getPaymentMethodStats);
 router.get('/', getAllPaymentMethods);
+router.get('/employee', authMiddleware, adminOrEmployeePermission('payment-methods', 'view'), getAllPaymentMethods);
 router.get('/:id', getPaymentMethodById);
-router.post('/', authMiddleware as any, adminOnly as any, createPaymentMethod);
-router.put('/:id', authMiddleware as any, adminOnly as any, updatePaymentMethod);
-router.patch('/:id/toggle-status', authMiddleware as any, adminOnly as any, togglePaymentMethodStatus);
-router.delete('/:id', authMiddleware as any, adminOnly as any, deletePaymentMethod);
+router.post('/', authMiddleware, adminOrEmployeePermission('payment-methods', 'create'), createPaymentMethod);
+router.put('/:id', authMiddleware, adminOrEmployeePermission('payment-methods', 'edit'), updatePaymentMethod);
+router.patch('/:id/toggle-status', authMiddleware, adminOrEmployeePermission('payment-methods', 'edit'), togglePaymentMethodStatus);
+router.delete('/:id', authMiddleware, adminOrEmployeePermission('payment-methods', 'delete'), deletePaymentMethod);
 
 export default router;

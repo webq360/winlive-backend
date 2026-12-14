@@ -2,6 +2,14 @@ import crypto from 'crypto';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { IJWTPayload } from '../types';
 
+type TokenPayload = IJWTPayload | {
+  id: string;
+  email: string;
+  role: string;
+  type: 'employee';
+  sessionVersion?: string;
+};
+
 const DEV_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 const DEV_EPHEMERAL_REFRESH = crypto.randomBytes(32).toString('hex');
 
@@ -44,7 +52,7 @@ export const verifyRoomGrant = (
 /**
  * Generate Access Token
  */
-export const generateAccessToken = (payload: IJWTPayload): string => {
+export const generateAccessToken = (payload: TokenPayload): string => {
   const options: SignOptions = {
     expiresIn: (process.env.JWT_EXPIRE || '7d') as any,
   };
@@ -54,7 +62,7 @@ export const generateAccessToken = (payload: IJWTPayload): string => {
 /**
  * Generate Refresh Token
  */
-export const generateRefreshToken = (payload: IJWTPayload): string => {
+export const generateRefreshToken = (payload: TokenPayload): string => {
   const refreshPayload = { ...payload, type: 'refresh' };
   const options: SignOptions = {
     expiresIn: (process.env.REFRESH_TOKEN_EXPIRE || '30d') as any,
@@ -65,7 +73,7 @@ export const generateRefreshToken = (payload: IJWTPayload): string => {
 /**
  * Generate Both Tokens
  */
-export const generateTokens = (payload: IJWTPayload) => {
+export const generateTokens = (payload: TokenPayload) => {
   return {
     accessToken: generateAccessToken(payload),
     refreshToken: generateRefreshToken(payload),

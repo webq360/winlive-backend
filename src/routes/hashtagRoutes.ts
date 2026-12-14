@@ -8,7 +8,7 @@ import {
   deleteHashtag,
 } from '../controllers/hashtagController';
 
-import { authMiddleware, adminOnly } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
 
 const router = Router();
 
@@ -16,10 +16,10 @@ const router = Router();
 router.get('/', getHashtags);
 
 // Admin routes
-router.get('/admin', authMiddleware as any, adminOnly as any, getAllHashtagsAdmin);
-router.post('/', authMiddleware as any, adminOnly as any, createHashtag);
-router.put('/:id', authMiddleware as any, adminOnly as any, updateHashtag);
-router.patch('/:id/status', authMiddleware as any, adminOnly as any, toggleHashtagStatus);
-router.delete('/:id', authMiddleware as any, adminOnly as any, deleteHashtag);
+router.get('/admin', authMiddleware, adminOrEmployeePermission('hashtag', 'view'), getAllHashtagsAdmin);
+router.post('/', authMiddleware, adminOrEmployeePermission('hashtag', 'create'), createHashtag);
+router.put('/:id', authMiddleware, adminOrEmployeePermission('hashtag', 'edit'), updateHashtag);
+router.patch('/:id/status', authMiddleware, adminOrEmployeePermission('hashtag', 'edit'), toggleHashtagStatus);
+router.delete('/:id', authMiddleware, adminOrEmployeePermission('hashtag', 'delete'), deleteHashtag);
 
 export default router;

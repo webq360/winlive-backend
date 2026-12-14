@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import type { AuthenticatedRequest } from '../types';
 import mongoose from 'mongoose';
 import { CoinSeller } from '../models/CoinSeller';
 import { CoinSellerApplication } from '../models/CoinSellerApplication';
@@ -227,7 +228,7 @@ export const createCoinSeller = asyncHandler(async (req: Request, res: Response)
     agencyName: agencyName ? agencyName.trim() : undefined,
     isVerified: true,
     paymentMethods: paymentMethodsArr,
-    coinBalance: Number(coinBalance) || 0,
+    coinBalance: (req as AuthenticatedRequest).user?.type === 'employee' ? 0 : Number(coinBalance) || 0,
     totalCoinsSold: 0,
     totalRevenue: 0,
     discountRate: Number(discountRate) || 3.5,
@@ -248,17 +249,14 @@ export const transferStock = asyncHandler(async (req: Request, res: Response) =>
   const { amount } = req.body;
 
   const numAmount = Number(amount);
-  if (!numAmount || numAmount <= 0) {
+  if (!Number.isSafeInteger(numAmount) || numAmount <= 0) {
     return responses.badRequest(res, 'Please provide a valid coin amount greater than 0');
   }
 
-  const seller = await CoinSeller.findById(id);
+  const seller = await CoinSeller.findByIdAndUpdate(id, { $inc: { coinBalance: numAmount } }, { new: true });
   if (!seller) {
     return responses.notFound(res, 'Coin Seller not found');
   }
-
-  seller.coinBalance = (seller.coinBalance || 0) + numAmount;
-  await seller.save();
 
   return responses.ok(res, `Successfully added ${numAmount.toLocaleString()} coins to ${seller.merchantName}`, seller);
 });
@@ -279,7 +277,15 @@ export const updateCoinSeller = asyncHandler(async (req: Request, res: Response)
     }
   }
 
-  const seller = await CoinSeller.findByIdAndUpdate(req.params.id, req.body, { new: true });
+  const isEmployee = (req as AuthenticatedRequest).user?.type === 'employee';
+  const editableFields = [
+    'merchantId', 'code', 'merchantName', 'ownerName', 'email', 'phone', 'whatsapp',
+    'paymentMethods', 'discountRate', 'dailyLimit', 'status',
+  ];
+  const update = isEmployee
+    ? { $set: Object.fromEntries(Object.entries(req.body).filter(([field]) => editableFields.includes(field))) }
+    : req.body;
+  const seller = await CoinSeller.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: isEmployee });
   if (!seller) {
     return responses.notFound(res, 'Coin Seller not found');
   }

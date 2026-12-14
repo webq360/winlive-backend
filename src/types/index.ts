@@ -55,7 +55,8 @@ export interface IJWTPayload {
   id: string;
   email: string;
   role: 'user' | 'admin';
-  type?: 'access' | 'refresh';
+  type?: 'access' | 'refresh' | 'employee';
+  sessionVersion?: string;
 }
 
 // Email Verification Token
