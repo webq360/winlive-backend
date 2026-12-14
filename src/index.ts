@@ -43,6 +43,8 @@ import rankingRoutes from './routes/rankingRoutes';
 import employeeRoutes from './routes/employeeRoutes';
 import userDashboardRoutes from './routes/userDashboardRoutes';
 import settingRoutes from './routes/settingRoutes';
+import thirdPartyBillRoutes from './routes/thirdPartyBillRoutes';
+import screenProofRoutes from './routes/screenProofRoutes';
 import salaryRoutes from './routes/salaryRoutes';
 import { getMomentWebPreview } from './controllers/momentController';
 
@@ -133,9 +135,13 @@ app.use(
       'http://10.0.2.2:5000',
       'http://10.0.2.2:3000',
       
-      // Allow local LAN IP patterns only in non-production environments
+      // Allow local development origins, including browsers opened via a loopback IP.
       ...(process.env.NODE_ENV !== 'production'
-        ? [/^http:\/\/192\.168\.\d+\.\d+:\d+$/, /^http:\/\/10\.0\.2\.\d+:\d+$/]
+        ? [
+            /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/,
+            /^http:\/\/192\.168\.\d+\.\d+:\d+$/,
+            /^http:\/\/10\.\d+\.\d+\.\d+:\d+$/,
+          ]
         : []),
     ],
     credentials: true,
@@ -188,6 +194,8 @@ app.use('/api/finance/coin-packages', coinPlanRoutes);
 app.use('/api/currencies', currencyRoutes);
 app.use('/api/settings/currency', currencyRoutes);
 app.use('/api/settings', settingRoutes);
+app.use('/api/third-party-bills', thirdPartyBillRoutes);
+app.use('/api/screen-proofs', screenProofRoutes);
 app.use('/api/withdrawals', withdrawalRoutes);
 app.use('/api/finance/withdrawals', withdrawalRoutes);
 app.use('/api/recharges', rechargeRoutes);
