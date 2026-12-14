@@ -15,6 +15,7 @@ export interface IEmployeeDocument extends Document {
   email: string;
   password: string;
   role: 'RJ_CO_DIRECTOR' | 'GM' | 'AGM' | 'OFFICIAL_ADMIN';
+  permissions: string[];
   isActive: boolean;
   loginTokens?: IEmployeeLoginToken[];
   lastLoginAt?: Date;
@@ -76,7 +77,7 @@ const employeeSchema = new Schema<IEmployeeDocument>(
     password: {
       type: String,
       required: [true, 'Password is required'],
-      minlength: [8, 'Password must be at least 8 characters'],
+      minlength: [6, 'Password must be at least 6 characters'],
       select: false,
     },
     role: {
@@ -86,6 +87,10 @@ const employeeSchema = new Schema<IEmployeeDocument>(
         message: 'Role must be RJ_CO_DIRECTOR, GM, AGM, or OFFICIAL_ADMIN',
       },
       required: [true, 'Role is required'],
+    },
+    permissions: {
+      type: [String],
+      default: [],
     },
     isActive: {
       type: Boolean,
@@ -127,12 +132,9 @@ employeeSchema.pre<IEmployeeDocument>('save', async function (next) {
   }
 
   try {
-    // Check password strength
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/;
-    if (!passwordRegex.test(this.password)) {
-      throw new Error(
-        'Password must contain at least 8 characters, 1 uppercase, 1 lowercase, 1 number, and 1 special character'
-      );
+    // Check password length
+    if (this.password.length < 6) {
+      throw new Error('Password must be at least 6 characters');
     }
 
     const salt = await bcrypt.genSalt(12);

@@ -4,18 +4,24 @@ import {
   createEmployee,
   getEmployeesByRole,
   getEmployeeById,
+  getEmployeeSession,
+  getEmployeeModule,
   updateEmployee,
   toggleEmployeeStatus,
   generateLoginLink,
   verifyLoginToken,
   deleteEmployee,
   oneClickLogin,
+  employeeLogin,
 } from '../controllers/employeeController';
 
 const router = express.Router();
 
-// Public employee token verification (one-click login)
+// Public employee login & token verification
+router.post('/login', employeeLogin);
 router.post('/verify-login-token', verifyLoginToken);
+router.get('/me', authMiddleware as any, getEmployeeSession);
+router.get('/me/modules/:moduleKey', authMiddleware as any, getEmployeeModule);
 
 // Management routes (strictly require verified admin/superadmin JWT)
 router.get('/', authMiddleware as any, adminOnly as any, getEmployeesByRole);

@@ -133,10 +133,11 @@ router.post('/:roomId/red-packet/:packetId/claim', authMiddleware as any, requir
 // ============ LIVE STREAMING ROUTES ============
 
 // Get all active live streams
-router.get('/live/streams/active', getLiveStreams);
+router.get('/live/streams/active', optionalAuth as any, getLiveStreams);
 
 // Start live broadcast
 router.post('/live/start', authMiddleware as any, startLive);
+router.post('/live/start/configured', authMiddleware as any, startLive);
 
 // Stop live broadcast
 router.post('/live/stop', authMiddleware as any, stopLive);

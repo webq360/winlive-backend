@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { Employee } from '../models/Employee';
+import { Admin } from '../models/Admin';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 
@@ -11,12 +12,13 @@ interface CreateEmployeeRequest {
   password: string;
   confirmPassword: string;
   role: 'RJ_CO_DIRECTOR' | 'GM' | 'AGM' | 'OFFICIAL_ADMIN';
+  permissions?: string[];
 }
 
 // Create Employee
 export const createEmployee = async (req: Request, res: Response) => {
   try {
-    const { name, mobileNumber, email, password, confirmPassword, role }: CreateEmployeeRequest = req.body;
+    const { name, mobileNumber, email, password, confirmPassword, role, permissions }: CreateEmployeeRequest = req.body;
 
     // Validation
     if (!name || !mobileNumber || !email || !password || !confirmPassword || !role) {
@@ -52,6 +54,7 @@ export const createEmployee = async (req: Request, res: Response) => {
       email: email.toLowerCase(),
       password,
       role,
+      permissions: Array.isArray(permissions) ? permissions : [],
       isActive: true,
       createdBy: (req as any).user?.id || 'admin', // Assuming auth middleware sets req.user
     });
@@ -190,6 +193,58 @@ export const getEmployeesByRole = async (req: Request, res: Response) => {
 };
 
 // Get Single Employee
+export const getEmployeeSession = async (req: Request, res: Response) => {
+  const identity = (req as Request & { user?: { id: string; type?: string } }).user;
+  if (identity?.type !== 'employee' || !identity.id) {
+    return res.status(401).json({ success: false, message: 'Employee sign-in required' });
+  }
+  try {
+    const employee = await Employee.findOne({ _id: identity.id, deletedAt: null, isActive: true })
+      .select('name email mobileNumber role permissions isActive lastLoginAt createdAt')
+      .lean();
+    if (!employee) {
+      return res.status(403).json({ success: false, message: 'Employee account is unavailable' });
+    }
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: employee });
+  } catch (error) {
+    console.error('Loading employee session failed:', error);
+    return res.status(500).json({ success: false, message: 'Could not load employee session' });
+  }
+};
+
+const directoryRoles = new Map([
+  ['gm', 'GM'], ['agm', 'AGM'], ['rjCoDirector', 'RJ_CO_DIRECTOR'], ['officialAdmin', 'OFFICIAL_ADMIN'],
+]);
+
+export const getEmployeeModule = async (req: Request, res: Response) => {
+  const identity = (req as Request & { user?: { id: string; type?: string } }).user;
+  if (identity?.type !== 'employee' || !identity.id) {
+    return res.status(401).json({ success: false, message: 'Employee sign-in required' });
+  }
+  const { moduleKey } = req.params;
+  try {
+    const employee = await Employee.findOne({ _id: identity.id, deletedAt: null, isActive: true })
+      .select('permissions').lean();
+    const permissions = employee?.permissions?.filter(
+      (permission) => permission === moduleKey || permission.startsWith(`${moduleKey}:`)
+    ) ?? [];
+    if (permissions.length === 0) {
+      return res.status(403).json({ success: false, message: 'This module is not assigned to your account' });
+    }
+    const role = directoryRoles.get(moduleKey);
+    const canView = permissions.includes(moduleKey) || permissions.includes(`${moduleKey}:view`);
+    const directory = role && canView
+      ? await Employee.find({ role, deletedAt: null }).select('name email isActive').sort({ name: 1 }).limit(50).lean()
+      : null;
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: { permissions, directory } });
+  } catch (error) {
+    console.error('Loading employee module failed:', error);
+    return res.status(500).json({ success: false, message: 'Could not load employee module' });
+  }
+};
+
 export const getEmployeeById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -221,7 +276,7 @@ export const getEmployeeById = async (req: Request, res: Response) => {
 export const updateEmployee = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, mobileNumber, email, isActive, password } = req.body;
+    const { name, mobileNumber, email, isActive, password, permissions } = req.body;
 
     const employee = await Employee.findById(id);
 
@@ -264,6 +319,7 @@ export const updateEmployee = async (req: Request, res: Response) => {
     if (email) employee.email = email.toLowerCase();
     if (mobileNumber) employee.mobileNumber = mobileNumber;
     if (typeof isActive === 'boolean') employee.isActive = isActive;
+    if (Array.isArray(permissions)) employee.permissions = permissions;
     if (password && password.trim().length > 0) {
       employee.password = password.trim();
     }
@@ -495,11 +551,16 @@ export const verifyLoginToken = async (req: Request, res: Response) => {
         accessToken,
         refreshToken,
         employee: {
+          _id: employee._id,
           id: employee._id,
           name: employee.name,
           email: employee.email,
           role: employee.role,
           mobileNumber: employee.mobileNumber,
+          permissions: employee.permissions || [],
+          isActive: employee.isActive,
+          lastLoginAt: employee.lastLoginAt,
+          createdAt: employee.createdAt,
         },
       },
     });
@@ -545,9 +606,27 @@ export const deleteEmployee = async (req: Request, res: Response) => {
   }
 };
 
-// One-Click Login (Admin feature)
+// One-Click Login (Super Admin only - works regardless of employee active/suspended status)
 export const oneClickLogin = async (req: Request, res: Response) => {
   try {
+    const requesterId = (req as any).user?.id;
+    const requesterRole = (req as any).user?.role;
+
+    let isAuthorizedSuperAdmin = requesterRole === 'superadmin';
+    if (!isAuthorizedSuperAdmin && requesterId) {
+      const adminDoc = await Admin.findById(requesterId).select('role');
+      if (adminDoc && (adminDoc.role === 'superadmin' || adminDoc.role === 'admin')) {
+        isAuthorizedSuperAdmin = true;
+      }
+    }
+
+    if (!isAuthorizedSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only Super Admin can perform one-click portal login',
+      });
+    }
+
     const { id } = req.params;
 
     const employee = await Employee.findById(id);
@@ -556,13 +635,6 @@ export const oneClickLogin = async (req: Request, res: Response) => {
       return res.status(404).json({
         success: false,
         message: 'Employee not found',
-      });
-    }
-
-    if (!employee.isActive) {
-      return res.status(403).json({
-        success: false,
-        message: 'Cannot login for inactive employee',
       });
     }
 
@@ -598,10 +670,16 @@ export const oneClickLogin = async (req: Request, res: Response) => {
         accessToken,
         refreshToken,
         employee: {
+          _id: employee._id,
           id: employee._id,
           name: employee.name,
           email: employee.email,
           role: employee.role,
+          mobileNumber: employee.mobileNumber,
+          permissions: employee.permissions || [],
+          isActive: employee.isActive,
+          lastLoginAt: employee.lastLoginAt,
+          createdAt: employee.createdAt,
         },
       },
     });
@@ -610,6 +688,105 @@ export const oneClickLogin = async (req: Request, res: Response) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to perform one-click login',
+      error: error.message,
+    });
+  }
+};
+
+// Employee Email/Mobile + Password Login
+export const employeeLogin = async (req: Request, res: Response) => {
+  try {
+    const { identifier, password } = req.body;
+
+    if (!identifier || !password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email/mobile number and password are required',
+      });
+    }
+
+    const trimmedIdentifier = String(identifier).trim();
+    const cleanedPhone = trimmedIdentifier.replace(/[\s-]/g, '').replace(/^\+?88/, '');
+    const employee = await Employee.findOne({
+      deletedAt: null,
+      $or: [
+        { email: trimmedIdentifier.toLowerCase() },
+        { mobileNumber: trimmedIdentifier },
+        { mobileNumber: cleanedPhone },
+      ],
+    }).select('+password');
+
+    if (!employee) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid credentials',
+      });
+    }
+
+    if (!employee.isActive) {
+      return res.status(403).json({
+        success: false,
+        message: 'Your employee account is suspended. Please contact admin.',
+      });
+    }
+
+    const isMatch = await employee.comparePassword(password);
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid credentials',
+      });
+    }
+
+    employee.lastLoginAt = new Date();
+    await employee.save();
+
+    const accessToken = jwt.sign(
+      {
+        id: employee._id,
+        email: employee.email,
+        role: employee.role,
+        permissions: employee.permissions || [],
+        type: 'employee',
+      },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '7d' }
+    );
+
+    const refreshToken = jwt.sign(
+      {
+        id: employee._id,
+        type: 'employee',
+      },
+      process.env.JWT_REFRESH_SECRET || 'your-refresh-secret',
+      { expiresIn: '30d' }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Login successful',
+      data: {
+        accessToken,
+        refreshToken,
+        employee: {
+          _id: employee._id,
+          id: employee._id,
+          name: employee.name,
+          email: employee.email,
+          role: employee.role,
+          mobileNumber: employee.mobileNumber,
+          permissions: employee.permissions || [],
+          isActive: employee.isActive,
+          lastLoginAt: employee.lastLoginAt,
+          createdAt: employee.createdAt,
+        },
+      },
+    });
+  } catch (error: any) {
+    console.error('Employee Login Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to login',
       error: error.message,
     });
   }

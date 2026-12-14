@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { activeEntryEffect } from '../utils/entryEffect';
 import { postRoomMessage } from './roomChatService';
-import { isRoomOwner, roomAccessDenial, roomAccessQuery, canManageRoom } from '../utils/roomAccess';
+import { isRoomOwner, loadRoomIdentity, roomAccessDenial, roomAccessQuery, canManageRoom } from '../utils/roomAccess';
 import { Server as HTTPServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Room } from '../models/Room';
@@ -170,14 +170,17 @@ export class SocketService {
       const protectedEvents = new Set([
         'send-chat-message', 'send-gift', 'mic-request', 'request-mic',
         'leave-seat', 'invite-to-seat', 'accept-seat-invitation', 'decline-seat-invitation',
-        'update-room-settings', 'send-reaction', 'send-sound-effect',
+        'update-room-settings', 'send-reaction', 'send-sound-effect', 'live-effect-changed',
       ]);
       socket.use(async ([event, data], next) => {
         if (!protectedEvents.has(event)) return next();
         const roomId = data?.roomId;
         if (!socket.data.isAuthenticated || !socket.rooms.has(roomId)) return next(new Error('Join the room first'));
         const room = await roomAccessQuery(roomId).catch(() => null);
-        if (!room || roomAccessDenial(room, identity, roomGrants.get(roomId))) {
+        const viewer = room?.liveAudience === 'followers' || room?.liveMinimumAge
+          ? await loadRoomIdentity(identity.id, identity.role).catch(() => identity)
+          : identity;
+        if (!room || roomAccessDenial(room, viewer, roomGrants.get(roomId))) {
           socket.emit('room-access-denied', { roomId, message: 'Room access has changed' });
           return next(new Error('Room access denied'));
         }
@@ -194,7 +197,10 @@ export class SocketService {
         const roomId = typeof data === 'string' ? data : data?.roomId;
         if (typeof roomId !== 'string' || !roomId || socket.rooms.has(roomId)) return;
         const room = await roomAccessQuery(roomId).catch(() => null);
-        const denial = room ? roomAccessDenial(room, identity, data?.roomAccess) : { message: 'Room not found' };
+        const viewer = socket.data.isAuthenticated && (room?.liveAudience === 'followers' || room?.liveMinimumAge)
+          ? await loadRoomIdentity(identity.id, identity.role).catch(() => identity)
+          : identity;
+        const denial = room ? roomAccessDenial(room, viewer, data?.roomAccess) : { message: 'Room not found' };
         if (denial || !socket.connected || socket.rooms.has(roomId)) {
           if (denial) socket.emit('room-access-denied', { roomId, ...denial });
           return;
@@ -371,6 +377,17 @@ export class SocketService {
           ).catch((err) => console.error('Error persisting join message:', err));
         }
       };
+      socket.on('live-effect-changed', async ({ roomId, effect } = {}) => {
+        if (!['none', 'warm', 'cool', 'vivid', 'noir', 'golden'].includes(effect)) return;
+        try {
+          const room = await roomAccessQuery(roomId);
+          if (!room?.isLive || !isRoomOwner(room, identity)) return;
+          await Room.updateOne({ _id: room._id, isLive: true }, { $set: { liveEffect: effect } });
+          socket.to(roomId).emit('live-effect-changed', { effect });
+        } catch (error) {
+          console.error('Could not update live effect:', error);
+        }
+      });
 
       socket.on('join-room', handleJoinRoom);
 
@@ -856,26 +873,33 @@ export class SocketService {
       });
 
       // [TASK] Invite user to specific seat from Host / Admin only
-      socket.on('invite-to-seat', async (data: any) => {
+      socket.on('invite-to-seat', async (data: any, acknowledgement?: (result: { success: boolean }) => void) => {
+        const reply = (success: boolean) => {
+          if (typeof acknowledgement === 'function') acknowledgement({ success });
+        };
         try {
           const roomId = data?.roomId;
           const targetUserId = String(data?.targetUserId || '');
           const seatNumber = Number(data?.seatNumber ?? 1);
-          if (!roomId || !targetUserId || !socket.data.isAuthenticated) return;
+          if (!roomId || !targetUserId || !socket.data.isAuthenticated) return reply(false);
           const callerId = String(socket.data.userId || '');
           const room = await Room.findOne({ roomId });
-          if (!room || !canManageRoom(room, identity) || !Number.isInteger(seatNumber) || seatNumber <= 0) return;
+          if (!room || !canManageRoom(room, identity) || !Number.isInteger(seatNumber) || seatNumber <= 0) return reply(false);
           const seat = room.seats.find(s => s.seatNumber === seatNumber && !s.isHost);
           const targetSocketId = userSockets.get(targetUserId);
           const target = targetSocketId ? this.io.sockets.sockets.get(targetSocketId) : undefined;
-          if (!seat?.isEmpty || !target?.rooms.has(roomId) || !target.data.isAuthenticated) return;
+          if (!seat?.isEmpty || !target?.rooms.has(roomId) || !target.data.isAuthenticated) return reply(false);
 
           const targetId = String(target.data.userId);
           const expiresAt = new Date(Date.now() + 60_000);
-          await Room.updateOne({ _id: room._id }, {
+          const saved = await Room.updateOne({
+            _id: room._id,
+            seats: { $elemMatch: { seatNumber, isEmpty: true, isHost: { $ne: true } } },
+          }, {
             $push: { seatInvitations: { $each: [{ userId: targetId, seatNumber, expiresAt }], $slice: -50 } },
             $inc: { __v: 1 },
           });
+          if (!saved.modifiedCount || !target.connected || !target.rooms.has(roomId)) return reply(false);
           const invitationPayload = {
             roomId,
             seatNumber,
@@ -888,8 +912,10 @@ export class SocketService {
           };
 
           target.emit('seat-invitation', invitationPayload);
+          reply(true);
         } catch (err) {
           console.error('Error handling invite-to-seat in socket:', err);
+          reply(false);
         }
       });
 
@@ -1157,7 +1183,10 @@ export class SocketService {
       if (!socket) continue;
       const id = String(socket.data.userId);
       const identity = { id, displayId: socket.data.numericUserId, role: socket.data.role };
-      const denial = roomAccessDenial(room, identity, socket.data.roomGrants?.get(roomId));
+      const viewer = socket.data.isAuthenticated && (room.liveAudience === 'followers' || room.liveMinimumAge)
+        ? await loadRoomIdentity(id, identity.role).catch(() => identity)
+        : identity;
+      const denial = roomAccessDenial(room, viewer, socket.data.roomGrants?.get(roomId));
       if (denial) denied.set(id, denial.message);
     }
     for (const [id, message] of denied) this.emitUserKicked(roomId, id, message);

@@ -89,6 +89,9 @@ export interface IRoom extends Document {
   isLocked: boolean;
   lockPassword?: string | null;
   isLive?: boolean;
+  liveAudience?: 'public' | 'followers';
+  liveMinimumAge?: number;
+  liveEffect?: string;
   startedAt?: Date;
   endedAt?: Date;
   hostAgoraUid?: number;
@@ -452,6 +455,9 @@ const RoomSchema = new Schema<IRoom>(
       type: Boolean,
       default: false,
     },
+    liveAudience: { type: String, enum: ['public', 'followers'] },
+    liveMinimumAge: { type: Number, enum: [0, 13, 16, 18] },
+    liveEffect: { type: String, enum: ['none', 'warm', 'cool', 'vivid', 'noir', 'golden'] },
     startedAt: {
       type: Date,
       default: null,

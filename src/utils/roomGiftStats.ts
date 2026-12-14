@@ -151,36 +151,65 @@ export async function getRoomHostGifters(
         ],
       },
     },
-    {
-      $group: {
-        _id: '$gifterId',
-        name: { $first: '$name' },
-        totalCoins: { $sum: '$coinValue' },
-        giftCount: { $sum: '$quantity' },
-      },
-    },
-    { $sort: { totalCoins: -1, giftCount: -1, _id: 1 } },
-    {
-      $lookup: {
-        from: 'users',
-        localField: '_id',
-        foreignField: '_id',
-        as: 'user',
-      },
-    },
-    { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-    {
-      $project: {
-        _id: 0,
-        userId: { $toString: '$_id' },
-        name: { $ifNull: ['$user.fullName', { $ifNull: ['$user.username', '$name'] }] },
-        avatar: '$user.avatar',
-        avatarFrame: { $ifNull: ['$user.equippedFrame.image', '$user.equippedFrame.previewUrl'] },
-        gender: '$user.gender',
-        totalCoins: 1,
-        giftCount: 1,
-      },
-    },
+    ...rankGiftSenders,
   ];
   return WalletTransaction.aggregate(pipeline).allowDiskUse(true);
 }
+
+/** Rank settled gift debits from one broadcast, including gifts to guest seats. */
+export function getLiveRoomGifters(roomId: string, startedAt: Date) {
+  return WalletTransaction.aggregate([
+    {
+      $match: {
+        referenceId: roomId,
+        walletType: 'coin',
+        transactionType: 'gift_send',
+        status: 'completed',
+        'metadata.momentId': { $exists: false },
+        createdAt: { $gte: startedAt },
+      },
+    },
+    {
+      $project: {
+        gifterId: '$userId',
+        name: '$userName',
+        coinValue: '$amount',
+        quantity: { $ifNull: ['$metadata.quantity', 1] },
+      },
+    },
+    ...rankGiftSenders,
+  ]).allowDiskUse(true);
+}
+
+const rankGiftSenders: PipelineStage[] = [
+  {
+    $group: {
+      _id: '$gifterId',
+      name: { $first: '$name' },
+      totalCoins: { $sum: '$coinValue' },
+      giftCount: { $sum: '$quantity' },
+    },
+  },
+  { $sort: { totalCoins: -1, giftCount: -1, _id: 1 } },
+  {
+    $lookup: {
+      from: 'users',
+      localField: '_id',
+      foreignField: '_id',
+      as: 'user',
+    },
+  },
+  { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
+  {
+    $project: {
+      _id: 0,
+      userId: { $toString: '$_id' },
+      name: { $ifNull: ['$user.fullName', { $ifNull: ['$user.username', '$name'] }] },
+      avatar: '$user.avatar',
+      avatarFrame: { $ifNull: ['$user.equippedFrame.image', '$user.equippedFrame.previewUrl'] },
+      gender: '$user.gender',
+      totalCoins: 1,
+      giftCount: 1,
+    },
+  },
+];

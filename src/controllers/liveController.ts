@@ -1,4 +1,4 @@
-import { getRoomIdentity, isRoomOwner, roomAccessDenial, roomAccessQuery } from '../utils/roomAccess';
+import { getRoomIdentity, isRoomOwner, liveDiscoveryFilter, roomAccessDenial, roomAccessQuery } from '../utils/roomAccess';
 import { Response } from 'express';
 import mongoose from 'mongoose';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
@@ -37,7 +37,10 @@ export const generateAgoraUid = (identifier?: string | null): number => {
  */
 export const startLive = async (req: any, res: Response): Promise<void> => {
   try {
-    const { roomId, userName, title, description } = req.body;
+    const {
+      roomId, userName, title, description,
+      liveAudience = 'public', liveMinimumAge = 0, liveEffect = 'none', initialMicOn = true,
+    } = req.body;
     const userId = req.user?.id || req.body.userId;
 
     if (!roomId || !userId || !userName) {
@@ -45,6 +48,14 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
         success: false, 
         message: 'Missing required fields',
       });
+      return;
+    }
+
+    if (!['public', 'followers'].includes(liveAudience) ||
+        ![0, 13, 16, 18].includes(liveMinimumAge) ||
+        !['none', 'warm', 'cool', 'vivid', 'noir', 'golden'].includes(liveEffect) ||
+        typeof initialMicOn !== 'boolean') {
+      res.status(400).json({ success: false, message: 'Choose valid audience, age and filter settings' });
       return;
     }
 
@@ -121,7 +132,7 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
       room.startedAt = new Date();
       room.hostAgoraUid = uid;
       if (title) room.title = title;
-      if (description) room.description = description;
+      if (typeof description === 'string') room.description = description;
       if (!room.viewers.includes(userId)) {
         room.viewers.push(userId);
       }
@@ -144,7 +155,16 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
       }
     }
 
-    await room.save();
+    room.liveAudience = liveAudience;
+    room.liveMinimumAge = liveMinimumAge;
+    room.liveEffect = liveEffect;
+    const hostSeat = room.seats.find(seat => seat.isHost);
+    if (hostSeat) {
+      hostSeat.userId = userId;
+      hostSeat.name = userName;
+      hostSeat.isEmpty = false;
+      hostSeat.isMicOn = initialMicOn;
+    }
 
     // Generate real Agora RTC token
     const expireTimeInSeconds = 86400;
@@ -161,16 +181,19 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
       privilegeExpiredTs
     );
 
+    await room.save();
+
     // Broadcast live-stream-started event globally to home screen feeds
     const socketService = (global as any).socketService;
     if (socketService) {
-      socketService.io?.emit('live-stream-started', {
+      const announcement = liveAudience === 'public' && liveMinimumAge === 0 ? {
         roomId,
         title: room.title,
         hostInfo: room.hostInfo,
         viewerCount: room.viewerCount,
         timestamp: new Date(),
-      });
+      } : {};
+      socketService.io?.emit('live-stream-started', announcement);
     }
 
     res.json({
@@ -205,27 +228,39 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
       res.status(404).json({ success: false, message: 'Room not found' });
       return;
     }
+    if (!isRoomOwner(room, await getRoomIdentity(req))) {
+      res.status(403).json({ success: false, message: 'Only the host can end this broadcast' });
+      return;
+    }
+    if (!room.isLive) {
+      res.json({ success: true, data: { roomId } });
+      return;
+    }
 
     const endedAt = new Date();
     const elapsedLiveMins = room.startedAt
       ? Math.max(1, Math.round((endedAt.getTime() - new Date(room.startedAt).getTime()) / 60000))
       : 0;
 
-    room.isLive = false;
-    room.status = 'ended';
-    room.endedAt = endedAt;
-    room.viewers = [];
-    room.viewerCount = 0;
-
-    // Clear all seats
-    room.seats = room.seats.map(s => ({
-      ...s,
-      userId: null,
-      isEmpty: true,
-      isMicOn: false,
-    }));
-
-    await room.save();
+    const ended = await Room.updateOne(
+      { _id: room._id, isLive: true, startedAt: room.startedAt },
+      { $set: {
+        isLive: false,
+        status: 'ended',
+        endedAt,
+        viewers: [],
+        viewerCount: 0,
+        broadcastBeanEarnings: [],
+        'seats.$[].userId': null,
+        'seats.$[].isEmpty': true,
+        'seats.$[].isMicOn': false,
+        'seats.$[].beansReceived': 0,
+      } },
+    );
+    if (!ended.modifiedCount) {
+      res.json({ success: true, data: { roomId } });
+      return;
+    }
 
     if (elapsedLiveMins > 0 && (room.host || room.owner)) {
       await recordHostWorkMinutes(room.host || room.owner, 'live', elapsedLiveMins, endedAt);
@@ -238,10 +273,10 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
         roomId,
         timestamp: new Date(),
       });
-      socketService.io?.emit('live-stream-ended', {
+      socketService.io?.emit('live-stream-ended', room.liveAudience !== 'followers' && !room.liveMinimumAge ? {
         roomId,
         timestamp: new Date(),
-      });
+      } : {});
     }
 
     res.json({
@@ -262,7 +297,8 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
  */
 export const getLiveStreams = async (req: any, res: Response): Promise<void> => {
   try {
-    const filter: any = { isLive: true };
+    const filter: any = { isLive: true, ...liveDiscoveryFilter(await getRoomIdentity(req)) };
+    res.set('Cache-Control', 'private, no-store');
     const { country } = req.query;
     if (country && country !== 'All') {
       const escapedCountry = String(country).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -313,6 +349,7 @@ export const getLiveStreamDetails = async (req: any, res: Response): Promise<voi
         host: (room.host || room.owner)?.toString(),
         hostInfo: room.hostInfo,
         hostAgoraUid,
+        liveEffect: room.liveEffect,
         viewerCount: room.viewerCount,
         viewers: room.viewers,
         startedAt: room.startedAt,
@@ -453,6 +490,7 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
         agoraChannel: roomId,
         uid,
         hostAgoraUid,
+        liveEffect: room.liveEffect,
       },
     });
 

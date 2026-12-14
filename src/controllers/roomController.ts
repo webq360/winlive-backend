@@ -3,7 +3,7 @@ import { commitRoomPayment, roomPaymentRequestId } from '../services/roomPayment
 import { postRoomMessage } from '../services/roomChatService';
 import { RoomActionError } from '../utils/roomActionError';
 import { Report } from '../models/Report';
-import { authorizeRoomEntry, getRoomIdentity, hashRoomPin, isRoomPin, roomAccessQuery, matchesRoomIdentity, canManageRoom, isRoomOwner } from '../utils/roomAccess';
+import { authorizeRoomEntry, getRoomIdentity, hashRoomPin, isRoomPin, liveDiscoveryFilter, roomAccessQuery, matchesRoomIdentity, canManageRoom, isRoomOwner } from '../utils/roomAccess';
 import { Request, Response } from 'express';
 import { Room, IRoom, ISeat, IRoomMessage, ITopFan } from '../models/Room';
 import { User } from '../models/User';
@@ -23,6 +23,7 @@ import { getImageUrl } from '../middleware/uploadMiddleware';
 import { recordHostWorkMinutes } from '../utils/hostWorkTracker';
 import {
   getRoomHostGifters,
+  getLiveRoomGifters,
   getRoomHostLifetimeBeans,
   getRoomHostLifetimeBeanTotals,
   preserveRoomGiftHistory,
@@ -592,13 +593,24 @@ export const getRoomHostGifterRanking = async (req: Request, res: Response): Pro
   try {
     const { roomId } = req.params;
     const period = String(req.query.period || 'all').toLowerCase();
-    if (!['all', 'today', 'week', 'month'].includes(period)) {
+    if (!['all', 'today', 'week', 'month', 'live'].includes(period)) {
       res.status(400).json({ success: false, message: 'Invalid ranking period' });
       return;
     }
-    const room = await Room.findOne({ roomId }).select('roomId host owner').lean();
+    const room = await Room.findOne({ roomId }).select('roomId host owner isLive startedAt').lean();
     if (!room) {
       res.status(404).json({ success: false, message: 'Room not found' });
+      return;
+    }
+
+    if (period === 'live') {
+      if (!room.isLive || !room.startedAt) {
+        res.status(404).json({ success: false, message: 'Live stream not found' });
+        return;
+      }
+      res.set('Cache-Control', 'private, no-store');
+      const ranking = await getLiveRoomGifters(roomId, room.startedAt);
+      res.json({ success: true, data: { period, ranking } });
       return;
     }
 
@@ -2626,6 +2638,10 @@ export const getRoomList = async (req: Request, res: Response): Promise<void> =>
 
     if (category && category !== 'all' && category !== 'All') {
       filter.category = new RegExp(`^${escRegex(category)}$`, 'i');
+      if (String(category).toLowerCase() === 'live') {
+        andClauses.push(liveDiscoveryFilter(await getRoomIdentity(req)));
+        res.set('Cache-Control', 'private, no-store');
+      }
     } else {
       filter.category = { $ne: 'Live' };
     }
@@ -4137,7 +4153,9 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
       const dbUser = userMap.get(rawId);
       const isHost = (room.owner && room.owner.toString() === rawId) || (room.host && room.host.toString() === rawId) || (hostUser && hostUser.userId && hostUser.userId.toString() === rawId);
       const isRoomAdmin = !!(room.roomAdmins && room.roomAdmins.some((a) => a.userId === rawId || (dbUser && (a.userId === dbUser._id.toString() || a.userId === String(dbUser.userId)))));
-      const isBanned = !!(room.blacklistedUsers && room.blacklistedUsers.some((b) => b.userId === rawId));
+      const isBanned = !!room.blacklistedUsers?.some(b =>
+        b.userId === rawId ||
+        (dbUser && (b.userId === String(dbUser._id) || b.userId === String(dbUser.userId))));
       const seat = getSeatForUser(rawId);
 
       if (dbUser) {
@@ -4148,7 +4166,7 @@ export const getRoomViewers = async (req: Request, res: Response): Promise<void>
           username: dbUser.username,
           fullName: dbUser.fullName || dbUser.username,
           name: dbUser.fullName || dbUser.username,
-          avatar: dbUser.avatar || room.hostInfo?.avatar,
+          avatar: dbUser.avatar || (isHost ? room.hostInfo?.avatar : null),
           frameUrl: dbUser.equippedFrame?.image || null,
           equippedFrame: dbUser.equippedFrame || null,
           specialBadgeUrl: dbUser.equippedSpecialBadge?.image || null,

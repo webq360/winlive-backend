@@ -1,13 +1,21 @@
 import bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
+import { FilterQuery, Types } from 'mongoose';
 import { IRoom, Room } from '../models/Room';
 import { User } from '../models/User';
 import { signRoomGrant, verifyRoomGrant } from './jwt';
 
-export type RoomIdentity = { id: string; displayId?: string; role?: string };
+export type RoomIdentity = {
+  id: string;
+  displayId?: string;
+  role?: string;
+  age?: number;
+  following?: string[];
+};
 type AccessRoom = Pick<IRoom, 'roomId' | 'status' | 'owner' | 'host' | 'hostInfo' |
-  'isLocked' | 'lockPassword' | 'roomAdmins' | 'blacklistedUsers'>;
+  'isLocked' | 'lockPassword' | 'roomAdmins' | 'blacklistedUsers' |
+  'liveAudience' | 'liveMinimumAge'>;
 type Denial = { status: number; message: string; requiresPasscode?: boolean };
 
 export const matchesRoomIdentity = (identity: RoomIdentity, id: unknown) =>
@@ -25,6 +33,16 @@ export function roomAccessDenial(room: AccessRoom, identity: RoomIdentity, grant
   if (room.status === 'ended') return { status: 404, message: 'Room has ended' };
   if (room.blacklistedUsers?.some(user => matchesRoomIdentity(identity, user.userId))) {
     return { status: 403, message: 'You are banned from this room' };
+  }
+  if (!isRoomOwner(room, identity)) {
+    if (room.liveMinimumAge && (identity.age ?? 0) < room.liveMinimumAge) {
+      return { status: 403, message: `This live stream is for viewers aged ${room.liveMinimumAge} or older` };
+    }
+    if (room.liveAudience === 'followers' &&
+        ![room.host, room.owner, room.hostInfo?.displayId].some(id =>
+          id != null && identity.following?.includes(String(id)))) {
+      return { status: 403, message: 'Follow this host to watch their live stream' };
+    }
   }
   if (!room.isLocked || canManageRoom(room, identity)) return null;
   if (room.lockPassword && verifyRoomGrant(grant, identity.id, room.roomId, lockFingerprint(room.lockPassword))) {
@@ -72,11 +90,52 @@ export async function authorizeRoomEntry(
   return { denial: null, grant: signRoomGrant(identity.id, room.roomId, lockFingerprint(room.lockPassword)) };
 }
 
-export async function getRoomIdentity(req: Request): Promise<RoomIdentity> {
+export function viewerAge(dateOfBirth: Date | undefined, now = new Date()): number {
+  if (!dateOfBirth || !Number.isFinite(dateOfBirth.getTime()) || dateOfBirth > now) return 0;
+  const birthdayPassed = now.getUTCMonth() > dateOfBirth.getUTCMonth() ||
+    (now.getUTCMonth() === dateOfBirth.getUTCMonth() &&
+      now.getUTCDate() >= dateOfBirth.getUTCDate());
+  return now.getUTCFullYear() - dateOfBirth.getUTCFullYear() - (birthdayPassed ? 0 : 1);
+}
+
+export async function loadRoomIdentity(id: string, role?: string): Promise<RoomIdentity> {
+  const user = id ? await User.findById(id).select('userId dateOfBirth followingList').lean() : null;
+  return {
+    id, role, displayId: user?.userId == null ? undefined : String(user.userId),
+    age: viewerAge(user?.dateOfBirth),
+    following: user?.followingList?.map(String),
+  };
+}
+
+export function getRoomIdentity(req: Request): Promise<RoomIdentity> {
   const auth = (req as any).user;
-  const id = String(auth?.id || auth?._id || auth?.userId || '');
-  const user = id ? await User.findById(id).select('userId').lean() : null;
-  return { id, displayId: user?.userId == null ? undefined : String(user.userId), role: auth?.role };
+  return loadRoomIdentity(String(auth?.id || auth?._id || auth?.userId || ''), auth?.role);
+}
+
+export function liveDiscoveryFilter(identity: RoomIdentity): FilterQuery<IRoom> {
+  const follows = identity.following ?? [];
+  const followedHosts = follows.filter(id => Types.ObjectId.isValid(id));
+  const ownIds = [identity.id].filter(id => Types.ObjectId.isValid(id));
+  return {
+    $or: [
+      { host: { $in: ownIds } },
+      { owner: { $in: ownIds } },
+      {
+        $and: [
+          { $or: [
+            { liveMinimumAge: { $exists: false } },
+            { liveMinimumAge: { $lte: identity.age ?? 0 } },
+          ] },
+          { $or: [
+            { liveAudience: { $ne: 'followers' } },
+            { host: { $in: followedHosts } },
+            { owner: { $in: followedHosts } },
+            { 'hostInfo.displayId': { $in: follows } },
+          ] },
+        ],
+      },
+    ],
+  };
 }
 
 export const roomAccessQuery = (roomId: string) => Room.findOne({ roomId }).select('+lockPassword');
