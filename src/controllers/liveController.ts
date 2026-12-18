@@ -52,8 +52,8 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
     }
 
     if (!['public', 'followers'].includes(liveAudience) ||
-        ![0, 13, 16, 18].includes(liveMinimumAge) ||
-        !['none', 'warm', 'cool', 'vivid', 'noir', 'golden'].includes(liveEffect) ||
+        ![0, 13, 16, 18, 21, 25].includes(liveMinimumAge) ||
+        (typeof liveEffect !== 'string' || (!['none', 'warm', 'cool', 'vivid', 'noir', 'golden'].includes(liveEffect) && !/^nature([1-9]|[12][0-9]|30)$/.test(liveEffect))) ||
         typeof initialMicOn !== 'boolean') {
       res.status(400).json({ success: false, message: 'Choose valid audience, age and filter settings' });
       return;
@@ -158,6 +158,17 @@ export const startLive = async (req: any, res: Response): Promise<void> => {
     room.liveAudience = liveAudience;
     room.liveMinimumAge = liveMinimumAge;
     room.liveEffect = liveEffect;
+    room.liveVisualEffect = 'none';
+    room.liveEffectIntensity = 0.5;
+    room.liveSticker = 'none';
+    room.liveStickerX = 0.5;
+    room.liveStickerY = 0.225;
+    room.liveStickerScale = 1;
+    room.liveStickerRotation = 0;
+    room.liveImageUrl = null;
+    room.liveImageX = 0.78;
+    room.liveImageY = 0.36;
+    room.liveImageScale = 1;
     const hostSeat = room.seats.find(seat => seat.isHost);
     if (hostSeat) {
       hostSeat.userId = userId;
@@ -251,6 +262,10 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
         viewers: [],
         viewerCount: 0,
         broadcastBeanEarnings: [],
+        liveImageUrl: null,
+        liveImageX: 0.78,
+        liveImageY: 0.36,
+        liveImageScale: 1,
         'seats.$[].userId': null,
         'seats.$[].isEmpty': true,
         'seats.$[].isMicOn': false,
@@ -297,7 +312,14 @@ export const stopLive = async (req: any, res: Response): Promise<void> => {
  */
 export const getLiveStreams = async (req: any, res: Response): Promise<void> => {
   try {
-    const filter: any = { isLive: true, ...liveDiscoveryFilter(await getRoomIdentity(req)) };
+    const filter: any = {
+      isLive: true,
+      status: { $ne: 'ended' },
+      $and: [
+        { $or: [{ endedAt: null }, { endedAt: { $exists: false } }] },
+        liveDiscoveryFilter(await getRoomIdentity(req)),
+      ],
+    };
     res.set('Cache-Control', 'private, no-store');
     const { country } = req.query;
     if (country && country !== 'All') {
@@ -305,14 +327,50 @@ export const getLiveStreams = async (req: any, res: Response): Promise<void> => 
       filter.country = new RegExp(`^${escapedCountry}$`, 'i');
     }
 
-    const streams = await Room.find(filter)
-      .select('roomId title description hostInfo viewerCount startedAt settings category host country')
+    const rawStreams = await Room.find(filter)
+      .select('roomId title description hostInfo viewerCount startedAt settings category host country liveEffect liveVisualEffect liveEffectIntensity liveSticker liveStickerX liveStickerY liveStickerScale liveStickerRotation liveImageUrl liveImageX liveImageY liveImageScale')
       .sort({ startedAt: -1 })
       .limit(30);
 
+    // Auto-clean stale rooms where the broadcaster is no longer connected (e.g. after server restart/crash)
+    const socketService = req.app?.get?.('socketService');
+    const staleCutoff = Date.now() - 90_000;
+    const staleRoomIds: string[] = [];
+    const streams = rawStreams.filter((stream) => {
+      const startedMs = stream.startedAt ? new Date(stream.startedAt).getTime() : 0;
+      if (startedMs < staleCutoff && socketService && !socketService.isBroadcasterConnected(stream.roomId)) {
+        staleRoomIds.push(stream.roomId);
+        return false;
+      }
+      return true;
+    });
+
+    if (staleRoomIds.length > 0) {
+      Room.updateMany(
+        { roomId: { $in: staleRoomIds }, isLive: true },
+        {
+          $set: {
+            isLive: false,
+            status: 'ended',
+            endedAt: new Date(),
+            viewers: [],
+            viewerCount: 0,
+          },
+        }
+      ).catch((err) => console.error('Failed to clean stale live rooms:', err));
+    }
+
+    const hostIds = streams.map((stream) => stream.host).filter(Boolean);
+    const hosts = await User.find({ _id: { $in: hostIds } }).select('_id fullName avatar equippedFrame').lean();
+    const hostProfiles = new Map(hosts.map((host) => [String(host._id), host]));
+    const enriched = streams.map((stream) => {
+      const data = stream.toObject();
+      const profile = hostProfiles.get(String(stream.host));
+      return { ...data, hostInfo: { ...data.hostInfo, name: profile?.fullName || data.hostInfo?.name, avatar: profile?.avatar || data.hostInfo?.avatar, avatarFrame: profile?.equippedFrame?.image || data.hostInfo?.avatarFrame || null } };
+    });
     res.json({
       success: true,
-      data: streams,
+      data: enriched,
     });
   } catch (error: any) {
     console.error('Error fetching live streams:', error);
@@ -350,6 +408,15 @@ export const getLiveStreamDetails = async (req: any, res: Response): Promise<voi
         hostInfo: room.hostInfo,
         hostAgoraUid,
         liveEffect: room.liveEffect,
+        liveVisualEffect: room.liveVisualEffect,
+        liveEffectIntensity: room.liveEffectIntensity,
+        liveSticker: room.liveSticker,
+        liveStickerX: room.liveStickerX, liveStickerY: room.liveStickerY,
+        liveStickerScale: room.liveStickerScale, liveStickerRotation: room.liveStickerRotation,
+        liveImageUrl: room.liveImageUrl,
+        liveImageX: room.liveImageX,
+        liveImageY: room.liveImageY,
+        liveImageScale: room.liveImageScale,
         viewerCount: room.viewerCount,
         viewers: room.viewers,
         startedAt: room.startedAt,
@@ -491,6 +558,15 @@ export const joinLiveStream = async (req: any, res: Response): Promise<void> => 
         uid,
         hostAgoraUid,
         liveEffect: room.liveEffect,
+        liveVisualEffect: room.liveVisualEffect,
+        liveEffectIntensity: room.liveEffectIntensity,
+        liveSticker: room.liveSticker,
+        liveStickerX: room.liveStickerX, liveStickerY: room.liveStickerY,
+        liveStickerScale: room.liveStickerScale, liveStickerRotation: room.liveStickerRotation,
+        liveImageUrl: room.liveImageUrl,
+        liveImageX: room.liveImageX,
+        liveImageY: room.liveImageY,
+        liveImageScale: room.liveImageScale,
       },
     });
 

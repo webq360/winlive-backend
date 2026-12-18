@@ -499,7 +499,7 @@ export const getSongs = async (req: Request, res: Response): Promise<void> => {
       query.isTrending = isTrending === 'true';
     }
     if (search) {
-      const searchRegex = new RegExp(String(search).trim(), 'i');
+      const searchRegex = new RegExp(String(search).trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       query.$or = [
         { title: searchRegex },
         { singer: searchRegex },
@@ -539,6 +539,14 @@ export const getSongById = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
+const validSongUrl = (value: unknown): boolean => {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  try {
+    const url = new URL(value.trim());
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+  } catch { return false; }
+};
+
 export const createSong = async (req: Request, res: Response): Promise<void> => {
   try {
     const {
@@ -554,16 +562,20 @@ export const createSong = async (req: Request, res: Response): Promise<void> => 
       order,
     } = req.body;
 
-    if (!title || !title.trim()) {
+    if (typeof title !== 'string' || !title.trim()) {
       res.status(400).json({ success: false, message: 'Song title is required' });
       return;
     }
-    if (!singer || !singer.trim()) {
+    if (typeof singer !== 'string' || !singer.trim()) {
       res.status(400).json({ success: false, message: 'Singer name is required' });
       return;
     }
-    if (!audioUrl || !audioUrl.trim()) {
-      res.status(400).json({ success: false, message: 'Audio file / song URL is required' });
+    if (!validSongUrl(audioUrl)) {
+      res.status(400).json({ success: false, message: 'Enter a valid HTTP or HTTPS audio URL.' });
+      return;
+    }
+    if (coverImage && !validSongUrl(coverImage)) {
+      res.status(400).json({ success: false, message: 'Enter a valid HTTP or HTTPS cover image URL.' });
       return;
     }
 
@@ -598,14 +610,34 @@ export const createSong = async (req: Request, res: Response): Promise<void> => 
 
 export const updateSong = async (req: Request, res: Response): Promise<void> => {
   try {
-    const updateData: any = { ...req.body };
-    if (updateData.title) updateData.title = updateData.title.trim();
-    if (updateData.singer) updateData.singer = updateData.singer.trim();
-    if (updateData.audioUrl) updateData.audioUrl = updateData.audioUrl.trim();
-    if (updateData.coverImage !== undefined) updateData.coverImage = updateData.coverImage.trim();
-    if (updateData.category) updateData.category = updateData.category.trim();
+    const body = req.body ?? {};
+    const updateData: Record<string, unknown> = {};
+    for (const field of ['title', 'singer', 'audioUrl', 'coverImage', 'category', 'durationFormatted']) {
+      if (body[field] === undefined) continue;
+      if (typeof body[field] !== 'string') throw new Error(`Invalid ${field}`);
+      updateData[field] = body[field].trim();
+    }
+    for (const field of ['title', 'singer']) {
+      if (field in updateData && !updateData[field]) throw new Error(`${field} is required`);
+    }
+    if ('audioUrl' in updateData && !validSongUrl(updateData.audioUrl)) throw new Error('Enter a valid HTTP or HTTPS audio URL.');
+    if (updateData.coverImage && !validSongUrl(updateData.coverImage)) throw new Error('Enter a valid HTTP or HTTPS cover image URL.');
+    for (const field of ['duration', 'order']) {
+      if (body[field] === undefined) continue;
+      const value = Number(body[field]);
+      if (!Number.isFinite(value) || value < 0) throw new Error(`Invalid ${field}`);
+      updateData[field] = value;
+    }
+    if (body.status !== undefined) {
+      if (!['active', 'inactive'].includes(body.status)) throw new Error('Invalid status');
+      updateData.status = body.status;
+    }
+    if (body.isTrending !== undefined) {
+      if (typeof body.isTrending !== 'boolean') throw new Error('Invalid trending setting');
+      updateData.isTrending = body.isTrending;
+    }
 
-    const song = await Song.findByIdAndUpdate(req.params.id, updateData, { new: true });
+    const song = await Song.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true });
     if (!song) {
       res.status(404).json({ success: false, message: 'Song not found' });
       return;

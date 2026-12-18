@@ -13,6 +13,7 @@ const publicGame = (game: IGame) => ({
   name: game.name,
   image: game.image,
   category: game.category,
+  broadcastEnabled: game.broadcastEnabled === true,
 });
 
 function catalogChanged(req: Request) {
@@ -65,6 +66,30 @@ function isGameAdmin(req: Request): boolean {
 export const getGames = (req: Request, res: Response): Promise<void> => listGames(req, res, isGameAdmin(req));
 
 export const getManagedGames = (req: Request, res: Response): Promise<void> => listGames(req, res, true);
+
+export const getBroadcastManagedGames = async (_req: Request, res: Response): Promise<void> => {
+  res.set('Cache-Control', 'no-store');
+  const games = await Game.find().sort({ order: 1, createdAt: -1 });
+  res.json({ success: true, data: games.map((game) => ({ ...publicGame(game), status: game.status })) });
+};
+
+export const setBroadcastGames = async (req: Request, res: Response): Promise<void> => {
+  const { ids, enabled } = req.body ?? {};
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500 ||
+      ids.some((id: unknown) => typeof id !== 'string' || !isValidObjectId(id)) || typeof enabled !== 'boolean') {
+    res.status(400).json({ success: false, message: 'Choose valid games and a broadcast setting.' });
+    return;
+  }
+  const uniqueIds = [...new Set(ids)];
+  const found = await Game.countDocuments({ _id: { $in: uniqueIds } });
+  if (found !== uniqueIds.length) {
+    res.status(404).json({ success: false, message: 'A selected game no longer exists. Refresh and try again.' });
+    return;
+  }
+  await Game.updateMany({ _id: { $in: uniqueIds } }, { $set: { broadcastEnabled: enabled } });
+  catalogChanged(req);
+  res.json({ success: true, data: { updated: uniqueIds.length } });
+};
 
 async function listGames(req: Request, res: Response, isAdmin: boolean): Promise<void> {
   res.set('Cache-Control', 'no-store');
@@ -142,6 +167,10 @@ function applyGameFields(game: IGame, body: Record<string, unknown>, creating: b
   if (body.status !== undefined) {
     if (body.status !== 'active' && body.status !== 'inactive') throw new Error('Invalid game status');
     game.status = body.status;
+  }
+  if (body.broadcastEnabled !== undefined) {
+    if (typeof body.broadcastEnabled !== 'boolean') throw new Error('Broadcast Games must be a boolean');
+    game.broadcastEnabled = body.broadcastEnabled;
   }
 }
 

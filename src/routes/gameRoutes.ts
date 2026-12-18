@@ -2,6 +2,8 @@ import { Router } from 'express';
 import {
   getGames,
   getManagedGames,
+  getBroadcastManagedGames,
+  setBroadcastGames,
   getGameCatalog,
   getGameSettings,
   launchGame,
@@ -24,6 +26,8 @@ const router = Router();
 // Game routes
 router.get('/', optionalAuth, asyncHandler(getGames));
 router.get('/manage', authMiddleware, adminOrEmployeePermission('games', 'view'), asyncHandler(getManagedGames));
+router.get('/broadcast/manage', authMiddleware, adminOrEmployeePermission('broadcastGame', 'view'), asyncHandler(getBroadcastManagedGames));
+router.patch('/broadcast/manage', authMiddleware, adminOrEmployeePermission('broadcastGame', 'edit'), asyncHandler(setBroadcastGames));
 router.get('/catalog', asyncHandler(getGameCatalog));
 router.get('/settings', asyncHandler(getGameSettings));
 router.patch('/settings', authMiddleware, adminOnly, asyncHandler(updateGameSettings));

@@ -165,6 +165,18 @@ app.get(['/health', '/api/health'], (_req: any, res: any) => {
 // Public Moments Deep Link & Web Preview (Direct share link)
 app.get('/moments/:id', getMomentWebPreview);
 
+// A browser landing page is needed when the app is not yet installed.
+app.get('/live/:roomId', (req, res) => {
+  const roomId = String(req.params.roomId || '');
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(roomId)) { res.status(400).send('Invalid live link'); return; }
+  const referrer = `live_room=${roomId}`;
+  const store = `https://play.google.com/store/apps/details?id=com.webq.winlive&referrer=${encodeURIComponent(referrer)}`;
+  const appLink = `winlive://live/${encodeURIComponent(roomId)}`;
+  const intent = `intent://live/${encodeURIComponent(roomId)}#Intent;scheme=winlive;package=com.webq.winlive;S.browser_fallback_url=${encodeURIComponent(store)};end`;
+  res.set('Cache-Control', 'no-store');
+  res.type('html').send(`<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join a WinLive stream</title><style>body{background:#100d1b;color:#fff;font:16px system-ui;max-width:480px;margin:15vh auto;padding:24px}a{display:block;padding:16px;margin:14px 0;border-radius:14px;text-align:center;text-decoration:none;background:#d32079;color:white;font-weight:700}.secondary{background:#292335}p{color:#ddd;line-height:1.5}</style></head><body><h1>Join the live on WinLive</h1><p>Open WinLive to watch. If you don't have the app, install it and sign in first.</p><a id="open" href="${appLink}">Open WinLive</a><a class="secondary" href="${store}">Install on Google Play</a><script>if (/Android/i.test(navigator.userAgent)) document.getElementById('open').href=${JSON.stringify(intent)};</script></body></html>`);
+});
+
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);

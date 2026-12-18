@@ -4,6 +4,7 @@ import { User } from '../models/User';
 import { Room } from '../models/Room';
 import { Report } from '../models/Report';
 import { Agency } from '../models/Agency';
+import { VipMember } from '../models/VipMember';
 import { responses } from '../utils/response';
 import { calculateLevelFromExp } from '../utils/levelHelper';
 
@@ -145,6 +146,29 @@ export const getUserById = async (req: Request, res: Response) => {
     }
     if (!user) {
       user = await User.findOne({ username: id }).lean();
+    }
+    if (req.query.view === 'live-feed') {
+      if (!user) return responses.notFound(res, 'User not found');
+      const [wealth, vip] = await Promise.all([
+        calculateLevelFromExp(user.wealthExp || 0, 'wealth'),
+        VipMember.findOne({ userId: user._id, status: 'active', expiryDate: { $gte: new Date() } }).sort({ expiryDate: -1 }).select('packageName packageImage').lean(),
+      ]);
+      return responses.ok(res, 'Live feed profile', {
+        avatar: user.avatar,
+        gender: user.gender,
+        country: user.country,
+        equippedFrame: user.equippedFrame,
+        richLevel: wealth.levelNumber,
+        levelBadge: wealth.levelNumber > 0 ? wealth.currentLevel?.image || null : null,
+        equippedSpecialBadge: user.equippedSpecialBadge || null,
+        vipBadge: vip ? { name: vip.packageName, image: vip.packageImage || null } : null,
+        isVerifiedHost: user.isVerifiedHost === true || user.verificationStatus === 'verified',
+        isHost: user.isHost === true || user.hostApplicationStatus === 'approved' || user.agencyJoinStatus === 'approved',
+        isAgencyOwner: user.isAgencyOwner === true,
+        isCoinSeller: user.isCoinSeller === true || user.coinSellerStatus === 'approved',
+        isBD: user.isBD === true || user.bdStatus === 'approved',
+        isBDM: user.isBDM === true || user.bdmStatus === 'approved',
+      });
     }
     if (!user && (id.startsWith('live_') || id.startsWith('room_'))) {
       try {

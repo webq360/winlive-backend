@@ -92,6 +92,17 @@ export interface IRoom extends Document {
   liveAudience?: 'public' | 'followers';
   liveMinimumAge?: number;
   liveEffect?: string;
+  liveVisualEffect?: string;
+  liveEffectIntensity?: number;
+  liveSticker?: string;
+  liveStickerX?: number;
+  liveStickerY?: number;
+  liveStickerScale?: number;
+  liveStickerRotation?: number;
+  liveImageUrl?: string | null;
+  liveImageX?: number;
+  liveImageY?: number;
+  liveImageScale?: number;
   startedAt?: Date;
   endedAt?: Date;
   hostAgoraUid?: number;
@@ -456,8 +467,19 @@ const RoomSchema = new Schema<IRoom>(
       default: false,
     },
     liveAudience: { type: String, enum: ['public', 'followers'] },
-    liveMinimumAge: { type: Number, enum: [0, 13, 16, 18] },
-    liveEffect: { type: String, enum: ['none', 'warm', 'cool', 'vivid', 'noir', 'golden'] },
+    liveMinimumAge: { type: Number, enum: [0, 13, 16, 18, 21, 25] },
+    liveEffect: { type: String, enum: ['none', 'warm', 'cool', 'vivid', 'noir', 'golden', ...Array.from({ length: 30 }, (_, i) => `nature${i + 1}`)] },
+    liveVisualEffect: { type: String, default: 'none', enum: ['none', 'sparkle', 'hearts', 'snow', 'bubbles', 'fire', 'party', 'flowers'] },
+    liveEffectIntensity: { type: Number, default: 0.5, min: 0, max: 1 },
+    liveSticker: { type: String, default: 'none', maxlength: 32 },
+    liveStickerX: { type: Number, default: 0.5 },
+    liveStickerY: { type: Number, default: 0.225 },
+    liveStickerScale: { type: Number, default: 1 },
+    liveStickerRotation: { type: Number, default: 0 },
+    liveImageUrl: { type: String, default: null, maxlength: 2048 },
+    liveImageX: { type: Number, default: 0.78, min: 0, max: 1 },
+    liveImageY: { type: Number, default: 0.36, min: 0, max: 1 },
+    liveImageScale: { type: Number, default: 1, min: 0.65, max: 1.6 },
     startedAt: {
       type: Date,
       default: null,

@@ -2009,7 +2009,9 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
             recipientId: recipients.length === 1 ? recipients[0].id : null,
             recipientIds: [...allRecipientIds], targetSeatIndices, isAllMic, giftName, icon,
             image: image || icon, fileType, animationUrl, soundUrl, duration,
-            coins: totalCoinsToDeduct, quantity: giftQuantity, message: giftMessage.text, ...stats,
+            coins: totalCoinsToDeduct, quantity: giftQuantity, message: giftMessage.text,
+            pkHostCoins: recipients.some(recipient => recipient.id === roomHostId) ? singleRecipientCoins : 0,
+            ...stats,
           },
           data: {
             message: giftMessage, remainingCoins: senderUser.coins, senderCoins: senderUser.coins,

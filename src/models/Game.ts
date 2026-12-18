@@ -8,6 +8,7 @@ export interface IGame extends Document {
   maxWinPercent: number;
   category: string;
   status: 'active' | 'inactive';
+  broadcastEnabled: boolean;
   totalPlayed: number;
   totalWinCoins: number;
   totalBetCoins: number;
@@ -60,6 +61,7 @@ const gameSchema = new Schema<IGame>(
       default: 'active',
       index: true,
     },
+    broadcastEnabled: { type: Boolean, default: false },
     totalPlayed: {
       type: Number,
       default: 0,
