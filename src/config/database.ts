@@ -11,12 +11,11 @@ try {
   // Ignore in environments where setting DNS servers is restricted
 }
 
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/winlive';
+const MONGODB_URI = process.env.MONGODB_URI || process.env.MONGO_URI || 'mongodb://localhost:27017/winlive';
 
 export const connectDB = async (): Promise<void> => {
   try {
     console.log('Connecting to MongoDB...');
-    console.log('URI:', MONGODB_URI);
 
     await mongoose.connect(MONGODB_URI, {
       serverSelectionTimeoutMS: 5000,
