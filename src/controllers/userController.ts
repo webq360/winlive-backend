@@ -1580,7 +1580,7 @@ export const getUserPreferences = async (req: Request, res: Response) => {
       voiceOn: true,
       gameEntry: true,
       entryEffect: true,
-      entryEffectSound: false,
+      entryEffectSound: true,
       giftEffects: true,
       luckyGiftSound: true,
       notificationSound: true,

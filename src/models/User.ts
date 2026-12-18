@@ -542,7 +542,7 @@ const userSchema = new Schema<IUserDocument>(
       gameEntry: { type: Boolean, default: true },
       entryEffect: { type: Boolean, default: true },
       showOwnEntryEffect: { type: Boolean, default: undefined },
-      entryEffectSound: { type: Boolean, default: false },
+      entryEffectSound: { type: Boolean, default: true },
       giftEffects: { type: Boolean, default: true },
       luckyGiftSound: { type: Boolean, default: true },
       notificationSound: { type: Boolean, default: true },

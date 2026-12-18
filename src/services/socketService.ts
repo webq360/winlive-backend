@@ -423,7 +423,7 @@ export class SocketService {
             const cooldown = setTimeout(() => recentEntryEffects.delete(stateKey), 20_000);
             cooldown.unref();
             this.io.to(roomId).emit('room-entry-effect', {
-              ...event, effect, expiresAt: new Date(joinedAt.getTime() + 10_000).toISOString(),
+              ...event, effect, expiresAt: new Date(joinedAt.getTime() + 90_000).toISOString(),
             });
           }
 
