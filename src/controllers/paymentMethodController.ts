@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import { PaymentMethod } from '../models/PaymentMethod';
 import { Recharge } from '../models/Recharge';
 import { Withdrawal } from '../models/Withdrawal';
+import { Country } from '../models/Country';
+import { selectCountryPaymentMethods } from '../utils/countryPaymentMethods';
 
 // Helper to calculate live stats for a payment method
 const enrichPaymentMethodWithStats = async (method: any, dateFilter?: { start?: Date; end?: Date }) => {
@@ -61,11 +63,11 @@ const enrichPaymentMethodWithStats = async (method: any, dateFilter?: { start?: 
 
 export const getAllPaymentMethods = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { country, walletType, status, search, startDate, endDate } = req.query;
+    const { country, walletType, status, search, startDate, endDate, fallbackDefault } = req.query;
 
     const filter: any = {};
 
-    if (country && country !== 'all') {
+    if (country && country !== 'all' && fallbackDefault !== 'true') {
       filter.$or = [
         { country: { $regex: `^${country}$`, $options: 'i' } },
         { countryCode: { $regex: `^${country}$`, $options: 'i' } },
@@ -91,12 +93,9 @@ export const getAllPaymentMethods = async (req: Request, res: Response): Promise
 
     let methods = await PaymentMethod.find(filter).sort({ sortOrder: 1, createdAt: 1 });
 
-    // Fallback if specific country has no custom methods configured yet
-    if (methods.length === 0 && country && country !== 'all') {
-      const fallbackFilter: any = {};
-      if (status && status !== 'all') fallbackFilter.isActive = status === 'active';
-      if (walletType && walletType !== 'all') fallbackFilter.walletType = walletType;
-      methods = await PaymentMethod.find(fallbackFilter).sort({ sortOrder: 1, createdAt: 1 });
+    if (fallbackDefault === 'true') {
+      const countries = await Country.find({}).select('name isoCode isDefault').lean();
+      methods = selectCountryPaymentMethods(methods, countries, typeof country === 'string' ? country : '');
     }
 
     let dateFilter: { start?: Date; end?: Date } | undefined;

@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { CoinPlan } from '../models/CoinPlan';
+import { Currency } from '../models/Currency';
 
 // Helper to compute metrics for a plan
 const enrichPlan = (plan: any) => {
@@ -130,7 +131,7 @@ export const createPlan = async (req: Request, res: Response): Promise<void> => 
       price, // optional fallback
       coinSellerBonusPercentage = 0,
       userBonusPercentage = 0,
-      currency = 'USD',
+      currency,
       status = 'active',
       badge = '',
       description = '',
@@ -175,7 +176,7 @@ export const createPlan = async (req: Request, res: Response): Promise<void> => 
       userBuyingPrice: parsedUserBuy,
       coinSellerBonusPercentage: Math.max(0, Number(coinSellerBonusPercentage) || 0),
       userBonusPercentage: Math.max(0, Number(userBonusPercentage) || 0),
-      currency: (currency || 'USD').trim().toUpperCase(),
+      currency: (currency || (await Currency.findOne({ isDefault: true }).select('currencyCode').lean())?.currencyCode || 'BDT').trim().toUpperCase(),
       status: status === 'inactive' ? 'inactive' : 'active',
       badge: badge?.trim() || '',
       description: description?.trim() || '',

@@ -4,6 +4,7 @@ import cors from 'cors';
 import path from 'path';
 import http from 'http';
 import { connectDB } from './config/database';
+import { startInternationalRateSync } from './services/internationalRates';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { SocketService } from './services/socketService';
 import { Admin } from './models/Admin';
@@ -284,6 +285,7 @@ const startServer = async () => {
   try {
     // Connect to MongoDB
     await connectDB();
+    startInternationalRateSync();
     
     // Initialize default admin user
     await initializeDefaultAdmin();

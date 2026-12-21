@@ -2,18 +2,18 @@ import mongoose, { Schema, Document } from 'mongoose';
 
 export interface ISetting extends Document {
   // Coin pricing & limits
-  coinBaseAmount: number; // e.g. 10 USD
+  coinBaseAmount: number; // e.g. 10 units of the admin default currency
   coinBaseCoins: number; // e.g. 1000 Coins
   coinDefaultPrice: number; // Price per coin: coinBaseAmount / coinBaseCoins (e.g. 0.01)
-  minCoinBuyAmount: number; // Minimum purchase amount in USD (e.g. 1.00)
+  minCoinBuyAmount: number; // Minimum purchase amount in the admin default currency (e.g. 1.00)
   minCoinBuyCoins: number; // Minimum coins to buy (e.g. 100)
   coinSellerUserSaleRate?: number; // BDT per 1 Coin when Coin Seller sells to Users (e.g. 0.10)
 
   // Bean pricing & limits
-  beanBaseAmount: number; // e.g. 10 USD
+  beanBaseAmount: number; // e.g. 10 units of the admin default currency
   beanBaseBeans: number; // e.g. 10000 Beans
   beanDefaultPrice: number; // Value per bean: beanBaseAmount / beanBaseBeans (e.g. 0.001)
-  minBeanWithdrawAmount: number; // Minimum cashout amount in USD (e.g. 5.00)
+  minBeanWithdrawAmount: number; // Minimum cashout amount in the admin default currency (e.g. 5.00)
   minBeanWithdrawBeans: number; // Minimum beans to withdraw (e.g. 5000)
 
   // Conversion

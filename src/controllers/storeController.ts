@@ -337,6 +337,19 @@ export const updateStoreItem = async (req: Request, res: Response, employeeCateg
       return;
     }
 
+    if (item.category === 'avatar_frame' && updateData.image !== undefined) {
+      const id = item._id.toString();
+      await User.updateMany(
+        { 'inventory.itemId': id },
+        { $set: { 'inventory.$[frame].image': item.image } },
+        { arrayFilters: [{ 'frame.itemId': id, 'frame.category': 'avatar_frame' }] }
+      );
+      await User.updateMany(
+        { 'equippedFrame.id': id },
+        { $set: { 'equippedFrame.image': item.image } }
+      );
+    }
+
     res.status(200).json({
       success: true,
       message: 'Store item updated successfully',
@@ -549,6 +562,31 @@ export const getMyItems = async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
+    // Older purchases contain snapshots; refresh their frame URL after an admin edit.
+    const frameIds = (user.inventory || [])
+      .filter((entry) => entry.category === 'avatar_frame' && mongoose.isValidObjectId(entry.itemId))
+      .map((entry) => entry.itemId);
+    const frames = frameIds.length
+      ? await StoreItem.find({ _id: { $in: frameIds }, category: 'avatar_frame' }).select('image').lean()
+      : [];
+    const frameImages = new Map(frames.map((frame) => [String(frame._id), frame.image]));
+    let frameChanged = false;
+    for (const entry of user.inventory || []) {
+      const image = entry.category === 'avatar_frame' ? frameImages.get(entry.itemId) : undefined;
+      if (image && image !== entry.image) {
+        entry.image = image;
+        frameChanged = true;
+      }
+    }
+    if (user.equippedFrame?.id) {
+      const image = frameImages.get(user.equippedFrame.id);
+      if (image && image !== user.equippedFrame.image) {
+        user.equippedFrame.image = image;
+        frameChanged = true;
+      }
+    }
+    if (frameChanged) await user.save();
+
     const now = new Date();
     const inventory = (user.inventory || []).map((invItem) => {
       const isExpired = invItem.expiresAt ? new Date(invItem.expiresAt) <= now : false;
@@ -663,6 +701,10 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
     }
 
     if (category === 'avatar_frame') {
+      const currentFrame = mongoose.isValidObjectId(inventoryItem.itemId)
+        ? await StoreItem.findOne({ _id: inventoryItem.itemId, category: 'avatar_frame' }).select('image').lean()
+        : null;
+      if (currentFrame?.image) inventoryItem.image = currentFrame.image;
       user.equippedFrame = {
         id: inventoryItem.itemId,
         name: inventoryItem.name,

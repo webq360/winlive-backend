@@ -1,5 +1,13 @@
 import { Request, Response } from 'express';
 import { Setting } from '../models/Setting';
+import { Currency } from '../models/Currency';
+
+async function getEconomyCurrency() {
+  const defaults = await Currency.find({ isDefault: true, status: 'active' }).select('currencyCode symbol').lean();
+  return defaults.length === 1
+    ? { economyCurrency: defaults[0].currencyCode, economyCurrencySymbol: defaults[0].symbol }
+    : { economyCurrency: null, economyCurrencySymbol: null };
+}
 
 /**
  * Get or initialize global system settings
@@ -47,7 +55,7 @@ export const getSettings = async (_req: Request, res: Response): Promise<void> =
     const settings = await getOrCreateSettings();
     res.json({
       success: true,
-      data: settings,
+      data: { ...settings.toObject(), ...await getEconomyCurrency() },
     });
   } catch (error: any) {
     console.error('Error fetching settings:', error);
@@ -65,6 +73,7 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
     res.json({
       success: true,
       data: {
+        ...await getEconomyCurrency(),
         // Coin
         coinBaseAmount: settings.coinBaseAmount ?? 10,
         coinBaseCoins: settings.coinBaseCoins ?? 1000,
@@ -116,6 +125,13 @@ export const getEconomySettings = async (_req: Request, res: Response): Promise<
 export const updateSettings = async (req: Request, res: Response): Promise<void> => {
   try {
     const updates = req.body;
+    if (updates.economyCurrency !== undefined) {
+      const current = await getEconomyCurrency();
+      if (!current.economyCurrency || updates.economyCurrency !== current.economyCurrency) {
+        res.status(409).json({ success: false, message: 'Default currency changed or is unavailable. Reload settings before saving.' });
+        return;
+      }
+    }
     for (const [field, max] of [
       ['luckyPocketMinCoins', 999999999],
       ['luckyPocketMinPeople', 50],

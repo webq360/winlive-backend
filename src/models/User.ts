@@ -1,5 +1,8 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { Country } from './Country';
+import { Currency } from './Currency';
+import { resolveCountryCurrency } from '../utils/countryCurrency';
 import { EntryEffectMedia, entryEffectMediaFields } from '../utils/entryEffect';
 
 interface IUserDocument extends Document {
@@ -10,6 +13,7 @@ interface IUserDocument extends Document {
   phone?: string;
   gender?: string;
   country?: string;
+  currency?: string;
   dateOfBirth?: Date;
   age?: number;
   googleId?: string;
@@ -189,6 +193,7 @@ const userSchema = new Schema<IUserDocument>(
       trim: true,
       default: 'Bangladesh',
     },
+    currency: { type: String, trim: true, uppercase: true, match: /^[A-Z]{3}$/ },
     dateOfBirth: {
       type: Date,
       default: null,
@@ -557,6 +562,13 @@ const userSchema = new Schema<IUserDocument>(
 // Hash password and payPassword before saving
 userSchema.pre<IUserDocument>('save', async function (next) {
   try {
+    if (this.isNew || this.isModified('country')) {
+      const [countries, currencies] = await Promise.all([
+        Country.find({}).select('name isoCode').lean(),
+        Currency.find({ status: 'active' }).select('currencyCode countryCode countryCodes status').lean(),
+      ]);
+      this.currency = resolveCountryCurrency(this.country || '', countries, currencies);
+    }
     if (this.isModified('password') && this.password) {
       const salt = await bcrypt.genSalt(10);
       this.password = await bcrypt.hash(this.password, salt);

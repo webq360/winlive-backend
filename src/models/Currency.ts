@@ -8,6 +8,8 @@ export interface ICurrency extends Document {
   isDefault: boolean;
   status: 'active' | 'inactive';
   rateToUSD?: number;
+  exchangeAnchor?: number;
+  countryCodes?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -50,6 +52,8 @@ const CurrencySchema: Schema = new Schema(
       type: Number,
       default: 1,
     },
+    exchangeAnchor: { type: Number, min: Number.MIN_VALUE },
+    countryCodes: [{ type: String, trim: true, uppercase: true }],
   },
   {
     timestamps: true,

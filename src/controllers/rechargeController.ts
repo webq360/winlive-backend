@@ -256,7 +256,8 @@ export const completeRecharge = async (req: Request, res: Response): Promise<voi
             status: 'completed',
             referenceId: recharge._id.toString(),
             metadata: {
-              amountUSD: recharge.amount,
+              fiatAmount: recharge.amount,
+              ...(recharge.currency === 'USD' ? { amountUSD: recharge.amount } : {}),
               currency: recharge.currency,
               paymentMethod: recharge.paymentMethod,
               transactionId: recharge.transactionId,
@@ -337,7 +338,7 @@ export const createRecharge = async (req: Request, res: Response): Promise<void>
       coins,
       bonusCoins = 0,
       amount,
-      currency = 'USD',
+      currency = 'BDT',
       paymentMethod,
       transactionId,
       gatewayTransactionId,

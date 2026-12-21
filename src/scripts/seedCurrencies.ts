@@ -20,7 +20,7 @@ const INITIAL_CURRENCIES = [
     symbol: '$',
     countryCode: 'US',
     currencyCode: 'USD',
-    isDefault: true,
+    isDefault: false,
     status: 'active',
   },
   {
@@ -28,7 +28,7 @@ const INITIAL_CURRENCIES = [
     symbol: '৳',
     countryCode: 'BD',
     currencyCode: 'BDT',
-    isDefault: false,
+    isDefault: true,
     status: 'active',
   },
   {

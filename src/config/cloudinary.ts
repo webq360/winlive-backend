@@ -1,5 +1,6 @@
 import { v2 as cloudinary } from 'cloudinary';
 import dotenv from 'dotenv';
+import { randomUUID } from 'crypto';
 
 dotenv.config();
 
@@ -104,12 +105,17 @@ export const uploadToCloudinary = async (
     }
 
     const isAgencyLogo = folder === 'agencies' || folder.startsWith('agencies/');
+    const isAvatarFrame = folder === 'store/avatar_frame';
+    const isSvga = lowerName.endsWith('.svga') || lowerPath.endsWith('.svga');
 
     const uploadOptions: Record<string, any> = {
       folder: targetFolder,
       resource_type: resourceType,
+      ...(isSvga ? { public_id: `${randomUUID()}.svga` } : {}),
       ...(resourceType === 'image'
-        ? isAgencyLogo
+        ? isAvatarFrame
+          ? {}
+          : isAgencyLogo
           ? {
               transformation: [
                 {
@@ -226,10 +232,11 @@ const formatResult = (result: any, folder: string): CloudinaryUploadResult => {
   const isRaw = result.resource_type === 'raw';
   const isVideo = result.resource_type === 'video';
   const isAgencyLogo = folder.includes('/agencies') || folder === 'agencies';
+  const isAvatarFrame = folder === 'store/avatar_frame' || folder.endsWith('/store/avatar_frame');
   const secureUrl = result.secure_url || result.url;
 
   // Generate optimized CDN URL (auto-format WebP/AVIF + auto-quality + 512x512 square crop for agency logos)
-  const optimizedUrl = isRaw || isVideo
+  const optimizedUrl = isRaw || isVideo || isAvatarFrame
     ? secureUrl
     : isAgencyLogo
       ? cloudinary.url(result.public_id, {

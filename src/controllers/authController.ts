@@ -1328,6 +1328,16 @@ export const submitHostVerification = asyncHandler(async (req: any, res: Respons
     verificationMethod = 'active_biometric_3_challenge',
   } = req.body;
 
+  if (verificationMethod === 'guided_face_video') {
+    try {
+      if (typeof faceVideoUrl !== 'string' || new URL(faceVideoUrl).protocol !== 'https:') {
+        return responses.badRequest(res, 'Upload your face recording before submitting verification.');
+      }
+    } catch {
+      return responses.badRequest(res, 'Upload your face recording before submitting verification.');
+    }
+  }
+
   const user = await User.findById(userId);
   if (!user) {
     return responses.notFound(res, 'User not found');

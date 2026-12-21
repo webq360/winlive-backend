@@ -5,6 +5,21 @@ import { Setting } from '../models/Setting';
 import { Recharge } from '../models/Recharge';
 import { Withdrawal } from '../models/Withdrawal';
 import { WalletTransaction } from '../models/WalletTransaction';
+import { getWithdrawalTerms } from '../services/withdrawalCurrency';
+import { Country } from '../models/Country';
+import { PaymentMethod } from '../models/PaymentMethod';
+import { selectCountryPaymentMethods } from '../utils/countryPaymentMethods';
+
+export const getWithdrawalQuote = async (req: any, res: Response) => {
+  try {
+    const user = await User.findById(req.user?.id).select('country');
+    if (!user) { res.status(404).json({ success: false, message: 'User not found' }); return; }
+    const data = await getWithdrawalTerms(user.country || '');
+    res.json({ success: true, data: { ...data, country: user.country } });
+  } catch (error: any) {
+    res.status(503).json({ success: false, message: error.message });
+  }
+};
 
 // Per-user lock set to prevent concurrent withdrawal/conversion double-spend races
 const activeBeanOperations = new Set<string>();
@@ -465,7 +480,7 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       return;
     }
 
-    const { amount, paymentMethod, accountNumber, accountName, bankName, branchName, routingNumber, swiftCode } = req.body;
+    const { amount, paymentMethod, paymentMethodId, accountNumber, accountName, bankName, branchName, routingNumber, swiftCode } = req.body;
     const beansAmount = Math.floor(Number(amount));
 
     if (!beansAmount || beansAmount <= 0) {
@@ -489,22 +504,32 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       return;
     }
 
-    // Fetch dynamic bean price and withdrawal limit from Setting
-    const setting = await Setting.findOne();
-    const beanPrice = (setting && typeof setting.beanDefaultPrice === 'number' && setting.beanDefaultPrice > 0)
-      ? setting.beanDefaultPrice
-      : 0.001;
-    const minWithdrawBeans = (setting && typeof setting.minBeanWithdrawBeans === 'number' && setting.minBeanWithdrawBeans > 0)
-      ? setting.minBeanWithdrawBeans
-      : 1000;
-    const minWithdrawAmount = (setting && typeof setting.minBeanWithdrawAmount === 'number' && setting.minBeanWithdrawAmount > 0)
-      ? setting.minBeanWithdrawAmount
-      : Number((minWithdrawBeans * beanPrice).toFixed(2));
+    const [countries, activeMethods] = await Promise.all([
+      Country.find({}).select('name isoCode isDefault').lean(),
+      PaymentMethod.find({ isActive: true }).lean(),
+    ]);
+    const allowedMethods = selectCountryPaymentMethods(activeMethods, countries, user.country || '');
+    const selectedMethods = allowedMethods.filter(m => paymentMethodId
+      ? m._id.toString() === String(paymentMethodId) && m.name === paymentMethod.trim()
+      : m.name === paymentMethod.trim());
+    if (selectedMethods.length !== 1) {
+      res.status(400).json({ success: false, message: 'Please select an available payment method for your country.' });
+      return;
+    }
+
+    let terms;
+    try {
+      terms = await getWithdrawalTerms(user.country || '');
+    } catch (error: any) {
+      res.status(503).json({ success: false, message: error.message });
+      return;
+    }
+    const minWithdrawBeans = terms.minimumBeans;
 
     if (beansAmount < minWithdrawBeans) {
       res.status(400).json({
         success: false,
-        message: `Minimum ${minWithdrawBeans.toLocaleString()} beans required to withdraw ($${minWithdrawAmount.toFixed(2)})`,
+        message: `Minimum ${minWithdrawBeans.toLocaleString()} beans required to withdraw (${terms.minimumAmount.toFixed(2)} ${terms.currency})`,
       });
       return;
     }
@@ -527,7 +552,11 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
       }
 
       // Dynamic fiat calculation based on admin configured bean default price
-      const fiatAmount = Number((beansAmount * beanPrice).toFixed(2));
+      const fiatAmount = Number((beansAmount * terms.ratePerBean).toFixed(2));
+      if (!Number.isFinite(fiatAmount) || fiatAmount < 0.01) {
+        res.status(400).json({ success: false, message: 'Withdrawal amount is too small in your local currency.' });
+        return;
+      }
 
       // Determine user role display
       let userRole = 'User';
@@ -545,7 +574,7 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
         userAvatar: user.avatar || '',
         userRole,
         amount: fiatAmount,
-        currency: 'USD',
+        currency: terms.currency,
         diamonds: beansAmount,
         paymentMethod: paymentMethod.trim(),
         accountName: (accountName || user.fullName || user.username).trim(),
@@ -575,7 +604,7 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
         referenceId: newWithdrawal._id.toString(),
         metadata: {
           fiatAmount,
-          currency: 'USD',
+          currency: terms.currency,
           paymentMethod: paymentMethod.trim(),
           accountNumber: accountNumber.trim(),
         },
@@ -583,7 +612,7 @@ export const requestWithdrawal = async (req: any, res: Response): Promise<void> 
 
       res.status(201).json({
         success: true,
-        message: `Withdrawal request for ${beansAmount.toLocaleString()} Beans ($${fiatAmount.toFixed(2)}) submitted successfully! Waiting for admin approval.`,
+        message: `Withdrawal request for ${beansAmount.toLocaleString()} Beans (${fiatAmount.toFixed(2)} ${terms.currency}) submitted successfully! Waiting for admin approval.`,
         data: newWithdrawal,
         coins: user.coins,
         beans: user.beans,

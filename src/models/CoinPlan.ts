@@ -83,7 +83,7 @@ const CoinPlanSchema: Schema = new Schema(
     },
     currency: {
       type: String,
-      default: 'USD',
+      default: 'BDT',
       trim: true,
       uppercase: true,
     },

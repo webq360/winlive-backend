@@ -324,7 +324,7 @@ export const createWithdrawal = async (req: any, res: Response): Promise<void> =
       userAvatar,
       userRole,
       amount,
-      currency = 'USD',
+      currency = 'BDT',
       diamonds,
       paymentMethod,
       accountName,
@@ -372,7 +372,12 @@ export const createWithdrawal = async (req: any, res: Response): Promise<void> =
       return;
     }
 
-    // 1000 Beans = $1.00 USD (or equivalent)
+    // The legacy conversion is denominated in USD; other currencies must
+    // provide the bean amount instead of treating their fiat value as USD.
+    if (String(currency).trim().toUpperCase() !== 'USD' && !(Number(diamonds) > 0)) {
+      res.status(400).json({ success: false, message: 'Bean amount is required for non-USD withdrawals' });
+      return;
+    }
     const beansNeeded = Number(diamonds) || Math.round(Number(amount) * 1000);
 
     if (userDoc) {
