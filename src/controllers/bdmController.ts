@@ -9,7 +9,7 @@ import { WalletTransaction } from '../models/WalletTransaction';
 import { Setting } from '../models/Setting';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
-import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
+import { getRequestBaseUrl, isStorageConfigured, uploadToStorage } from '../config/storage';
 
 const DEFAULT_BDM_TARGET_REGIONS = [
   'South Asia',
@@ -82,31 +82,39 @@ const generate6DigitBDMId = async (): Promise<string> => {
  * GET /api/bdm/eligible-users
  */
 export const getEligibleBDMUsers = asyncHandler(async (_req: Request, res: Response) => {
+  const agencies = await Agency.find({ status: 'approved' })
+    .populate('ownerId', 'userId username fullName email phone country status isPhoneVerified isEmailVerified verificationStatus')
+    .sort({ createdAt: -1 });
+
   const existingBDMs = await BDM.find().select('userId');
-  const existingUserIds = existingBDMs.map((b) => b.userId?.toString()).filter(Boolean);
+  const existingUserIds = new Set(existingBDMs.map((b) => b.userId?.toString()).filter(Boolean));
+  const seenOwnerIds = new Set<string>();
 
-  const users = await User.find({
-    status: { $ne: 'banned' },
-  })
-    .select('_id userId username fullName email phone country isPhoneVerified isEmailVerified verificationStatus')
-    .sort({ createdAt: -1 })
-    .limit(100);
+  const list = agencies
+    .filter((agency) => {
+      const owner = agency.ownerId as any;
+      if (!owner || owner.status === 'banned') return false;
+      const ownerIdStr = owner._id ? owner._id.toString() : agency.ownerId.toString();
+      if (existingUserIds.has(ownerIdStr) || seenOwnerIds.has(ownerIdStr)) return false;
+      seenOwnerIds.add(ownerIdStr);
+      return true;
+    })
+    .map((agency) => {
+      const u = agency.ownerId as any;
+      return {
+        userId: u._id ? u._id.toString() : agency.ownerId.toString(),
+        userNumericId: u.userId ? String(u.userId) : '',
+        name: u.fullName || u.username || 'Agency Owner',
+        username: u.username,
+        email: u.email || '',
+        phone: u.phone || '',
+        whatsapp: u.phone || '',
+        country: u.country || 'Bangladesh',
+        isVerified: u.verificationStatus === 'verified' || u.isPhoneVerified || u.isEmailVerified,
+      };
+    });
 
-  const filteredUsers = users.filter((u: any) => !existingUserIds.includes(u._id.toString()));
-
-  const list = filteredUsers.map((u: any) => ({
-    userId: u._id.toString(),
-    userNumericId: u.userId ? String(u.userId) : '',
-    name: u.fullName || u.username || 'User',
-    username: u.username,
-    email: u.email || '',
-    phone: u.phone || '',
-    whatsapp: u.phone || '',
-    country: u.country || 'Bangladesh',
-    isVerified: u.verificationStatus === 'verified' || u.isPhoneVerified || u.isEmailVerified,
-  }));
-
-  return responses.ok(res, 'Eligible users for BDM retrieved successfully', list);
+  return responses.ok(res, 'Eligible agency owners for BDM retrieved successfully', list);
 });
 
 /**
@@ -229,6 +237,16 @@ export const createBDM = asyncHandler(async (req: Request, res: Response) => {
     return responses.badRequest(res, 'A BDM with this ID already exists');
   }
 
+  // Enforce approved Agency Owner assignment when linked to a user
+  if (userId) {
+    const approvedAgency = await Agency.findOne({ ownerId: userId, status: 'approved' });
+    if (!approvedAgency) {
+      return responses.badRequest(res, 'Only approved Agency Owners can be assigned as BDM');
+    }
+  }
+
+  const targetStatus = status || 'active';
+
   const bdm = new BDM({
     bdmId: generatedBDMId,
     code: code || generatedBDMId,
@@ -245,10 +263,20 @@ export const createBDM = asyncHandler(async (req: Request, res: Response) => {
     totalBDs: Number(totalBDs) || 0,
     totalAgencies: Number(totalAgencies) || 0,
     totalRevenue: Number(totalRevenue) || 0,
-    status: status || 'active',
+    status: targetStatus,
   });
 
   await bdm.save();
+
+  if (userId) {
+    const isActive = targetStatus === 'active';
+    await User.findByIdAndUpdate(userId, {
+      isBDM: isActive,
+      bdmStatus: isActive ? 'approved' : targetStatus === 'suspended' ? 'rejected' : 'pending',
+    });
+    req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(userId), { isBDM: isActive });
+  }
+
   return responses.created(res, 'BDM created successfully', bdm);
 });
 
@@ -297,6 +325,14 @@ export const updateBDMStatus = asyncHandler(async (req: Request, res: Response) 
   if (!bdm) {
     return responses.notFound(res, 'BDM not found');
   }
+  if (bdm.userId) {
+    const isActive = status === 'active';
+    await User.findByIdAndUpdate(bdm.userId, {
+      isBDM: isActive,
+      bdmStatus: isActive ? 'approved' : status === 'suspended' ? 'rejected' : 'pending',
+    });
+    req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(bdm.userId), { isBDM: isActive });
+  }
   return responses.ok(res, `BDM status updated to ${status}`, bdm);
 });
 
@@ -307,6 +343,13 @@ export const deleteBDM = asyncHandler(async (req: Request, res: Response) => {
   const bdm = await BDM.findByIdAndDelete(req.params.id);
   if (!bdm) {
     return responses.notFound(res, 'BDM not found');
+  }
+  if (bdm.userId) {
+    await User.findByIdAndUpdate(bdm.userId, {
+      isBDM: false,
+      bdmStatus: 'none',
+    });
+    req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(bdm.userId), { isBDM: false });
   }
   return responses.ok(res, 'BDM deleted successfully');
 });
@@ -758,10 +801,10 @@ export const updateMyBDMSettings = asyncHandler(async (req: any, res: Response) 
   const avatarFile = files?.avatar?.[0];
 
   if (logoFile) {
-    if (!isCloudinaryConfigured()) {
-      return responses.serverError(res, 'Cloudinary is not configured on server for BDM logo upload');
+    if (!isStorageConfigured()) {
+      return responses.serverError(res, 'Media storage is not configured on server for BDM logo upload');
     }
-    const uploaded = await uploadToCloudinary(logoFile, 'bdm_logos');
+    const uploaded = await uploadToStorage(logoFile, 'bdm_logos', [], getRequestBaseUrl(req));
     bdm.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
   } else if (typeof logo === 'string' && logo.trim().length > 0) {
     bdm.logo = logo.trim();
@@ -769,10 +812,10 @@ export const updateMyBDMSettings = asyncHandler(async (req: any, res: Response) 
 
   let updatedAvatar: string | undefined;
   if (avatarFile) {
-    if (!isCloudinaryConfigured()) {
-      return responses.serverError(res, 'Cloudinary is not configured on server for BDM profile photo upload');
+    if (!isStorageConfigured()) {
+      return responses.serverError(res, 'Media storage is not configured on server for BDM profile photo upload');
     }
-    const uploadedAvatar = await uploadToCloudinary(avatarFile, 'avatars');
+    const uploadedAvatar = await uploadToStorage(avatarFile, 'avatars', [], getRequestBaseUrl(req));
     updatedAvatar = uploadedAvatar.optimizedUrl || uploadedAvatar.secureUrl || uploadedAvatar.url;
     await User.findByIdAndUpdate(userId, { avatar: updatedAvatar });
   }

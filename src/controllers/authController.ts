@@ -12,6 +12,7 @@ import { WalletTransaction } from '../models/WalletTransaction';
 import { Report } from '../models/Report';
 import { Message } from '../models/Message';
 import { CoinSellerApplication } from '../models/CoinSellerApplication';
+import { CoinSeller } from '../models/CoinSeller';
 import { generateTokens } from '../utils/jwt';
 import { responses } from '../utils/response';
 import { calculateLevelFromExp } from '../utils/levelHelper';
@@ -114,6 +115,7 @@ export const userRegister = asyncHandler(async (req: Request, res: Response) => 
     level: 1,
     coins: 0,
     beans: 0,
+    loginCount: 1,
     followers: 0,
     following: 0,
     visited: 0,
@@ -215,6 +217,7 @@ export const userLogin = asyncHandler(async (req: Request, res: Response) => {
 
   // Update last active
   user.lastActive = new Date();
+  user.loginCount = (user.loginCount || 0) + 1;
   await user.save();
 
   // Generate tokens
@@ -467,6 +470,7 @@ export const googleLogin = asyncHandler(async (req: Request, res: Response) => {
       level: 1,
       coins: 0,
       beans: 0,
+      loginCount: 1,
       followers: 0,
       following: 0,
       visited: 0,
@@ -513,6 +517,7 @@ export const googleLogin = asyncHandler(async (req: Request, res: Response) => {
     }
 
     user.lastActive = new Date();
+    user.loginCount = (user.loginCount || 0) + 1;
     await user.save();
   }
 
@@ -750,13 +755,29 @@ export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
 
   // Check if approved coin seller (Strictly requires active approved agency ownership)
   if (userObj.isAgencyOwner && approvedAgency) {
-    const coinSellerApp = await CoinSellerApplication.findOne({
-      userId: user._id,
-      agencyCode: approvedAgency.agencyCode,
-      status: 'approved',
-    });
-    userObj.isCoinSeller = !!coinSellerApp;
-    userObj.coinSellerStatus = coinSellerApp ? 'approved' : 'none';
+    const [directCoinSeller, coinSellerApp] = await Promise.all([
+      CoinSeller.findOne({
+        $or: [
+          { userId: user._id },
+          { agencyId: approvedAgency._id },
+          ...(approvedAgency.agencyCode ? [{ agencyCode: approvedAgency.agencyCode }] : []),
+        ],
+        status: 'active',
+      }),
+      CoinSellerApplication.findOne({
+        userId: user._id,
+        agencyCode: approvedAgency.agencyCode,
+        status: 'approved',
+      }),
+    ]);
+    const isSeller = Boolean(directCoinSeller || coinSellerApp);
+    userObj.isCoinSeller = isSeller;
+    userObj.coinSellerStatus = isSeller ? 'approved' : 'none';
+    if (user.isCoinSeller !== isSeller || user.coinSellerStatus !== userObj.coinSellerStatus) {
+      user.isCoinSeller = isSeller;
+      user.coinSellerStatus = userObj.coinSellerStatus;
+      await user.save();
+    }
   } else {
     userObj.isCoinSeller = false;
     userObj.coinSellerStatus = 'none';
@@ -802,10 +823,12 @@ export const getCurrentUser = asyncHandler(async (req: any, res: Response) => {
  * GET CURRENT ADMIN
  */
 export const getCurrentAdmin = asyncHandler(async (req: any, res: Response) => {
-  const admin = await Admin.findById(req.user?.id);
+  const admin = await Admin.findById(req.user?.id) || await Staff.findById(req.user?.id);
   if (!admin) {
     return responses.notFound(res, 'Admin not found');
   }
+
+  if (admin.status !== 'active') return responses.unauthorized(res, 'Your portal account is unavailable');
 
   return responses.ok(res, 'Admin fetched successfully', admin);
 });
@@ -1330,11 +1353,28 @@ export const submitHostVerification = asyncHandler(async (req: any, res: Respons
 
   if (verificationMethod === 'guided_face_video') {
     try {
-      if (typeof faceVideoUrl !== 'string' || new URL(faceVideoUrl).protocol !== 'https:') {
+      const videoUri = typeof faceVideoUrl === 'string' ? new URL(faceVideoUrl) : null;
+      const isSecureUrl = videoUri?.protocol === 'https:';
+      const isDevelopmentHttpUrl = process.env.NODE_ENV !== 'production' && videoUri?.protocol === 'http:';
+      if (!videoUri || !videoUri.hostname || (!isSecureUrl && !isDevelopmentHttpUrl)) {
         return responses.badRequest(res, 'Upload your face recording before submitting verification.');
       }
     } catch {
       return responses.badRequest(res, 'Upload your face recording before submitting verification.');
+    }
+
+    const requiredSteps = ['center_face', 'turn_left', 'turn_right'];
+    const submittedSteps = Array.isArray(livenessPassedSteps)
+      ? livenessPassedSteps.filter((step: unknown): step is string => typeof step === 'string')
+      : [];
+    const normalizedSteps = [...new Set(submittedSteps)];
+    const score = Number(livenessScore);
+    if (
+      normalizedSteps.length !== requiredSteps.length ||
+      !requiredSteps.every((step) => normalizedSteps.includes(step)) ||
+      !Number.isFinite(score) || score < 0 || score > 100
+    ) {
+      return responses.badRequest(res, 'Complete all face and head-turn challenges before submitting verification.');
     }
   }
 
@@ -1449,6 +1489,10 @@ export const adminApproveVerification = asyncHandler(async (req: any, res: Respo
     return responses.notFound(res, 'User not found');
   }
 
+  if (user.verificationStatus !== 'pending' && user.verificationStatus !== 'rejected' && user.verificationStatus !== 'verified') {
+    return responses.badRequest(res, 'This user has no verification request to approve.');
+  }
+
   user.isVerifiedHost = true;
   user.verificationStatus = 'verified';
   user.verifiedDate = new Date();
@@ -1456,7 +1500,12 @@ export const adminApproveVerification = asyncHandler(async (req: any, res: Respo
 
   await user.save();
 
-  return responses.ok(res, `Host verification approved for ${user.username || user.fullName}`);
+  return responses.ok(res, `Host verification approved for ${user.username || user.fullName}`, {
+    status: user.verificationStatus,
+    isVerifiedHost: user.isVerifiedHost,
+    verifiedDate: user.verifiedDate,
+    userId: user._id,
+  });
 });
 
 /**
@@ -1472,13 +1521,48 @@ export const adminRejectVerification = asyncHandler(async (req: any, res: Respon
     return responses.notFound(res, 'User not found');
   }
 
+  if (user.verificationStatus !== 'pending') {
+    return responses.badRequest(res, 'Only pending verification requests can be rejected.');
+  }
+
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) {
+    return responses.badRequest(res, 'Enter a rejection reason of 1 to 500 characters.');
+  }
+
   user.isVerifiedHost = false;
   user.verificationStatus = 'rejected';
-  user.verificationRejectReason = reason;
+  user.verificationRejectReason = reason.trim();
 
   await user.save();
 
-  return responses.ok(res, `Host verification rejected for ${user.username || user.fullName}`);
+  return responses.ok(res, `Host verification rejected for ${user.username || user.fullName}`, {
+    status: user.verificationStatus,
+    isVerifiedHost: user.isVerifiedHost,
+    rejectReason: user.verificationRejectReason,
+    userId: user._id,
+  });
+});
+
+/** ADMIN: REVOKE AN EXISTING VERIFIED HOST BADGE */
+export const adminRevokeVerification = asyncHandler(async (req: any, res: Response) => {
+  const { id } = req.params;
+  const user = await User.findById(id);
+  if (!user) return responses.notFound(res, 'User not found');
+  if (!user.isVerifiedHost && user.verificationStatus !== 'verified') {
+    return responses.badRequest(res, 'This user does not have verified host status.');
+  }
+
+  user.isVerifiedHost = false;
+  user.verificationStatus = 'unverified';
+  user.verifiedDate = undefined;
+  user.verificationRejectReason = 'Unverified by Admin';
+  await user.save();
+
+  return responses.ok(res, `Verified host badge revoked for ${user.username || user.fullName}`, {
+    status: user.verificationStatus,
+    isVerifiedHost: user.isVerifiedHost,
+    userId: user._id,
+  });
 });
 
 /**

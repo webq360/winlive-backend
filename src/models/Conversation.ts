@@ -26,6 +26,7 @@ export interface IConversation extends Document {
   flag?: string;
   isOfficial?: boolean;
   mutedBy?: string[];
+  clearedFor?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -101,6 +102,10 @@ const ConversationSchema = new Schema<IConversation>(
       default: false,
     },
     mutedBy: {
+      type: [String],
+      default: [],
+    },
+    clearedFor: {
       type: [String],
       default: [],
     },

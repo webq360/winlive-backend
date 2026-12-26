@@ -4,6 +4,7 @@ export interface IBanner extends Document {
   title: string;
   image: string;
   targetPage: string;
+  targetPages?: string[];
   position: string;
   actionType: 'url' | 'room' | 'recharge' | 'game' | 'profile' | 'none';
   actionValue?: string;
@@ -32,6 +33,11 @@ const bannerSchema = new Schema<IBanner>(
     targetPage: {
       type: String,
       default: 'home_live',
+      index: true,
+    },
+    targetPages: {
+      type: [String],
+      default: undefined,
       index: true,
     },
     position: {

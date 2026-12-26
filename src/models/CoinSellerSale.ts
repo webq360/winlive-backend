@@ -9,6 +9,7 @@ export interface ICoinSellerSale extends Document {
   recipientAvatar?: string;
   coinAmount: number;
   sellPrice: number;
+  currency?: string;
   paymentMethod: string;
   transactionId?: string;
   createdAt: Date;
@@ -51,6 +52,7 @@ const coinSellerSaleSchema = new Schema<ICoinSellerSale>(
       required: true,
       min: 1,
     },
+    currency: { type: String, uppercase: true, trim: true },
     sellPrice: {
       type: Number,
       required: true,

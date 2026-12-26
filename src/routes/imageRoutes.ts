@@ -2,17 +2,19 @@ import { Router, Request, Response } from 'express';
 import { authMiddleware, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
 import {
-  isCloudinaryConfigured,
-  uploadToCloudinary,
-  uploadBase64ToCloudinary,
-  deleteFromCloudinary,
-} from '../config/cloudinary';
+  getActiveStorageProvider,
+  getRequestBaseUrl,
+  isStorageConfigured,
+  uploadToStorage,
+  uploadBase64ToStorage,
+  deleteFromStorage,
+} from '../config/storage';
 
 const router = Router();
 
 /**
  * Generic single image upload (profile avatar, gifts, categories, banners, reactions, moments, etc.)
- * Directly streamed to Cloudinary CDN with automatic WebP/AVIF auto-format & auto-quality optimization
+ * Stored by the active media provider and returned as a public upload URL.
  * POST /api/images/upload
  */
 async function handleImageUpload(req: Request, res: Response, fixedFolder?: string): Promise<void> {
@@ -24,42 +26,42 @@ async function handleImageUpload(req: Request, res: Response, fixedFolder?: stri
 
     const folder = fixedFolder ?? req.body?.folder ?? 'general';
 
-    if (!isCloudinaryConfigured()) {
+    if (!isStorageConfigured()) {
       res.status(500).json({
         success: false,
-        message: 'Cloudinary configuration is missing on server',
+        message: 'Media storage configuration is missing on server',
       });
       return;
     }
 
-    const cloudResult = await uploadToCloudinary(req.file, folder);
+    const storageResult = await uploadToStorage(req.file, folder, [], getRequestBaseUrl(req));
     const isAgencyLogo = folder === 'agencies' || String(folder).startsWith('agencies/');
     const primaryUrl = isAgencyLogo
-      ? cloudResult.optimizedUrl || cloudResult.secureUrl
-      : cloudResult.secureUrl || cloudResult.optimizedUrl;
+      ? storageResult.optimizedUrl || storageResult.secureUrl
+      : storageResult.secureUrl || storageResult.optimizedUrl;
 
-    console.log(`☁️ [Cloudinary] Image uploaded and optimized: ${cloudResult.optimizedUrl}`);
+    console.log(`[${storageResult.provider}] Media uploaded: ${primaryUrl}`);
 
     res.json({
       success: true,
-      message: 'Image uploaded and optimized successfully via Cloudinary',
+      message: `Media uploaded successfully via ${storageResult.provider}`,
       data: {
         filename: req.file.originalname || `upload_${Date.now()}`,
         url: primaryUrl,
-        secureUrl: cloudResult.secureUrl,
-        optimizedUrl: cloudResult.optimizedUrl,
-        thumbnailUrl: cloudResult.thumbnailUrl,
-        publicId: cloudResult.publicId,
-        format: cloudResult.format,
-        width: cloudResult.width,
-        height: cloudResult.height,
-        size: cloudResult.bytes,
-        folder: cloudResult.folder,
-        provider: 'cloudinary',
+        secureUrl: storageResult.secureUrl,
+        optimizedUrl: storageResult.optimizedUrl,
+        thumbnailUrl: storageResult.thumbnailUrl,
+        publicId: storageResult.publicId,
+        format: storageResult.format,
+        width: storageResult.width,
+        height: storageResult.height,
+        size: storageResult.bytes,
+        folder: storageResult.folder,
+        provider: storageResult.provider,
       },
     });
   } catch (error: any) {
-    console.error('❌ Error uploading image to Cloudinary:', error);
+    console.error('Error uploading media:', error);
     res.status(500).json({ success: false, message: error.message || 'Image upload failed' });
   }
 }
@@ -114,7 +116,7 @@ router.post('/upload-multiple', authMiddleware as any, uploadImage.array('images
     const uploadedImages: any[] = [];
 
     for (const file of files) {
-      const cloudResult = await uploadToCloudinary(file, folder);
+      const cloudResult = await uploadToStorage(file, folder, [], getRequestBaseUrl(req));
       uploadedImages.push({
         filename: file.originalname,
         url: cloudResult.secureUrl || cloudResult.optimizedUrl,
@@ -126,13 +128,13 @@ router.post('/upload-multiple', authMiddleware as any, uploadImage.array('images
         height: cloudResult.height,
         size: cloudResult.bytes,
         folder: cloudResult.folder,
-        provider: 'cloudinary',
+        provider: cloudResult.provider,
       });
     }
 
     res.json({
       success: true,
-      message: `${uploadedImages.length} images uploaded and optimized successfully via Cloudinary`,
+      message: `${uploadedImages.length} images uploaded and optimized successfully via ${getActiveStorageProvider() || 'storage'}`,
       data: uploadedImages,
     });
   } catch (error: any) {
@@ -154,7 +156,7 @@ router.post('/upload-base64', authMiddleware as any, async (req: Request, res: R
       return;
     }
 
-    const cloudResult = await uploadBase64ToCloudinary(image, folder);
+    const cloudResult = await uploadBase64ToStorage(image, folder, [], getRequestBaseUrl(req));
     const isAgencyLogo = folder === 'agencies' || String(folder).startsWith('agencies/');
     const primaryUrl = isAgencyLogo
       ? cloudResult.optimizedUrl || cloudResult.secureUrl
@@ -162,7 +164,7 @@ router.post('/upload-base64', authMiddleware as any, async (req: Request, res: R
 
     res.json({
       success: true,
-      message: 'Base64 image uploaded and optimized via Cloudinary',
+      message: `Base64 image uploaded and optimized via ${cloudResult.provider}`,
       data: {
         url: primaryUrl,
         secureUrl: cloudResult.secureUrl,
@@ -174,7 +176,7 @@ router.post('/upload-base64', authMiddleware as any, async (req: Request, res: R
         height: cloudResult.height,
         size: cloudResult.bytes,
         folder: cloudResult.folder,
-        provider: 'cloudinary',
+        provider: cloudResult.provider,
       },
     });
   } catch (error: any) {
@@ -196,11 +198,11 @@ router.post('/upload/room/:roomId', authMiddleware as any, uploadImage.single('i
       return;
     }
 
-    const cloudResult = await uploadToCloudinary(req.file, 'rooms');
+    const cloudResult = await uploadToStorage(req.file, 'rooms', [], getRequestBaseUrl(req));
 
     res.json({
       success: true,
-      message: 'Room cover uploaded and optimized via Cloudinary',
+      message: `Room cover uploaded and optimized via ${cloudResult.provider}`,
       data: {
         filename: req.file.originalname,
         url: cloudResult.secureUrl || cloudResult.optimizedUrl,
@@ -208,7 +210,7 @@ router.post('/upload/room/:roomId', authMiddleware as any, uploadImage.single('i
         thumbnailUrl: cloudResult.thumbnailUrl,
         publicId: cloudResult.publicId,
         roomId,
-        provider: 'cloudinary',
+        provider: cloudResult.provider,
       },
     });
   } catch (error: any) {
@@ -230,13 +232,13 @@ router.post('/upload/user/:userId', authMiddleware as any, uploadImage.single('i
       return;
     }
 
-    const cloudResult = await uploadToCloudinary(req.file, 'users', [
+    const cloudResult = await uploadToStorage(req.file, 'users', [
       { width: 400, height: 400, crop: 'fill', gravity: 'face' },
-    ]);
+    ], getRequestBaseUrl(req));
 
     res.json({
       success: true,
-      message: 'User avatar uploaded and optimized via Cloudinary',
+      message: `User avatar uploaded and optimized via ${cloudResult.provider}`,
       data: {
         filename: req.file.originalname,
         url: cloudResult.secureUrl || cloudResult.optimizedUrl,
@@ -244,7 +246,7 @@ router.post('/upload/user/:userId', authMiddleware as any, uploadImage.single('i
         thumbnailUrl: cloudResult.thumbnailUrl,
         publicId: cloudResult.publicId,
         userId,
-        provider: 'cloudinary',
+        provider: cloudResult.provider,
       },
     });
   } catch (error: any) {
@@ -266,21 +268,21 @@ router.post('/upload/agency/:agencyId', authMiddleware as any, uploadImage.singl
       return;
     }
 
-    if (!isCloudinaryConfigured()) {
+    if (!isStorageConfigured()) {
       res.status(500).json({
         success: false,
-        message: 'Cloudinary configuration is missing on server',
+        message: 'Media storage configuration is missing on server',
       });
       return;
     }
 
-    const cloudResult = await uploadToCloudinary(req.file, 'agencies');
+    const cloudResult = await uploadToStorage(req.file, 'agencies', [], getRequestBaseUrl(req));
 
-    console.log(`☁️ [Cloudinary] Agency logo uploaded & optimized (${agencyId}): ${cloudResult.optimizedUrl}`);
+    console.log(`☁️ [${cloudResult.provider}] Agency logo uploaded & optimized (${agencyId}): ${cloudResult.optimizedUrl}`);
 
     res.json({
       success: true,
-      message: 'Agency logo uploaded and optimized via Cloudinary',
+      message: `Agency logo uploaded and optimized via ${cloudResult.provider}`,
       data: {
         filename: req.file.originalname || `agency_${agencyId}_${Date.now()}`,
         url: cloudResult.optimizedUrl || cloudResult.secureUrl,
@@ -289,7 +291,7 @@ router.post('/upload/agency/:agencyId', authMiddleware as any, uploadImage.singl
         thumbnailUrl: cloudResult.thumbnailUrl,
         publicId: cloudResult.publicId,
         agencyId,
-        provider: 'cloudinary',
+        provider: cloudResult.provider,
       },
     });
   } catch (error: any) {
@@ -307,10 +309,10 @@ router.delete('/:filename', authMiddleware as any, adminOnly as any, async (req:
     const { filename } = req.params;
 
     const publicId = filename.startsWith('winlive/') ? filename : `winlive/${filename}`;
-    const deleted = await deleteFromCloudinary(publicId);
+    const deleted = await deleteFromStorage(publicId);
     res.json({
       success: deleted,
-      message: deleted ? 'Image deleted from Cloudinary' : 'Failed to delete from Cloudinary',
+      message: deleted ? 'Image deleted from storage' : 'Failed to delete from storage',
     });
   } catch (error: any) {
     console.error('❌ Error deleting image from Cloudinary:', error);

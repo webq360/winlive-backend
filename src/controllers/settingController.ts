@@ -1,13 +1,6 @@
 import { Request, Response } from 'express';
 import { Setting } from '../models/Setting';
-import { Currency } from '../models/Currency';
-
-async function getEconomyCurrency() {
-  const defaults = await Currency.find({ isDefault: true, status: 'active' }).select('currencyCode symbol').lean();
-  return defaults.length === 1
-    ? { economyCurrency: defaults[0].currencyCode, economyCurrencySymbol: defaults[0].symbol }
-    : { economyCurrency: null, economyCurrencySymbol: null };
-}
+import { getEconomyCurrency } from '../services/economyCurrency';
 
 /**
  * Get or initialize global system settings

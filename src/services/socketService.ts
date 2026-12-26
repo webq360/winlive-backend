@@ -384,17 +384,31 @@ export class SocketService {
           };
           let effect: ReturnType<typeof activeEntryEffect> = null;
           let avatar = effectiveAvatar;
-          if (socket.data.isAuthenticated && room?.settings?.entryEffect !== false &&
-              !recentEntryEffects.has(stateKey)) {
+          if (socket.data.isAuthenticated) {
             try {
               const joiningUser = await User.findById(effectiveUserId)
                 .select('avatar equippedEntryEffect inventory preferences.entryEffect preferences.showOwnEntryEffect')
                 .lean();
+              avatar = joiningUser?.avatar || effectiveAvatar || null;
               const publish = joiningUser?.preferences?.showOwnEntryEffect ??
                 joiningUser?.preferences?.entryEffect ?? true;
-              if (publish && joiningUser) {
-                effect = activeEntryEffect(joiningUser.equippedEntryEffect?.id, joiningUser.inventory);
-                avatar = joiningUser.avatar || null;
+              if (publish && joiningUser && room?.settings?.entryEffect !== false &&
+                  !recentEntryEffects.has(stateKey)) {
+                const equipped = joiningUser.equippedEntryEffect;
+                const inventory = [...(joiningUser.inventory ?? [])];
+                if (equipped?.id && !inventory.some(item => item.itemId === equipped.id)) {
+                  inventory.push({
+                    itemId: equipped.id,
+                    name: equipped.name || 'Entry effect',
+                    category: 'entry_effect',
+                    image: equipped.image || '',
+                    previewUrl: equipped.previewUrl || '',
+                    entryMedia: equipped.entryMedia,
+                    purchasedAt: new Date(),
+                    expiresAt: null,
+                  });
+                }
+                effect = activeEntryEffect(equipped?.id, inventory);
               }
               if (effect) {
                 const currentRoom = await Room.findById(room?._id).select('settings.entryEffect status').lean();
@@ -422,10 +436,12 @@ export class SocketService {
             recentEntryEffects.add(stateKey);
             const cooldown = setTimeout(() => recentEntryEffects.delete(stateKey), 20_000);
             cooldown.unref();
-            this.io.to(roomId).emit('room-entry-effect', {
-              ...event, effect, expiresAt: new Date(joinedAt.getTime() + 90_000).toISOString(),
-            });
           }
+          // Always publish the entry event. The client renders a lightweight
+          // default animation when the joining user has no equipped effect.
+          this.io.to(roomId).emit('room-entry-effect', {
+            ...event, effect, expiresAt: new Date(joinedAt.getTime() + 90_000).toISOString(),
+          });
 
           Room.updateOne(
             { roomId },
@@ -1682,6 +1698,11 @@ export class SocketService {
     if (socketId) this.io.to(socketId).emit('home-counters-changed');
   }
 
+  public emitUserStatusUpdated(userId: string, payload?: Record<string, unknown>) {
+    const socketId = userSockets.get(String(userId));
+    if (socketId) this.io.to(socketId).emit('user-status-updated', payload || {});
+  }
+
   private queueHomeRoomStats(roomId: string, stats: Record<string, unknown>) {
     if (!this.io.sockets.adapter.rooms.get('feed:home-chat')?.size) return;
     this.homeRoomStats.set(roomId, { ...this.homeRoomStats.get(roomId), ...stats, roomId });
@@ -1748,7 +1769,11 @@ export class SocketService {
 
     if (messageData.recipientId) {
       const recipientSocket = userSockets.get(String(messageData.recipientId));
-      if (recipientSocket) {
+      // A recipient who is already in this conversation room received the
+      // room broadcast above. Sending a second targeted copy caused duplicate
+      // alerts and duplicate client events while the chat was open.
+      const conversationSockets = this.io.sockets.adapter.rooms.get(conversationId);
+      if (recipientSocket && !conversationSockets?.has(recipientSocket)) {
         this.io.to(recipientSocket).emit('direct-message', messageData);
         this.io.to(recipientSocket).emit('new-message', messageData);
         this.io.to(recipientSocket).emit('receive_message', messageData);

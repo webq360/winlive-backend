@@ -3,6 +3,10 @@ import { Banner } from '../models/Banner';
 import { Popup } from '../models/Popup';
 import { Song } from '../models/Song';
 import { Badge } from '../models/Badge';
+import { User } from '../models/User';
+import { Level } from '../models/Level';
+import { WalletTransaction } from '../models/WalletTransaction';
+import { calculateLevelFromExp } from '../utils/levelHelper';
 import { popupDestinations, popupDestinationByValue, popupDestinationValues, popupStoreCategories } from '../constants/popupDestinations';
 
 /* ==========================================================================
@@ -18,7 +22,9 @@ export const getBanners = async (req: Request, res: Response): Promise<void> => 
     if (pageTarget && pageTarget !== 'all') {
       query.$or = [
         { targetPage: pageTarget },
+        { targetPages: pageTarget },
         { targetPage: 'all' },
+        { targetPages: 'all' },
         { position: pageTarget },
       ];
     }
@@ -70,6 +76,7 @@ export const createBanner = async (req: Request, res: Response): Promise<void> =
       title,
       image,
       targetPage = 'home_live',
+      targetPages,
       position = 'hero',
       actionType = 'none',
       actionValue = '',
@@ -88,11 +95,16 @@ export const createBanner = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
+    const normalizedPages = Array.isArray(targetPages) && targetPages.length > 0
+      ? Array.from(new Set(targetPages.map((p: unknown) => String(p).trim()).filter(Boolean)))
+      : [String(targetPage || 'home_live').trim()];
+
     const count = await Banner.countDocuments();
     const banner = new Banner({
       title: title.trim(),
       image: image.trim(),
-      targetPage,
+      targetPage: normalizedPages[0] || 'home_live',
+      targetPages: normalizedPages,
       position,
       actionType,
       actionValue: actionValue ? actionValue.trim() : '',
@@ -123,6 +135,20 @@ export const updateBanner = async (req: Request, res: Response): Promise<void> =
     if (updateData.title) updateData.title = updateData.title.trim();
     if (updateData.image) updateData.image = updateData.image.trim();
     if (updateData.actionValue !== undefined) updateData.actionValue = updateData.actionValue.trim();
+
+    if (Array.isArray(updateData.targetPages) && updateData.targetPages.length > 0) {
+      const normalizedPages = Array.from(
+        new Set(updateData.targetPages.map((p: unknown) => String(p).trim()).filter(Boolean))
+      );
+      if (normalizedPages.length > 0) {
+        updateData.targetPages = normalizedPages;
+        updateData.targetPage = normalizedPages[0];
+      }
+    } else if (typeof updateData.targetPage === 'string' && updateData.targetPage.trim()) {
+      const primary = updateData.targetPage.trim();
+      updateData.targetPage = primary;
+      updateData.targetPages = [primary];
+    }
 
     const banner = await Banner.findByIdAndUpdate(req.params.id, updateData, { new: true });
     if (!banner) {
@@ -746,6 +772,190 @@ export const getBadges = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
+/** Return active badges with unlock state calculated for the authenticated user. */
+export const getMyBadges = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
+
+    const user = await User.findById(userId).select('wealthExp charmExp coins beans loginCount unlockedBadgeIds equippedBadgeIds');
+    if (!user) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+
+    const [badges, wealthLevels, charmLevels, wealthProgress, charmProgress, giftStats, rechargeStats] = await Promise.all([
+      Badge.find({ status: 'active' }).sort({ order: 1, createdAt: -1 }),
+      Level.find({ type: 'wealth', status: 'active' }).sort({ order: 1, coin: 1 }),
+      Level.find({ type: 'charm', status: 'active' }).sort({ order: 1, coin: 1 }),
+      calculateLevelFromExp(user.wealthExp || 0, 'wealth'),
+      calculateLevelFromExp(user.charmExp || 0, 'charm'),
+      WalletTransaction.aggregate([
+        { $match: { userId: user._id, transactionType: 'gift_receive', walletType: 'bean', status: 'completed' } },
+        {
+          $group: {
+            _id: null,
+            receiveTimes: { $sum: 1 },
+            giftCount: {
+              $sum: {
+                $convert: {
+                  input: '$metadata.quantity',
+                  to: 'double',
+                  onError: 1,
+                  onNull: 1,
+                },
+              },
+            },
+            beansReceived: { $sum: '$amount' },
+          },
+        },
+      ]),
+      WalletTransaction.aggregate([
+        { $match: { userId: user._id, transactionType: 'recharge', walletType: 'coin', status: 'completed' } },
+        { $count: 'rechargeTimes' },
+      ]),
+    ]);
+
+    const currentLevelByType = {
+      wealth: wealthProgress.currentLevel?._id?.toString(),
+      charm: charmProgress.currentLevel?._id?.toString(),
+    };
+    const totals = giftStats[0] || { receiveTimes: 0, giftCount: 0, beansReceived: 0 };
+    const completedRechargeTimes = Number(rechargeStats[0]?.rechargeTimes) || 0;
+    const previouslyUnlocked = new Set((user.unlockedBadgeIds || []).map((id) => id.toString()));
+    const equippedIds = new Set((user.equippedBadgeIds || []).map((id) => id.toString()));
+    const newlyUnlocked: string[] = [];
+    const formatted = badges.map((badge) => {
+      const type = badge.levelType === 'charm' ? 'charm' : 'wealth';
+      const levels = type === 'charm' ? charmLevels : wealthLevels;
+      const currentLevelId = currentLevelByType[type];
+      const currentRank = levels.findIndex((level) => level._id.toString() === currentLevelId);
+      let requiredRank = levels.findIndex(
+        (level) => level.name.trim().toLowerCase() === (badge.level || '').trim().toLowerCase(),
+      );
+      if (requiredRank < 0) {
+        const legacyLevelNumber = (badge.level || '').match(/^lv\.?\s*(\d+)$/i)?.[1];
+        if (legacyLevelNumber) {
+          const levelNumber = Number(legacyLevelNumber);
+          requiredRank = levels.findIndex((level) => Number(level.order) === levelNumber);
+          if (requiredRank < 0 && levelNumber > 0 && levelNumber <= levels.length) {
+            requiredRank = levelNumber - 1;
+          }
+        }
+      }
+      const criterionType = badge.criterionType || 'level';
+      let currentValue = 0;
+      let targetValue = Math.max(1, Number(badge.targetCount) || 1);
+      let requirementLabel = '';
+
+      if (criterionType === 'level') {
+        currentValue = currentRank + 1;
+        targetValue = requiredRank + 1;
+        requirementLabel = `Reach ${type === 'wealth' ? 'Wealth' : 'Charm'} level ${badge.level}`;
+      } else if (criterionType === 'coin_balance') {
+        currentValue = Number(user.coins) || 0;
+        requirementLabel = `Keep at least ${targetValue} coins in your wallet`;
+      } else if (criterionType === 'bean_balance') {
+        currentValue = Number(user.beans) || 0;
+        requirementLabel = `Keep at least ${targetValue} beans in your wallet`;
+      } else if (criterionType === 'gift_count') {
+        currentValue = Number(totals.giftCount) || 0;
+        requirementLabel = `Receive ${targetValue} gifts`;
+      } else if (criterionType === 'gift_receive_times') {
+        currentValue = Number(totals.receiveTimes) || 0;
+        requirementLabel = `Receive gifts ${targetValue} times`;
+      } else if (criterionType === 'gift_received_beans') {
+        currentValue = Number(totals.beansReceived) || 0;
+        requirementLabel = `Receive ${targetValue} beans from gifts`;
+      } else if (criterionType === 'recharge_times') {
+        currentValue = completedRechargeTimes;
+        requirementLabel = `Recharge ${targetValue} times`;
+      } else if (criterionType === 'login_count') {
+        currentValue = Number(user.loginCount) || 0;
+        requirementLabel = `Log in ${targetValue} times`;
+      }
+
+      const metRequirement = targetValue > 0 && currentValue >= targetValue;
+      const alreadyUnlocked = previouslyUnlocked.has(badge._id.toString());
+      const isUnlocked = alreadyUnlocked || metRequirement;
+      if (metRequirement && !alreadyUnlocked) newlyUnlocked.push(badge._id.toString());
+
+      return {
+        ...badge.toObject(),
+        id: badge._id.toString(),
+        criterionType,
+        isEquipped: equippedIds.has(badge._id.toString()),
+        isUnlocked,
+        isAchieved: isUnlocked,
+        unlocked: isUnlocked,
+        targetCount: targetValue,
+        unlockedCount: Math.min(currentValue, targetValue),
+        currentValue,
+        progress: isUnlocked ? 1 : (targetValue > 0 ? Math.min(1, currentValue / targetValue) : 0),
+        requirementLabel,
+        currentLevel: currentRank >= 0 ? levels[currentRank].name : null,
+      };
+    });
+
+    if (newlyUnlocked.length > 0) {
+      await User.updateOne(
+        { _id: user._id },
+        { $addToSet: { unlockedBadgeIds: { $each: newlyUnlocked } } },
+      );
+    }
+
+    res.status(200).json({ success: true, data: formatted });
+  } catch (error: any) {
+    console.error('Error fetching user badges:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateMyEquippedBadges = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
+
+    const requested = req.body?.badgeIds;
+    if (!Array.isArray(requested) || requested.length > 3) {
+      res.status(400).json({ success: false, message: 'Choose up to 3 badges to equip' });
+      return;
+    }
+
+    const badgeIds = [...new Set(requested.map((id: unknown) => String(id).trim()).filter(Boolean))];
+    if (badgeIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
+      res.status(400).json({ success: false, message: 'One or more badge IDs are invalid' });
+      return;
+    }
+
+    const user = await User.findById(userId).select('unlockedBadgeIds');
+    if (!user) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+
+    const unlockedIds = new Set((user.unlockedBadgeIds || []).map((id) => id.toString()));
+    const activeBadges = await Badge.find({ _id: { $in: badgeIds }, status: 'active' }).select('_id');
+    const validIds = new Set(activeBadges.map((badge) => badge._id.toString()));
+    if (badgeIds.some((id) => !unlockedIds.has(id) || !validIds.has(id))) {
+      res.status(400).json({ success: false, message: 'Only active, unlocked badges can be equipped' });
+      return;
+    }
+
+    await User.updateOne({ _id: user._id }, { $set: { equippedBadgeIds: badgeIds } });
+    res.status(200).json({ success: true, data: { badgeIds } });
+  } catch (error: any) {
+    console.error('Error updating equipped badges:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 export const getBadgeById = async (req: Request, res: Response): Promise<void> => {
   try {
     const badge = await Badge.findById(req.params.id);
@@ -767,7 +977,7 @@ export const getBadgeById = async (req: Request, res: Response): Promise<void> =
 
 export const createBadge = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, icon, description, category, level, order, status, targetCount } = req.body;
+    const { name, icon, description, category, criterionType, levelType, level, order, status, targetCount } = req.body;
 
     if (!name || !icon) {
       res.status(400).json({ success: false, message: 'Name and icon are required' });
@@ -779,6 +989,8 @@ export const createBadge = async (req: Request, res: Response): Promise<void> =>
       icon,
       description: description || '',
       category: category || 'achievement',
+      criterionType: criterionType || 'level',
+      levelType: levelType === 'charm' ? 'charm' : 'wealth',
       level: level || 'Lv.1',
       order: order !== undefined ? Number(order) : 0,
       status: status || 'active',
@@ -803,7 +1015,7 @@ export const createBadge = async (req: Request, res: Response): Promise<void> =>
 
 export const updateBadge = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, icon, description, category, level, order, status, targetCount } = req.body;
+    const { name, icon, description, category, criterionType, levelType, level, order, status, targetCount } = req.body;
 
     const badge = await Badge.findById(req.params.id);
     if (!badge) {
@@ -815,6 +1027,8 @@ export const updateBadge = async (req: Request, res: Response): Promise<void> =>
     if (icon !== undefined) badge.icon = icon;
     if (description !== undefined) badge.description = description;
     if (category !== undefined) badge.category = category;
+    if (criterionType !== undefined) badge.criterionType = criterionType;
+    if (levelType !== undefined) badge.levelType = levelType === 'charm' ? 'charm' : 'wealth';
     if (level !== undefined) badge.level = level;
     if (order !== undefined) badge.order = Number(order);
     if (status !== undefined) badge.status = status;

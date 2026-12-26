@@ -24,7 +24,6 @@ import {
   getSellingHistory,
   getBuyingHistory,
   getCoinSellerSaleRate,
-  updateCoinSellerSaleRate,
   getPublicCoinSellers,
 } from '../controllers/coinSellerController';
 import { authMiddleware, adminOnly, adminOrEmployeePermission } from '../middleware/auth';
@@ -35,7 +34,9 @@ const router = Router();
 router.get('/packages', getCoinSellerPackages);
 router.get('/public', getPublicCoinSellers);
 router.get('/sale-rate', getCoinSellerSaleRate);
-router.put('/sale-rate', authMiddleware as any, adminOnly as any, updateCoinSellerSaleRate);
+router.put('/sale-rate', authMiddleware as any, adminOnly as any, (_req, res) => {
+  res.status(405).set('Allow', 'GET').json({ success: false, message: 'Manage coin pricing in Settings.' });
+});
 router.post('/deposit-request', authMiddleware, submitCoinSellerDepositRequest);
 router.get('/lookup-user/:id', authMiddleware, lookupRecipientUser);
 router.post('/record-sale', authMiddleware, recordCoinSale);

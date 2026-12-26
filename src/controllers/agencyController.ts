@@ -11,7 +11,7 @@ import { SalaryTier } from '../models/SalaryTier';
 import { WalletTransaction } from '../models/WalletTransaction';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
-import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
+import { getRequestBaseUrl, isStorageConfigured, uploadToStorage } from '../config/storage';
 import { getBatchHostsLast7DaysGiftIncome } from '../utils/hostSalaryHelper';
 import {
   getGlobalAgencySupportPolicy,
@@ -830,18 +830,18 @@ export const updateMyAgencySettings = asyncHandler(async (req: any, res: Respons
 
   // Handle Agency Logo file upload (Multipart -> Cloudinary optimized) or base64 / URL string
   if (req.file) {
-    if (!isCloudinaryConfigured()) {
-      return responses.serverError(res, 'Cloudinary is not configured on server for agency logo upload');
+    if (!isStorageConfigured()) {
+      return responses.serverError(res, 'Media storage is not configured on server for agency logo upload');
     }
-    const uploaded = await uploadToCloudinary(req.file, 'agencies');
+    const uploaded = await uploadToStorage(req.file, 'agencies', [], getRequestBaseUrl(req));
     agency.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
   } else if (typeof logo === 'string' && logo.trim().length > 0) {
     const cleanLogo = logo.trim();
     if (cleanLogo.startsWith('data:image/')) {
-      if (!isCloudinaryConfigured()) {
-        return responses.serverError(res, 'Cloudinary is not configured on server for agency logo upload');
+      if (!isStorageConfigured()) {
+        return responses.serverError(res, 'Media storage is not configured on server for agency logo upload');
       }
-      const uploaded = await uploadToCloudinary(cleanLogo, 'agencies');
+      const uploaded = await uploadToStorage(cleanLogo, 'agencies', [], getRequestBaseUrl(req));
       agency.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
     } else {
       agency.logo = cleanLogo;
@@ -1340,8 +1340,8 @@ export const updateAdminAgency = asyncHandler(async (req: Request, res: Response
   if (experience !== undefined) agency.experience = experience.trim();
   if (typeof logo === 'string' && logo.trim().length > 0) {
     const cleanLogo = logo.trim();
-    if (cleanLogo.startsWith('data:image/') && isCloudinaryConfigured()) {
-      const uploaded = await uploadToCloudinary(cleanLogo, 'agencies');
+    if (cleanLogo.startsWith('data:image/') && isStorageConfigured()) {
+      const uploaded = await uploadToStorage(cleanLogo, 'agencies', [], getRequestBaseUrl(req));
       agency.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
     } else {
       agency.logo = cleanLogo;
@@ -1542,7 +1542,13 @@ export const approveHostJoinRequest = asyncHandler(async (req: any, res: Respons
   }
 
   user.agencyJoinStatus = 'approved';
+  user.isHost = true;
+  user.hostStatus = 'active';
   user.isVerifiedHost = true;
+  user.verificationStatus = 'verified';
+  user.verifiedDate = user.verifiedDate || new Date();
+  user.verifiedRealName = user.verifiedRealName || user.fullName || user.username;
+  user.verificationRejectReason = undefined;
   user.hostApplicationStatus = 'approved';
   await user.save();
 
@@ -1640,6 +1646,8 @@ export const removeHostFromAgency = asyncHandler(async (req: any, res: Response)
   user.agencyJoinStatus = 'none';
   user.agencyJoinDate = undefined;
   user.hostApplicationStatus = 'none';
+  user.isHost = false;
+  user.hostStatus = undefined;
   await user.save();
 
   if (previousAgencyCode) {

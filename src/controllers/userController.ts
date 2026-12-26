@@ -753,6 +753,9 @@ export const deleteAdminHost = async (req: Request, res: Response) => {
     user.isHost = false;
     user.hostApplicationStatus = 'none';
     user.hostStatus = undefined;
+    user.isVerifiedHost = false;
+    user.verificationStatus = 'unverified';
+    user.verifiedDate = undefined;
     user.agencyJoinStatus = 'none';
     user.agencyCode = undefined;
     user.agencyName = undefined;
@@ -790,6 +793,202 @@ export const deleteAdminHost = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     return responses.serverError(res, error.message || 'Failed to remove host');
+  }
+};
+
+/** Search non-host users that can be assigned to the host program by an admin. */
+export const getAdminHostCandidates = async (req: Request, res: Response) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    if (search.length < 2) {
+      return responses.ok(res, 'Enter at least two characters to search users', { users: [] });
+    }
+
+    const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const searchRegex = new RegExp(escapedSearch, 'i');
+    const query: any = {
+      $and: [
+        { $nor: [{ isHost: true }, { hostApplicationStatus: 'approved' }, { agencyJoinStatus: 'approved' }] },
+        {
+          $or: [
+            { username: searchRegex },
+            { fullName: searchRegex },
+            { email: searchRegex },
+            { userDisplayId: searchRegex },
+            ...(!Number.isNaN(Number(search)) ? [{ userId: Number(search) }] : []),
+          ],
+        },
+      ],
+    };
+    const users = await User.find(query)
+      .select('_id userId userDisplayId username fullName avatar email country status')
+      .sort({ createdAt: -1 })
+      .limit(12)
+      .lean();
+
+    return responses.ok(res, 'Host candidates retrieved', {
+      users: users.map((user: any) => ({
+        id: user._id.toString(),
+        userId: user.userId,
+        userDisplayId: user.userDisplayId,
+        username: user.username,
+        fullName: user.fullName || user.username,
+        avatar: user.avatar || null,
+        email: user.email || '',
+        country: user.country || '',
+        status: user.status || 'active',
+      })),
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to search host candidates');
+  }
+};
+
+/** Assign any existing user to the host program and enable the verified-host badge. */
+export const assignAdminHost = async (req: Request, res: Response) => {
+  try {
+    const identifier = String(req.body?.userId || req.body?.id || '').trim();
+    if (!identifier) return responses.badRequest(res, 'Select a user to assign as host.');
+
+    let user: any = null;
+    if (mongoose.Types.ObjectId.isValid(identifier)) user = await User.findById(identifier);
+    if (!user && !Number.isNaN(Number(identifier))) user = await User.findOne({ userId: Number(identifier) });
+    if (!user) user = await User.findOne({ username: identifier });
+    if (!user) return responses.notFound(res, 'User not found');
+    if (user.isHost || user.hostApplicationStatus === 'approved' || user.agencyJoinStatus === 'approved') {
+      return responses.badRequest(res, 'This user is already assigned as a host.');
+    }
+
+    const agencyCode = typeof req.body?.agencyCode === 'string' ? req.body.agencyCode.trim().toUpperCase() : '';
+    if (!agencyCode) return responses.badRequest(res, 'Select an approved agency for this host.');
+    const agency = await Agency.findOne({ agencyCode, status: 'approved' });
+    if (!agency) return responses.badRequest(res, 'The selected agency is not approved or no longer available.');
+
+    const roomName = typeof req.body?.roomName === 'string' ? req.body.roomName.trim() : '';
+    if (roomName.length > 80) return responses.badRequest(res, 'Party room name cannot exceed 80 characters.');
+    user.isHost = true;
+    user.hostStatus = 'active';
+    user.hostApplicationStatus = 'approved';
+    user.agencyCode = agency.agencyCode;
+    user.agencyName = agency.agencyName;
+    user.agencyLogo = agency.logo || undefined;
+    user.agencyJoinStatus = 'approved';
+    user.agencyJoinDate = new Date();
+    user.isVerifiedHost = true;
+    user.verificationStatus = 'verified';
+    user.verifiedDate = user.verifiedDate || new Date();
+    user.verifiedRealName = user.verifiedRealName || user.fullName || user.username;
+    user.verificationRejectReason = undefined;
+    if (roomName) user.hostMetrics = { ...(user.hostMetrics || {}), roomName };
+    await user.save();
+
+    const agencyHostCount = await User.countDocuments({ agencyCode: agency.agencyCode, agencyJoinStatus: 'approved' });
+    await Agency.updateOne({ _id: agency._id }, { $set: { totalHosts: agencyHostCount } });
+
+    return responses.ok(res, 'User assigned as host successfully', {
+      id: user._id.toString(),
+      userId: user.userId,
+      isHost: user.isHost,
+      hostStatus: user.hostStatus,
+      hostApplicationStatus: user.hostApplicationStatus,
+      agencyCode: user.agencyCode,
+      agencyName: user.agencyName,
+      agencyJoinStatus: user.agencyJoinStatus,
+      isVerifiedHost: user.isVerifiedHost,
+      verificationStatus: user.verificationStatus,
+      verifiedDate: user.verifiedDate,
+      partyRoomName: user.hostMetrics?.roomName || `${user.fullName || user.username}'s Party Room`,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to assign host');
+  }
+};
+
+/** Update host access and optional party room name. */
+export const updateAdminHost = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = await User.findOne({
+      $or: [
+        mongoose.Types.ObjectId.isValid(id) ? { _id: id } : null,
+        { userId: !Number.isNaN(Number(id)) ? Number(id) : -1 },
+        { username: id },
+      ].filter(Boolean) as any[],
+    });
+    if (!user) return responses.notFound(res, 'User not found');
+
+    const hostStatus = req.body?.hostStatus;
+    if (hostStatus !== undefined && !['active', 'inactive'].includes(hostStatus)) {
+      return responses.badRequest(res, 'Host access must be active or inactive.');
+    }
+    if (typeof req.body?.roomName === 'string' && req.body.roomName.trim().length > 80) {
+      return responses.badRequest(res, 'Party room name cannot exceed 80 characters.');
+    }
+
+    const previousAgencyCode = user.agencyCode;
+    const wasApprovedInAgency = user.agencyJoinStatus === 'approved';
+    let targetAgency: any = null;
+    if (typeof req.body?.agencyCode === 'string' && req.body.agencyCode.trim()) {
+      targetAgency = await Agency.findOne({ agencyCode: req.body.agencyCode.trim().toUpperCase(), status: 'approved' });
+      if (!targetAgency) return responses.badRequest(res, 'The selected agency is not approved or no longer available.');
+    }
+
+    if (hostStatus === 'active' && !targetAgency) {
+      if (!user.agencyCode) return responses.badRequest(res, 'Select an approved agency before activating this host.');
+      targetAgency = await Agency.findOne({ agencyCode: user.agencyCode, status: 'approved' });
+      if (!targetAgency) return responses.badRequest(res, 'Select an approved agency before activating this host.');
+    }
+
+    user.isHost = hostStatus ? hostStatus === 'active' : user.isHost === true;
+    user.hostStatus = hostStatus || user.hostStatus || (user.isHost ? 'active' : 'inactive');
+    user.hostApplicationStatus = 'approved';
+    if (targetAgency) {
+      user.agencyCode = targetAgency.agencyCode;
+      user.agencyName = targetAgency.agencyName;
+      user.agencyLogo = targetAgency.logo || undefined;
+      user.agencyJoinStatus = user.isHost ? 'approved' : 'none';
+      user.agencyJoinDate = user.agencyJoinDate || new Date();
+    } else if (!user.isHost && user.agencyJoinStatus === 'approved') {
+      user.agencyJoinStatus = 'none';
+    }
+    if (user.isHost) {
+      user.isVerifiedHost = true;
+      user.verificationStatus = 'verified';
+      user.verifiedDate = user.verifiedDate || new Date();
+      user.verifiedRealName = user.verifiedRealName || user.fullName || user.username;
+      user.verificationRejectReason = undefined;
+    } else {
+      user.isVerifiedHost = false;
+      user.verificationStatus = 'unverified';
+      user.verifiedDate = undefined;
+    }
+    if (typeof req.body?.roomName === 'string') {
+      user.hostMetrics = { ...(user.hostMetrics || {}), roomName: req.body.roomName.trim() };
+    }
+    await user.save();
+
+    const agencyCodesToRefresh = new Set<string>();
+    if (wasApprovedInAgency && previousAgencyCode) agencyCodesToRefresh.add(previousAgencyCode);
+    if (user.agencyJoinStatus === 'approved' && user.agencyCode) agencyCodesToRefresh.add(user.agencyCode);
+    await Promise.all([...agencyCodesToRefresh].map(async (agencyCode) => {
+      const totalHosts = await User.countDocuments({ agencyCode, agencyJoinStatus: 'approved' });
+      await Agency.updateOne({ agencyCode }, { $set: { totalHosts } });
+    }));
+
+    return responses.ok(res, 'Host details updated successfully', {
+      id: user._id.toString(),
+      userId: user.userId,
+      isHost: user.isHost,
+      hostStatus: user.hostStatus,
+      isVerifiedHost: user.isVerifiedHost,
+      verificationStatus: user.verificationStatus,
+      agencyCode: user.agencyCode,
+      agencyName: user.agencyName,
+      agencyJoinStatus: user.agencyJoinStatus,
+      partyRoomName: user.hostMetrics?.roomName || `${user.fullName || user.username}'s Party Room`,
+    });
+  } catch (error: any) {
+    return responses.serverError(res, error.message || 'Failed to update host');
   }
 };
 
@@ -902,6 +1101,8 @@ export const getAdminHosts = async (req: Request, res: Response) => {
         totalEarnings: u.coins || u.beans || 0,
         status: u.status || 'active',
         agencyJoinStatus: u.agencyJoinStatus || 'none',
+        isHost: u.isHost === true,
+        hostStatus: u.hostStatus || (u.isHost ? 'active' : 'inactive'),
         isVerifiedHost: u.isVerifiedHost || false,
         country: u.country || 'Bangladesh',
         joinedDate: u.agencyJoinDate || u.joinedDate || u.createdAt,

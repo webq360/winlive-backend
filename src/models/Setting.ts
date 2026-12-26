@@ -1,5 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export const DEFAULT_COIN_PRICE = 0.01;
+
 export interface ISetting extends Document {
   // Coin pricing & limits
   coinBaseAmount: number; // e.g. 10 units of the admin default currency
@@ -7,7 +9,6 @@ export interface ISetting extends Document {
   coinDefaultPrice: number; // Price per coin: coinBaseAmount / coinBaseCoins (e.g. 0.01)
   minCoinBuyAmount: number; // Minimum purchase amount in the admin default currency (e.g. 1.00)
   minCoinBuyCoins: number; // Minimum coins to buy (e.g. 100)
-  coinSellerUserSaleRate?: number; // BDT per 1 Coin when Coin Seller sells to Users (e.g. 0.10)
 
   // Bean pricing & limits
   beanBaseAmount: number; // e.g. 10 units of the admin default currency
@@ -71,7 +72,7 @@ const SettingSchema: Schema = new Schema(
     },
     coinDefaultPrice: {
       type: Number,
-      default: 0.01,
+      default: DEFAULT_COIN_PRICE,
       min: 0.000001,
     },
     minCoinBuyAmount: {
@@ -210,12 +211,6 @@ const SettingSchema: Schema = new Schema(
       type: [String],
       default: ['South Asia', 'Southeast Asia', 'Middle East', 'Europe', 'North America', 'Global'],
     },
-    coinSellerUserSaleRate: {
-      type: Number,
-      default: 0.10,
-      min: 0,
-    },
-
     // Security
     twoFactorAuth: {
       type: Boolean,

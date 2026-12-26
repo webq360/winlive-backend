@@ -555,17 +555,18 @@ function calculateMyRank(rankingList: any[], userId: string): any {
  */
 async function buildRankingsPreview() {
   // Check active voice/live rooms to indicate live presence
-  let activeRooms: any[] = [];
-  try {
-    activeRooms = await Room.find({ status: 'active' }).select('_id hostId title').lean();
-  } catch (_) {}
+  const startDate = getStartDate('daily');
+  const [activeRooms, richRankings, pkRankings] = await Promise.all([
+    Room.find({ status: 'active' }).select('_id hostId title').lean().catch(() => []),
+    aggregateRichRankings(startDate),
+    aggregatePkRankings(startDate),
+  ]);
   const liveHostMap = new Map<string, string>();
   activeRooms.forEach((r: any) => {
     if (r.hostId) liveHostMap.set(r.hostId.toString(), r._id.toString());
   });
 
   // Top 3 Rich Gifters
-  const richRankings = await aggregateRichRankings(getStartDate('daily'));
   const richTop3 = richRankings.slice(0, 3).map((item) => ({
     rank: item.rank,
     userId: item.userId,
@@ -583,7 +584,6 @@ async function buildRankingsPreview() {
   }));
 
   // Top 3 PK Battle Stars (Dynamically from real database hosts & PK stars)
-  const pkRankings = await aggregatePkRankings(getStartDate('daily'));
   const pkTop3 = pkRankings.slice(0, 3).map((item) => ({
     rank: item.rank,
     userId: item.userId,

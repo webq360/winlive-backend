@@ -18,7 +18,7 @@ import { Setting } from '../models/Setting';
 import { verifyAccessToken } from '../utils/jwt';
 import { calculateLevelFromExp } from '../utils/levelHelper';
 import mongoose from 'mongoose';
-import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
+import { getRequestBaseUrl, isStorageConfigured, uploadToStorage } from '../config/storage';
 import { getImageUrl } from '../middleware/uploadMiddleware';
 import { recordHostWorkMinutes } from '../utils/hostWorkTracker';
 import {
@@ -57,7 +57,7 @@ async function roomWithFlameScore(room: IRoom) {
   const [flameScore, users] = await Promise.all([
     getRoomHostLifetimeBeans(room),
     User.find({ $or: [{ _id: { $in: objectIds } }, { userId: { $in: displayIds } }] })
-      .select('userId equippedFrame equippedSpecialBadge').lean(),
+      .select('userId country gender isVerifiedHost isHost isBD isBDM isAgencyOwner isCoinSeller equippedFrame equippedSpecialBadge').lean(),
   ]);
   const profiles = new Map(users.flatMap(user => [
     [String(user._id), user] as const, [String(user.userId), user] as const,
@@ -75,6 +75,14 @@ async function roomWithFlameScore(room: IRoom) {
     if (message.specialBadgeUrl === undefined) {
       message.specialBadgeUrl = profile.equippedSpecialBadge?.image ?? null;
     }
+    message.country ??= profile.country ?? null;
+    message.gender ??= profile.gender ?? null;
+    message.isVerified = message.isVerified === true || profile.isVerifiedHost === true;
+    message.isHost = message.isHost === true || String(message.userId) === hostId || profile.isHost === true;
+    message.isAgencyOwner = message.isAgencyOwner === true || profile.isAgencyOwner === true;
+    message.isCoinSeller = message.isCoinSeller === true || profile.isCoinSeller === true;
+    message.isBDM = message.isBDM === true || profile.isBDM === true;
+    message.isBD = message.isBD === true || profile.isBD === true;
   }
   return { ...data, flameScore };
 }
@@ -1419,20 +1427,20 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
 
     let finalImageUrl = '';
 
-    if (isCloudinaryConfigured()) {
+    if (isStorageConfigured()) {
       try {
-        const cloudResult = await uploadToCloudinary(req.file, 'rooms');
+        const cloudResult = await uploadToStorage(req.file, 'rooms', [], getRequestBaseUrl(req));
         finalImageUrl = cloudResult.secureUrl || cloudResult.optimizedUrl;
 
         room.image = finalImageUrl;
         await room.save();
         req.app.get('socketService')?.emitHomeFeedChanged('rooms');
 
-        console.log(`☁️ Room ${roomId} cover image uploaded via Cloudinary: ${finalImageUrl}`);
+        console.log(`☁️ Room ${roomId} cover image uploaded via ${cloudResult.provider}: ${finalImageUrl}`);
 
         res.json({
           success: true,
-          message: 'Room cover image uploaded and optimized via Cloudinary',
+          message: `Room cover image uploaded and optimized via ${cloudResult.provider}`,
           data: {
             roomId: room.roomId,
             url: finalImageUrl,
@@ -1441,7 +1449,7 @@ export const uploadRoomCoverImage = async (req: any, res: Response): Promise<voi
             publicId: cloudResult.publicId,
             imageFilename: req.file.originalname || `room_${Date.now()}`,
             size: cloudResult.bytes,
-            provider: 'cloudinary',
+            provider: cloudResult.provider,
           },
         });
         return;
@@ -1639,15 +1647,13 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
           },
         }).save({ session });
 
-        // 4. Credit Beans using the global live-gift Coin -> Bean rate configured
-        // in Admin > Economy & Conversion Rates. Salary tiers remain available for
-        // agency/BD/BDM commissions below, but never alter a recipient's gift earn.
+        // 4. Convert live-gift Coins to Beans, then apply the host's active
+        // /salary/hosts gift commission tier to the recipient payout.
         const economySetting = await Setting.findOne().select('giftCoinToBeanRate').lean();
         const giftCoinToBeanRate = Math.max(
           0.000001,
           Number(economySetting?.giftCoinToBeanRate ?? 0.6) || 0.6
         );
-        const beansPerRecipient = singleRecipientCoins > 0 ? Math.max(1, Math.floor(singleRecipientCoins * giftCoinToBeanRate)) : 0;
 
         let activeHostTiers: any[] = [];
         let activeAgencyTiers: any[] = [];
@@ -1688,9 +1694,14 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
               hostAgeDays,
             });
 
-            // Recipient earnings are dynamic and globally configured by Admin.
-            const hostCommissionPercent = matchedHostTier?.giftCommissionPercent ?? 60;
-            const beansToAdd = beansPerRecipient;
+            // Host gift earnings use the active admin-configured salary tier.
+            const hostCommissionPercent = Math.max(
+              0,
+              Math.min(100, Number(matchedHostTier?.giftCommissionPercent ?? 60)),
+            );
+            const beansToAdd = singleRecipientCoins > 0
+              ? Math.floor(singleRecipientCoins * giftCoinToBeanRate * hostCommissionPercent / 100)
+              : 0;
 
             const creditedUser = await User.findByIdAndUpdate(
               recipientUser._id,
@@ -1971,6 +1982,14 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
           id: requestId, user: senderName, userId: senderUserId, avatar: senderUser.avatar,
           avatarFrame: senderUser.equippedFrame?.image,
           specialBadgeUrl: senderUser.equippedSpecialBadge?.image ?? null,
+          country: senderUser.country ?? null,
+          gender: senderUser.gender ?? null,
+          isVerified: senderUser.isVerifiedHost === true,
+          isHost: String(senderUser._id) === roomHostId || senderUser.isHost === true,
+          isAgencyOwner: senderUser.isAgencyOwner === true,
+          isCoinSeller: senderUser.isCoinSeller === true,
+          isBDM: senderUser.isBDM === true,
+          isBD: senderUser.isBD === true,
           badge: 'Gifter', badgeType: 'diamond', time: date.toISOString(), createdAt: date,
           text: 'sent ' + iconText + giftName + quantityText + ' (' + totalCoinsToDeduct +
             ' Coins) to ' + targetDisplayStr + '!',
@@ -1998,13 +2017,18 @@ export const sendRoomGift = async (req: any, res: Response): Promise<void> => {
         }
         if (!targetSeatIndices.length && allRecipientIds.has(roomHostId)) targetSeatIndices.push(0);
         const stats = {
-          flameScore, topFans: updatedRoom.topFans, beansReceived: beansPerRecipient,
+          flameScore, topFans: updatedRoom.topFans,
+          beansReceived: [...beanCredits.values()].reduce((total, beans) => total + beans, 0),
           perSeatBeans, broadcastBeanEarnings, giftCoinToBeanRate,
         };
         return {
           event: {
             id: requestId, clientMessageId: requestId, senderName, senderAvatar: senderUser.avatar,
             avatarFrame: giftMessage.avatarFrame, specialBadgeUrl: giftMessage.specialBadgeUrl,
+            country: giftMessage.country, gender: giftMessage.gender,
+            isVerified: giftMessage.isVerified, isHost: giftMessage.isHost,
+            isAgencyOwner: giftMessage.isAgencyOwner, isCoinSeller: giftMessage.isCoinSeller,
+            isBDM: giftMessage.isBDM, isBD: giftMessage.isBD,
             senderId: senderUserId, recipientName: targetDisplayStr,
             recipientId: recipients.length === 1 ? recipients[0].id : null,
             recipientIds: [...allRecipientIds], targetSeatIndices, isAllMic, giftName, icon,

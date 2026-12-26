@@ -10,7 +10,7 @@ import { SalaryTier } from '../models/SalaryTier';
 import { WalletTransaction } from '../models/WalletTransaction';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
-import { isCloudinaryConfigured, uploadToCloudinary } from '../config/cloudinary';
+import { getRequestBaseUrl, isStorageConfigured, uploadToStorage } from '../config/storage';
 
 /**
  * USER: Submit BD Application
@@ -101,16 +101,36 @@ export const getMyBDApplication = asyncHandler(async (req: Request, res: Respons
   const user = await User.findById(userId);
   const application = await BDApplication.findOne({ userId }).sort({ submittedAt: -1 });
 
-  // If application was approved, but BD member was deleted or user.isBD is false
-  if (application && application.status === 'approved') {
-    const bd = await BD.findOne({ userId });
-    if (!bd || (user && !user.isBD)) {
-      await BDApplication.deleteMany({ userId });
-      if (user && (user.isBD || user.bdStatus !== 'none')) {
-        await User.findByIdAndUpdate(userId, { isBD: false, bdStatus: 'none' });
+  // Direct BD record created from Admin portal (even without a BDApplication)
+  const directBD = await BD.findOne({ userId }).sort({ createdAt: -1 });
+
+  if (directBD) {
+    if (directBD.status === 'active') {
+      if (!user || !user.isBD || user.bdStatus !== 'approved') {
+        await User.findByIdAndUpdate(userId, { isBD: true, bdStatus: 'approved' });
       }
-      return responses.ok(res, 'No application found', { application: null });
+      return responses.ok(res, 'BD application retrieved successfully', {
+        application: {
+          ...directBD.toObject(),
+          status: 'approved',
+        },
+      });
     }
+    return responses.ok(res, 'BD application retrieved successfully', {
+      application: {
+        ...directBD.toObject(),
+        status: directBD.status === 'suspended' ? 'rejected' : 'pending',
+      },
+    });
+  }
+
+  // If application was approved, but BD member was deleted
+  if (application && application.status === 'approved') {
+    await BDApplication.deleteMany({ userId });
+    if (user && (user.isBD || user.bdStatus !== 'none')) {
+      await User.findByIdAndUpdate(userId, { isBD: false, bdStatus: 'none' });
+    }
+    return responses.ok(res, 'No application found', { application: null });
   }
 
   if (!application) {
@@ -443,10 +463,10 @@ export const updateMyBDSettings = asyncHandler(async (req: any, res: Response) =
   const avatarFile = files?.avatar?.[0];
 
   if (logoFile) {
-    if (!isCloudinaryConfigured()) {
-      return responses.serverError(res, 'Cloudinary is not configured on server for BD logo upload');
+    if (!isStorageConfigured()) {
+      return responses.serverError(res, 'Media storage is not configured on server for BD logo upload');
     }
-    const uploaded = await uploadToCloudinary(logoFile, 'bd_logos');
+    const uploaded = await uploadToStorage(logoFile, 'bd_logos', [], getRequestBaseUrl(req));
     bd.logo = uploaded.optimizedUrl || uploaded.secureUrl || uploaded.url;
   } else if (typeof logo === 'string' && logo.trim().length > 0) {
     bd.logo = logo.trim();
@@ -454,10 +474,10 @@ export const updateMyBDSettings = asyncHandler(async (req: any, res: Response) =
 
   let updatedAvatar: string | undefined;
   if (avatarFile) {
-    if (!isCloudinaryConfigured()) {
-      return responses.serverError(res, 'Cloudinary is not configured on server for BD profile photo upload');
+    if (!isStorageConfigured()) {
+      return responses.serverError(res, 'Media storage is not configured on server for BD profile photo upload');
     }
-    const uploadedAvatar = await uploadToCloudinary(avatarFile, 'avatars');
+    const uploadedAvatar = await uploadToStorage(avatarFile, 'avatars', [], getRequestBaseUrl(req));
     updatedAvatar = uploadedAvatar.optimizedUrl || uploadedAvatar.secureUrl || uploadedAvatar.url;
     await User.findByIdAndUpdate(userId, { avatar: updatedAvatar });
   }
@@ -587,6 +607,7 @@ export const approveBDApplication = asyncHandler(async (req: Request, res: Respo
     isBD: true,
     bdStatus: 'approved',
   });
+  req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(application.userId), { isBD: true });
 
   // Ensure record in BD collection
   let bd = await BD.findOne({ userId: application.userId });
@@ -778,14 +799,30 @@ export const createBD = asyncHandler(async (req: Request, res: Response) => {
   }
   data.code = data.bdId;
 
+  // Enforce approved Agency Owner assignment when linked to a user
+  if (data.userId) {
+    const approvedAgency = await Agency.findOne({ ownerId: data.userId, status: 'approved' });
+    if (!approvedAgency) {
+      return responses.badRequest(res, 'Only approved Agency Owners can be assigned as BD');
+    }
+    if (!data.agencyId) data.agencyId = approvedAgency._id;
+    if (!data.agencyCode) data.agencyCode = approvedAgency.agencyCode;
+    if (!data.agencyName) data.agencyName = approvedAgency.agencyName;
+  }
+
+  const targetStatus = data.status || 'active';
+  data.status = targetStatus;
+
   const newBD = new BD(data);
   await newBD.save();
 
   if (data.userId) {
+    const isActive = targetStatus === 'active';
     await User.findByIdAndUpdate(data.userId, {
-      isBD: true,
-      bdStatus: 'approved',
+      isBD: isActive,
+      bdStatus: isActive ? 'approved' : targetStatus === 'suspended' ? 'rejected' : 'pending',
     });
+    req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(data.userId), { isBD: isActive });
   }
 
   return responses.created(res, 'BD created successfully', { bd: newBD });
@@ -825,10 +862,12 @@ export const updateBDStatus = asyncHandler(async (req: Request, res: Response) =
   }
 
   if (updated.userId) {
+    const isActive = status === 'active';
     await User.findByIdAndUpdate(updated.userId, {
-      isBD: status === 'active',
-      bdStatus: status === 'active' ? 'approved' : status === 'suspended' ? 'rejected' : 'pending',
+      isBD: isActive,
+      bdStatus: isActive ? 'approved' : status === 'suspended' ? 'rejected' : 'pending',
     });
+    req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(updated.userId), { isBD: isActive });
   }
 
   return responses.ok(res, 'BD status updated successfully', { bd: updated });
@@ -849,6 +888,7 @@ export const deleteBD = asyncHandler(async (req: Request, res: Response) => {
     });
     // Clean up any BD applications for this user so they can apply afresh
     await BDApplication.deleteMany({ userId: bd.userId });
+    req.app?.get?.('socketService')?.emitUserStatusUpdated?.(String(bd.userId), { isBD: false });
   }
 
   await BD.findByIdAndDelete(id);

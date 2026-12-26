@@ -25,6 +25,7 @@ export interface IMessage extends Document {
   };
   read: boolean;
   status?: 'sent' | 'delivered' | 'read';
+  hiddenFor?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -92,6 +93,11 @@ const MessageSchema = new Schema<IMessage>(
       type: String,
       enum: ['sent', 'delivered', 'read'],
       default: 'sent',
+    },
+    // Per-user chat clearing keeps the other participant's history intact.
+    hiddenFor: {
+      type: [String],
+      default: [],
     },
   },
   {

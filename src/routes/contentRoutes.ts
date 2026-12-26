@@ -24,6 +24,8 @@ import {
   toggleSongStatus,
   trackSongPlay,
   getBadges,
+  getMyBadges,
+  updateMyEquippedBadges,
   getBadgeById,
   createBadge,
   updateBadge,
@@ -31,7 +33,7 @@ import {
   toggleBadgeStatus,
 } from '../controllers/contentController';
 
-import { authMiddleware, adminOrEmployeePermission } from '../middleware/auth';
+import { authMiddleware, adminOrEmployeePermission, userOnly } from '../middleware/auth';
 
 const router = Router();
 
@@ -69,6 +71,8 @@ router.post('/songs/:id/play', trackSongPlay);
 
 // Badge routes
 router.get('/employee/badges', authMiddleware, adminOrEmployeePermission('badges', 'view'), getBadges);
+router.get('/badges/me', authMiddleware, userOnly, getMyBadges);
+router.put('/badges/me/equipped', authMiddleware, userOnly, updateMyEquippedBadges);
 router.get('/badges', getBadges);
 router.get('/badges/:id', getBadgeById);
 router.post('/badges', authMiddleware, adminOrEmployeePermission('badges', 'create'), createBadge);

@@ -5,7 +5,9 @@ export interface IBadge extends Document {
   icon: string;
   description: string;
   category: 'achievement' | 'honor' | 'activity' | 'special';
+  levelType?: 'wealth' | 'charm';
   level: string;
+  criterionType: 'level' | 'coin_balance' | 'bean_balance' | 'gift_count' | 'gift_receive_times' | 'gift_received_beans' | 'recharge_times' | 'login_count';
   order: number;
   status: 'active' | 'inactive';
   targetCount?: number;
@@ -39,10 +41,22 @@ const badgeSchema = new Schema<IBadge>(
       default: 'achievement',
       index: true,
     },
+    levelType: {
+      type: String,
+      enum: ['wealth', 'charm'],
+      default: 'wealth',
+      index: true,
+    },
     level: {
       type: String,
       default: 'Lv.1',
       trim: true,
+    },
+    criterionType: {
+      type: String,
+      enum: ['level', 'coin_balance', 'bean_balance', 'gift_count', 'gift_receive_times', 'gift_received_beans', 'recharge_times', 'login_count'],
+      default: 'level',
+      index: true,
     },
     order: {
       type: Number,

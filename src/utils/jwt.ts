@@ -54,7 +54,8 @@ export const verifyRoomGrant = (
  */
 export const generateAccessToken = (payload: TokenPayload): string => {
   const options: SignOptions = {
-    expiresIn: (process.env.JWT_EXPIRE || '7d') as any,
+    expiresIn: (payload.type === 'employee' || ['admin', 'superadmin', 'moderator'].includes(payload.role)
+      ? '24h' : (process.env.JWT_EXPIRE || '7d')) as any,
   };
   return jwt.sign(payload, getJwtSecret(), options);
 };
@@ -65,7 +66,8 @@ export const generateAccessToken = (payload: TokenPayload): string => {
 export const generateRefreshToken = (payload: TokenPayload): string => {
   const refreshPayload = { ...payload, type: 'refresh' };
   const options: SignOptions = {
-    expiresIn: (process.env.REFRESH_TOKEN_EXPIRE || '30d') as any,
+    expiresIn: (payload.type === 'employee' || ['admin', 'superadmin', 'moderator'].includes(payload.role)
+      ? '24h' : (process.env.REFRESH_TOKEN_EXPIRE || '30d')) as any,
   };
   return jwt.sign(refreshPayload, getRefreshSecret(), options);
 };
@@ -85,7 +87,12 @@ export const generateTokens = (payload: TokenPayload) => {
  */
 export const verifyAccessToken = (token: string): IJWTPayload => {
   try {
-    return jwt.verify(token, getJwtSecret()) as IJWTPayload;
+    const payload = jwt.verify(token, getJwtSecret()) as IJWTPayload & jwt.JwtPayload;
+    if (payload.type === 'employee' || ['admin', 'superadmin', 'moderator'].includes(payload.role)) {
+      // Also cap previously issued, longer-lived portal tokens. Activity cannot renew this deadline.
+      if (!payload.iat || Date.now() >= (payload.iat + 86400) * 1000) throw new Error('Portal session expired');
+    }
+    return payload;
   } catch (error) {
     throw new Error('Invalid or expired token');
   }

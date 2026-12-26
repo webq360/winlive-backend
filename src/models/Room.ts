@@ -38,7 +38,13 @@ export interface IRoomMessage {
   avatar?: string | null;
   avatarFrame?: string | null;
   specialBadgeUrl?: string | null;
+  country?: string | null;
   gender?: string | null;
+  isHost?: boolean;
+  isAgencyOwner?: boolean;
+  isCoinSeller?: boolean;
+  isBDM?: boolean;
+  isBD?: boolean;
   badge?: string | null;
   badgeType?: string | null;
   isVerified?: boolean;
@@ -243,7 +249,13 @@ const RoomMessageSchema = new Schema<IRoomMessage>(
     avatar: { type: String },
     avatarFrame: { type: String, default: null },
     specialBadgeUrl: { type: String, default: undefined },
+    country: { type: String, default: null },
     gender: { type: String, default: null },
+    isHost: { type: Boolean, default: false },
+    isAgencyOwner: { type: Boolean, default: false },
+    isCoinSeller: { type: Boolean, default: false },
+    isBDM: { type: Boolean, default: false },
+    isBD: { type: Boolean, default: false },
     badge: { type: String, default: null },
     badgeType: { type: String, default: 'star' },
     isVerified: { type: Boolean, default: false },

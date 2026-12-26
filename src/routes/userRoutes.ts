@@ -11,6 +11,9 @@ import {
   updateUserCoins,
   deleteUser,
   deleteAdminHost,
+  getAdminHostCandidates,
+  assignAdminHost,
+  updateAdminHost,
   toggleFollowUser,
   getUserContributors,
   getUserRelations,
@@ -58,6 +61,9 @@ router.patch('/employee/:id/coins', authMiddleware, adminOrEmployeePermission('u
 router.post('/employee/:id/change-password', authMiddleware, adminOrEmployeePermission('users', 'edit'), changeUserPassword);
 router.delete('/employee/:id', authMiddleware, adminOrEmployeePermission('users', 'delete'), deleteUser);
 router.get('/hosts', authMiddleware, adminOrEmployeePermission('hosts', 'view'), getAdminHosts);
+router.get('/hosts/candidates', authMiddleware, adminOrEmployeePermission('hosts', 'create'), getAdminHostCandidates);
+router.post('/hosts', authMiddleware, adminOrEmployeePermission('hosts', 'create'), assignAdminHost);
+router.patch('/hosts/:id', authMiddleware, adminOrEmployeePermission('hosts', 'edit'), updateAdminHost);
 router.delete('/hosts/:id', authMiddleware, adminOrEmployeePermission('hosts', 'delete'), deleteAdminHost);
 router.get('/me/blocked', authMiddleware as any, getMyBlockedUsers);
 router.get('/:id', optionalAuth, getUserById);

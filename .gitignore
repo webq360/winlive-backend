@@ -41,6 +41,7 @@ coverage/
 
 # Misc
 .cache/
+.local/
 temp/
 tmp/
 

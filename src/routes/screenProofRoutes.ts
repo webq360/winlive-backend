@@ -1,10 +1,9 @@
 import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
 import mongoose from 'mongoose';
-import { v2 as cloudinary, type UploadApiResponse } from 'cloudinary';
 import { authMiddleware, adminOnly } from '../middleware/auth';
 import { uploadImage } from '../middleware/uploadMiddleware';
-import { isCloudinaryConfigured } from '../config/cloudinary';
+import { deleteFromLocal, uploadToLocal } from '../config/localStorage';
+import { getRequestBaseUrl, isStorageConfigured } from '../config/storage';
 import { Room } from '../models/Room';
 import { User } from '../models/User';
 import ScreenProof from '../models/ScreenProof';
@@ -33,7 +32,7 @@ router.post('/:kind/rooms/:roomId/authorize', authMiddleware, async (req: Authen
     if (!room || String(room.host) !== uploader) {
       return res.status(403).json({ success: false, message: 'Only the host can record this room.' });
     }
-    if (!isCloudinaryConfigured()) return res.status(503).json({ success: false, message: 'Recording storage is unavailable.' });
+    if (!isStorageConfigured()) return res.status(503).json({ success: false, message: 'Recording storage is unavailable.' });
     if (kind === 'live-video' && (!room.isLive || !room.startedAt)) {
       return res.status(409).json({ success: false, message: 'This livestream is no longer active.' });
     }
@@ -64,7 +63,7 @@ router.post('/:kind/rooms/:roomId', authMiddleware, async (req: AuthenticatedReq
     if (await ScreenProof.exists(key)) return res.json({ success: true });
     const originalHost = String(room.host) === uploader ? null : await User.findById(uploader).select('fullName username').lean();
     const hostName = originalHost?.fullName ?? originalHost?.username ?? (String(room.host) === uploader ? room.hostInfo?.name : undefined);
-    if (!isCloudinaryConfigured()) {
+    if (!isStorageConfigured()) {
       return res.status(503).json({ success: false, message: 'Recording storage is unavailable.' });
     }
     uploadImage.single('video')(req, res, error => {
@@ -73,20 +72,18 @@ router.post('/:kind/rooms/:roomId', authMiddleware, async (req: AuthenticatedReq
         if (!req.file?.buffer?.length || !['video/mp4', 'video/webm', 'video/quicktime'].includes(req.file.mimetype)) {
           return res.status(400).json({ success: false, message: 'Upload an MP4, WebM or MOV video.' });
         }
-        const asset = await new Promise<UploadApiResponse>((resolve, reject) => {
-          cloudinary.uploader.upload_stream({
-            resource_type: 'video', type: 'authenticated', folder: 'winlive/screen-proofs',
-            public_id: randomUUID(), overwrite: false, allowed_formats: ['mp4', 'webm', 'mov'],
-          }, (uploadError, result) => uploadError || !result ? reject(uploadError || new Error('Upload failed')) : resolve(result))
-            .end(req.file!.buffer);
-        });
+        const uploaded = await uploadToLocal(req.file, 'screen-proofs', getRequestBaseUrl(req));
         try {
           await ScreenProof.create({
-            ...key, roomTitle: room.title, hostName, publicId: asset.public_id,
-            format: asset.format, bytes: asset.bytes, durationSeconds: asset.duration,
+            ...key,
+            roomTitle: room.title,
+            hostName,
+            publicId: uploaded.publicId,
+            format: uploaded.format,
+            bytes: uploaded.bytes,
           });
         } catch (saveError) {
-          await cloudinary.uploader.destroy(asset.public_id, { resource_type: 'video', type: 'authenticated' });
+          await deleteFromLocal(uploaded.publicId);
           if ((saveError as { code?: number }).code === 11000) return res.json({ success: true });
           throw saveError;
         }
@@ -122,9 +119,8 @@ router.get('/:kind/:id/playback', authMiddleware, adminOnly, async (req, res, ne
   try {
     const record = await ScreenProof.findOne({ kind, _id: id }).select('+publicId').lean();
     if (!record) return res.status(404).json({ success: false, message: 'Recording not found.' });
-    const url = cloudinary.utils.private_download_url(record.publicId, record.format, {
-      resource_type: 'video', type: 'authenticated', expires_at: Math.floor(Date.now() / 1000) + 600, attachment: false,
-    });
+    const cleanKey = record.publicId.replace(/^winlive\//, '').replace(/^\/+/, '');
+    const url = `${getRequestBaseUrl(req)}/uploads/${cleanKey}`;
     res.set('Cache-Control', 'no-store');
     return res.json({ success: true, data: { url } });
   } catch (error) {

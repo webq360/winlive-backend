@@ -3,27 +3,40 @@ import { verifyAccessToken } from '../utils/jwt';
 import { Employee } from '../models/Employee';
 import { responses } from '../utils/response';
 import { AuthenticatedRequest } from '../types';
+import { readPortalSession } from '../services/portalSession';
 
 /**
  * Auth Middleware - Verify JWT Token
  */
-export const authMiddleware = (
+export const authMiddleware = async (
   req: Request | AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ) => {
   try {
-    const token = (req as any).headers.authorization?.split(' ')[1];
+    const authorization = req.headers.authorization || '';
+    const token = authorization.split(' ')[1];
 
     if (!token) {
       responses.unauthorized(res, 'No token provided');
       return;
     }
 
-    const decoded = verifyAccessToken(token);
+    const decoded = authorization.startsWith('Portal ')
+      ? await readPortalSession(token)
+      : verifyAccessToken(token);
+    if (!decoded) {
+      responses.unauthorized(res, 'Session expired. Please sign in again.');
+      return;
+    }
     (req as any).user = decoded;
+    if (authorization.startsWith('Portal ')) res.set('Cache-Control', 'private, no-store, max-age=0');
     next();
   } catch (error) {
+    if (req.headers.authorization?.startsWith('Portal ')) {
+      res.status(503).json({ success: false, message: 'Session service unavailable. Please try again.' });
+      return;
+    }
     responses.unauthorized(res, 'Invalid or expired token');
   }
 };

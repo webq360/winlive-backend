@@ -4,7 +4,7 @@ import path from 'path';
 /**
  * Memory storage for uploaded media:
  * Keeps file buffer in RAM without writing to local server disk.
- * Directly streamed to Cloudinary CDN (fully compatible with serverless/Vercel/containers).
+ * Kept in memory and passed to the active backend media storage provider.
  */
 const storage = multer.memoryStorage();
 

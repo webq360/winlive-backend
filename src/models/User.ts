@@ -31,6 +31,9 @@ interface IUserDocument extends Document {
   monthlyReceived?: string;
   coins: number;
   beans?: number;
+  loginCount?: number;
+  unlockedBadgeIds?: mongoose.Types.ObjectId[];
+  equippedBadgeIds?: mongoose.Types.ObjectId[];
   followers: number;
   following?: number;
   friends?: number;
@@ -276,6 +279,19 @@ const userSchema = new Schema<IUserDocument>(
       type: Number,
       default: 0,
       min: 0,
+    },
+    loginCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    unlockedBadgeIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'Badge' }],
+      default: [],
+    },
+    equippedBadgeIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'Badge' }],
+      default: [],
     },
     followers: {
       type: Number,

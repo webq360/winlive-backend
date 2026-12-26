@@ -6,7 +6,7 @@ import mongoose from 'mongoose';
 import { Request, Response } from 'express';
 import { StoreItem, StoreCategory } from '../models/StoreItem';
 import { User } from '../models/User';
-import { isCloudinaryConfigured, uploadBase64ToCloudinary } from '../config/cloudinary';
+import { getRequestBaseUrl, isStorageConfigured, uploadBase64ToStorage } from '../config/storage';
 
 /* ==========================================================================
    Store Controllers (Theme, Avatar Frame, Entry Effect, Special Badge, Chat Bubble)
@@ -206,14 +206,14 @@ export const createStoreItem = async (req: Request, res: Response): Promise<void
     }
     const days = parseStoreValidity(validityDays);
     let finalImage = entryMedia?.posterUrl || entryMedia?.url || image.trim();
-    if (!entryMedia && finalImage.startsWith('data:') && isCloudinaryConfigured()) {
+    if (!entryMedia && finalImage.startsWith('data:') && isStorageConfigured()) {
       try {
-        const cloudRes = await uploadBase64ToCloudinary(finalImage, `store/${category}`, [{ format: 'png' }]);
+        const cloudRes = await uploadBase64ToStorage(finalImage, `store/${category}`, [{ format: 'png' }], getRequestBaseUrl(req));
         if (cloudRes && (cloudRes.secureUrl || cloudRes.url)) {
           finalImage = cloudRes.secureUrl || cloudRes.url;
         }
       } catch (err) {
-        console.error('Failed to upload base64 image to Cloudinary in createStoreItem:', err);
+        console.error('Failed to upload base64 image to storage in createStoreItem:', err);
       }
     }
 
@@ -297,15 +297,15 @@ export const updateStoreItem = async (req: Request, res: Response, employeeCateg
     if (updateData.name) updateData.name = updateData.name.trim();
     if (updateData.image) {
       updateData.image = updateData.image.trim();
-      if (updateData.image.startsWith('data:') && isCloudinaryConfigured()) {
+      if (updateData.image.startsWith('data:') && isStorageConfigured()) {
         try {
           const cat = updateData.category || 'general';
-          const cloudRes = await uploadBase64ToCloudinary(updateData.image, `store/${cat}`, [{ format: 'png' }]);
+          const cloudRes = await uploadBase64ToStorage(updateData.image, `store/${cat}`, [{ format: 'png' }], getRequestBaseUrl(req));
           if (cloudRes && (cloudRes.secureUrl || cloudRes.url)) {
             updateData.image = cloudRes.secureUrl || cloudRes.url;
           }
         } catch (err) {
-          console.error('Failed to upload base64 image to Cloudinary in updateStoreItem:', err);
+          console.error('Failed to upload base64 image to storage in updateStoreItem:', err);
         }
       }
     }

@@ -6,8 +6,12 @@ import http from 'http';
 import { connectDB } from './config/database';
 import { startInternationalRateSync } from './services/internationalRates';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { createRedisRateLimiting, getTrustProxy } from './middleware/rateLimit';
+import { initializePortalServices, closePortalServices, createPortalRouter, portalMutationNotifications } from './services/portalSession';
+import { authMiddleware } from './middleware/auth';
 import { SocketService } from './services/socketService';
 import { Admin } from './models/Admin';
+import { User } from './models/User';
 import authRoutes from './routes/authRoutes';
 import userRoutes from './routes/userRoutes';
 import agencyRoutes from './routes/agencyRoutes';
@@ -64,6 +68,8 @@ if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
 
 // Create Express app
 const app: Application = express();
+app.set('trust proxy', getTrustProxy());
+const rateLimiting = createRedisRateLimiting();
 
 // Create HTTP server for Socket.io
 const httpServer = http.createServer(app);
@@ -111,8 +117,6 @@ const requestLogger = (req: any, res: any, next: any) => {
 };
 
 // Middleware
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(requestLogger); // [TASK#8] Add request logging BEFORE CORS
 app.use(
   cors({
@@ -148,11 +152,18 @@ app.use(
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Room-Access'],
-    exposedHeaders: ['Content-Range', 'X-Content-Range'],
+    exposedHeaders: ['Content-Range', 'X-Content-Range', 'RateLimit', 'RateLimit-Policy', 'Retry-After'],
     preflightContinue: false,
     optionsSuccessStatus: 200,
   })
 );
+
+// Reject excess requests before parsing potentially large request bodies.
+app.use(rateLimiting.middleware);
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(portalMutationNotifications);
+app.use('/api/portal', createPortalRouter(authMiddleware));
 
 // Health check route
 app.get(['/health', '/api/health'], (_req: any, res: any) => {
@@ -238,8 +249,11 @@ app.use('/api/salary', salaryRoutes);
 app.use('/api/user/dashboard', userDashboardRoutes);
 app.use('/user/dashboard', userDashboardRoutes); // Fallback alias
 
-// Serve uploaded images statically
-app.use('/uploads/images', express.static(path.join(__dirname, '../uploads/images'), {
+// Serve uploaded media directly from local hosting (/uploads/*)
+app.use('/uploads', (_req, res, next) => {
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  next();
+}, express.static(path.join(__dirname, '../uploads'), {
   maxAge: '1y',
   etag: false,
 }));
@@ -253,12 +267,15 @@ app.use(errorHandler);
 // Initialize default admin user on startup only when explicitly configured via env
 async function initializeDefaultAdmin() {
   try {
-    const adminEmail = process.env.DEFAULT_ADMIN_EMAIL?.trim().toLowerCase();
-    const adminPassword = process.env.DEFAULT_ADMIN_PASSWORD?.trim();
+    const adminEmail = (process.env.DEFAULT_ADMIN_EMAIL || process.env.ADMIN_EMAIL)?.trim().toLowerCase();
+    const adminPassword = (process.env.DEFAULT_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD)?.trim();
     if (!adminEmail || !adminPassword) {
       return;
     }
-    const existingAdmin = await Admin.findOne({ email: adminEmail });
+
+    const existingAdmin =
+      (await Admin.findOne({ email: adminEmail }).select('+password')) ??
+      (await Admin.findOne({ role: 'superadmin' }).sort({ createdAt: 1 }).select('+password'));
 
     if (!existingAdmin) {
       const newAdmin = new Admin({
@@ -274,21 +291,94 @@ async function initializeDefaultAdmin() {
       });
       await newAdmin.save();
       console.log('✅ Created default superadmin:', adminEmail);
+      return;
+    }
+
+    const emailChanged = existingAdmin.email !== adminEmail;
+    const passwordMatches = await existingAdmin.comparePassword(adminPassword).catch(() => false);
+    const needsActivation = existingAdmin.status !== 'active';
+
+    if (emailChanged || !passwordMatches || needsActivation) {
+      existingAdmin.email = adminEmail;
+      if (!passwordMatches) {
+        existingAdmin.password = adminPassword;
+      }
+      existingAdmin.status = 'active';
+      await existingAdmin.save();
+      console.log('✅ Synced superadmin credentials from .env:', adminEmail);
     }
   } catch (error) {
     console.error('⚠️ Failed to initialize admin user:', error);
   }
 }
 
+async function initializeDefaultOwnerUser() {
+  try {
+    const ownerEmail = (process.env.DEFAULT_ADMIN_EMAIL || process.env.ADMIN_EMAIL)?.trim().toLowerCase();
+    const ownerPassword = (process.env.DEFAULT_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD)?.trim();
+    const ownerUserId = Number(process.env.DEFAULT_OWNER_USER_ID || 110000);
+    if (!ownerEmail || !ownerPassword || !Number.isFinite(ownerUserId)) {
+      return;
+    }
+
+    const ownerById = await User.findOne({ userId: ownerUserId }).select('+password');
+    const ownerByEmail = await User.findOne({ email: ownerEmail }).select('+password');
+    const targetOwner = ownerById ?? ownerByEmail;
+
+    if (!targetOwner) {
+      const baseUsername = 'winlive_owner';
+      const usernameTaken = await User.exists({ username: baseUsername });
+      const newOwner = new User({
+        userId: ownerUserId,
+        username: usernameTaken ? `${baseUsername}_${ownerUserId}` : baseUsername,
+        fullName: process.env.DEFAULT_ADMIN_NAME?.trim() || 'WIN LIVE OWNER',
+        email: ownerEmail,
+        password: ownerPassword,
+        status: 'active',
+        isEmailVerified: true,
+        isVerifiedHost: true,
+        verificationStatus: 'verified',
+      });
+      await newOwner.save();
+      console.log(`✅ Created platform owner app user (${ownerUserId}):`, ownerEmail);
+      return;
+    }
+
+    // If another user already holds ownerEmail while ownerById is the canonical 110000 owner, skip email overwrite to avoid duplicate-key conflict
+    const emailConflict = Boolean(ownerById && ownerByEmail && String(ownerById._id) !== String(ownerByEmail._id));
+    const userIdChanged = targetOwner.userId !== ownerUserId && !ownerById;
+    const emailChanged = !emailConflict && targetOwner.email !== ownerEmail;
+    const passwordMatches = await targetOwner.comparePassword(ownerPassword).catch(() => false);
+    const needsStatusOrVerify = targetOwner.status !== 'active' || !targetOwner.isEmailVerified || !targetOwner.isVerifiedHost;
+
+    if (userIdChanged || emailChanged || !passwordMatches || needsStatusOrVerify) {
+      if (userIdChanged) targetOwner.userId = ownerUserId;
+      if (emailChanged) targetOwner.email = ownerEmail;
+      if (!passwordMatches) targetOwner.password = ownerPassword;
+      targetOwner.status = 'active';
+      targetOwner.isEmailVerified = true;
+      targetOwner.isVerifiedHost = true;
+      targetOwner.verificationStatus = 'verified';
+      await targetOwner.save();
+      console.log(`✅ Synced platform owner app user (${targetOwner.userId}) from .env:`, targetOwner.email);
+    }
+  } catch (error) {
+    console.error('⚠️ Failed to initialize platform owner app user:', error);
+  }
+}
+
 // Start Server
 const startServer = async () => {
   try {
+    await rateLimiting.initialize();
     // Connect to MongoDB
     await connectDB();
+    await initializePortalServices(rateLimiting.getClient());
     startInternationalRateSync();
     
-    // Initialize default admin user
+    // Initialize default admin user & platform owner app user
     await initializeDefaultAdmin();
+    await initializeDefaultOwnerUser();
 
     // Initialize Socket.io
     socketService = new SocketService(httpServer);
@@ -312,12 +402,23 @@ const startServer = async () => {
       `);
     });
   } catch (error) {
+    closePortalServices();
+    rateLimiting.close();
     console.error('Failed to start server:', error);
     process.exit(1);
   }
 };
 
 startServer();
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    closePortalServices();
+    rateLimiting.close();
+    httpServer.close();
+    process.exit(0);
+  });
+}
 
 // Handle uncaught exceptions
 process.on('unhandledRejection', (reason, promise) => {

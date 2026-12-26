@@ -210,6 +210,9 @@ export const getConversations = async (req: Request, res: Response): Promise<voi
         const u = (c.unreadCounts as any)?.get?.(uId) ?? (c.unreadCounts as any)?.[uId] ?? 0;
         return Math.max(max, u);
       }, 0);
+      const clearedForCurrentUser = (c.clearedFor || []).some((id: string) =>
+        userIdentifiers.includes(String(id))
+      );
 
       let convName = c.name;
       if (c.type === 'system') {
@@ -256,11 +259,11 @@ export const getConversations = async (req: Request, res: Response): Promise<voi
         isOnline: c.type === 'system' ? true : !!isTargetOnline,
         isLive: isTargetLive,
         roomId: targetRoomId,
-        lastMessage: c.lastMessage,
+        lastMessage: clearedForCurrentUser ? '' : c.lastMessage,
         lastMessageType: c.lastMessageType,
         time: formatMessageTime(c.lastMessageTime),
         lastMessageTime: c.lastMessageTime,
-        unreadCount: unread,
+        unreadCount: clearedForCurrentUser ? 0 : unread,
         recipientId: targetUser?._id?.toString() || (targetUser?.userId !== undefined ? String(targetUser.userId) : null) || otherId,
       };
     });
@@ -442,11 +445,9 @@ export const getOnlineFriendsAndStreamers = async (req: Request, res: Response):
       mappedList.push({
         id: u._id,
         name: u.fullName || u.username || 'WinLive Friend',
-        avatar:
-          u.avatar ||
-          room?.hostInfo?.avatar ||
-          room?.image ||
-          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+        avatar: u.avatar || '',
+        gender: u.gender || '',
+        equippedFrame: u.equippedFrame || null,
         isLive,
         roomId: isLive ? (roomId || '1001') : null,
         isOnline,
@@ -482,9 +483,44 @@ export const getOnlineFriendsAndStreamers = async (req: Request, res: Response):
 export const getMessages = async (req: Request, res: Response): Promise<void> => {
   try {
     const { conversationId } = req.params;
-    let messages = await Message.find({ conversationId }).sort({ createdAt: 1 });
+    const callerId = (req as any).user?.id || (req as any).user?._id;
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
 
-    if (messages.length === 0 && (conversationId.startsWith('conv_system') || conversationId.includes('official'))) {
+    const caller = await User.findOne({ $or: buildUserQueryOr([String(callerId)]) })
+      .select('_id userId username').lean();
+    const callerIds = Array.from(new Set([
+      String(callerId),
+      caller?._id?.toString(),
+      caller?.userId !== undefined ? String(caller.userId) : null,
+      caller?.username,
+    ].filter(Boolean) as string[]));
+    const conversation = await Conversation.findOne({ conversationId }).select('participants').lean();
+    let isParticipant = Array.isArray(conversation?.participants) &&
+      conversation.participants.some((participant: string) => callerIds.includes(String(participant)));
+
+    if (!isParticipant) {
+      isParticipant = Boolean(await Message.exists({
+        conversationId,
+        $or: [
+          { senderId: { $in: callerIds } },
+          { recipientId: { $in: callerIds } },
+        ],
+      }));
+    }
+    if (!isParticipant) {
+      res.status(403).json({ success: false, message: 'Not a participant of this conversation' });
+      return;
+    }
+
+    const allMessages = await Message.find({ conversationId }).sort({ createdAt: 1 });
+    let messages = allMessages.filter((message) =>
+      !(message.hiddenFor || []).some((userId) => callerIds.includes(String(userId)))
+    );
+
+    if (allMessages.length === 0 && (conversationId.startsWith('conv_system') || conversationId.includes('official'))) {
       const welcome1 = await Message.create({
         conversationId,
         senderId: 'system',
@@ -715,6 +751,7 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
           [`unreadCounts.${rId}`]: 1,
           [`unreadCounts.${recipientId}`]: 1,
         },
+        $pull: { clearedFor: { $in: participantsList } },
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
@@ -852,26 +889,49 @@ export const clearChat = async (req: Request, res: Response): Promise<void> => {
   try {
     const { conversationId } = req.params;
     const callerId = (req as any).user?.id || (req as any).user?._id;
-    const conv = await Conversation.findOne({ conversationId }).lean();
-    if (conv && callerId) {
-      const caller = await User.findById(callerId).select('_id userId username').lean();
-      const ids = new Set(
-        [String(callerId), caller?.userId ? String(caller.userId) : '', caller?.username || ''].filter(Boolean)
-      );
-      const isParticipant = Array.isArray(conv.participants) && conv.participants.some((p: string) => ids.has(String(p)));
-      if (!isParticipant) {
-        res.status(403).json({ success: false, message: 'Not a participant of this conversation' });
-        return;
-      }
+    if (!callerId) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
     }
-    await Message.deleteMany({ conversationId });
+    const caller = await User.findOne({ $or: buildUserQueryOr([String(callerId)]) })
+      .select('_id userId username').lean();
+    const callerIds = Array.from(new Set([
+      String(callerId),
+      caller?._id?.toString(),
+      caller?.userId !== undefined ? String(caller.userId) : null,
+      caller?.username,
+    ].filter(Boolean) as string[]));
+    const conversation = await Conversation.findOne({ conversationId }).select('participants').lean();
+    let isParticipant = Array.isArray(conversation?.participants) &&
+      conversation.participants.some((participant: string) => callerIds.includes(String(participant)));
+    if (!isParticipant) {
+      isParticipant = Boolean(await Message.exists({
+        conversationId,
+        $or: [
+          { senderId: { $in: callerIds } },
+          { recipientId: { $in: callerIds } },
+        ],
+      }));
+    }
+    if (!isParticipant) {
+      res.status(403).json({ success: false, message: 'Not a participant of this conversation' });
+      return;
+    }
+
+    await Message.updateMany(
+      { conversationId, hiddenFor: { $nin: callerIds } },
+      { $addToSet: { hiddenFor: { $each: callerIds } } },
+    );
     await Conversation.findOneAndUpdate(
       { conversationId },
-      { $set: { lastMessage: '', lastMessageType: 'text' } }
+      {
+        $addToSet: { clearedFor: { $each: callerIds } },
+        $set: Object.fromEntries(callerIds.map((id) => [`unreadCounts.${id}`, 0])),
+      },
     );
     res.json({
       success: true,
-      message: 'Chat history cleared successfully',
+      message: 'Chat history cleared for this user',
     });
   } catch (error: any) {
     console.error('Error clearing chat:', error);

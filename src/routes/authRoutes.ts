@@ -26,6 +26,7 @@ import {
   adminGetVerifications,
   adminApproveVerification,
   adminRejectVerification,
+  adminRevokeVerification,
   getReferralStats,
   claimReferralReward,
   bindReferralCode,
@@ -150,6 +151,7 @@ router.post('/user/submit-verification', authMiddleware as any, userOnly as any,
 router.get('/admin/verifications', authMiddleware, adminOrEmployeePermission('hostVerifications', 'view'), adminGetVerifications);
 router.post('/admin/verifications/:id/approve', authMiddleware, adminOrEmployeePermission('hostVerifications', 'approve'), adminApproveVerification);
 router.post('/admin/verifications/:id/reject', authMiddleware, adminOrEmployeePermission('hostVerifications', 'reject'), adminRejectVerification);
+router.post('/admin/verifications/:id/revoke', authMiddleware, adminOrEmployeePermission('hostVerifications', 'reject'), adminRevokeVerification);
 
 /**
  * GET /api/auth/user/referral-stats

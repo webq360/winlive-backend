@@ -5,38 +5,23 @@ import { CoinSeller } from '../models/CoinSeller';
 import { CoinSellerApplication } from '../models/CoinSellerApplication';
 import { Agency } from '../models/Agency';
 import { User } from '../models/User';
+import { Country } from '../models/Country';
 import { CoinPlan } from '../models/CoinPlan';
 import { Recharge } from '../models/Recharge';
 import { CoinSellerSale } from '../models/CoinSellerSale';
-import { Setting } from '../models/Setting';
+import { DEFAULT_COIN_PRICE, Setting } from '../models/Setting';
 import { responses } from '../utils/response';
 import { asyncHandler } from '../middleware/errorHandler';
+import { getEconomyCurrency } from '../services/economyCurrency';
 
-/**
- * ADMIN / USER: Get Coin Seller User Sale Rate (BDT per 1 Coin)
- * GET /api/coin-sellers/sale-rate
- */
+async function getCoinSaleRate() {
+  const setting = await Setting.findOne().select('coinDefaultPrice').lean();
+  return Number(setting?.coinDefaultPrice ?? DEFAULT_COIN_PRICE);
+}
+
 export const getCoinSellerSaleRate = asyncHandler(async (_req: Request, res: Response) => {
-  const setting = await Setting.findOne().lean();
-  const rate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
+  const rate = await getCoinSaleRate();
   return responses.ok(res, 'Coin seller user sale rate retrieved successfully', { rate });
-});
-
-/**
- * ADMIN: Update Coin Seller User Sale Rate (BDT per 1 Coin)
- * PUT /api/coin-sellers/sale-rate
- */
-export const updateCoinSellerSaleRate = asyncHandler(async (req: Request, res: Response) => {
-  const rate = Number(req.body?.rate);
-  if (isNaN(rate) || rate <= 0) {
-    return responses.badRequest(res, 'Please provide a valid positive rate');
-  }
-  await Setting.findOneAndUpdate(
-    {},
-    { $set: { coinSellerUserSaleRate: rate } },
-    { upsert: true, new: true }
-  );
-  return responses.ok(res, 'Coin seller user sale rate updated successfully', { rate });
 });
 
 // Helper to generate unique 6-digit numeric Merchant ID (e.g. 839102)
@@ -213,19 +198,37 @@ export const createCoinSeller = asyncHandler(async (req: Request, res: Response)
     ? paymentMethods.split(',').map((p: string) => p.trim()).filter(Boolean)
     : ['bKash', 'Nagad', 'Rocket', 'Bank Transfer'];
 
+  const targetStatus = status || 'active';
+
+  // Enforce approved Agency Owner assignment when linked to a user/agency
+  let resolvedAgency: any = null;
+  if (userId) {
+    resolvedAgency = await Agency.findOne({ ownerId: userId, status: 'approved' });
+    if (!resolvedAgency) {
+      return responses.badRequest(res, 'Only approved Agency Owners can be assigned as Coin Seller');
+    }
+  } else if (agencyId) {
+    resolvedAgency = await Agency.findOne({ _id: agencyId, status: 'approved' });
+    if (!resolvedAgency) {
+      return responses.badRequest(res, 'Selected agency must be approved');
+    }
+  }
+
+  const finalUserId = userId || resolvedAgency?.ownerId || undefined;
+
   const seller = new CoinSeller({
     merchantId: generatedMerchantId,
     code: code || generatedMerchantId,
     merchantName: merchantName.trim(),
     ownerName: ownerName.trim(),
-    userId: userId || undefined,
+    userId: finalUserId,
     userNumericId: userNumericId ? String(userNumericId) : undefined,
     email: email ? email.trim().toLowerCase() : undefined,
     phone: phone.trim(),
     whatsapp: whatsapp ? whatsapp.trim() : phone.trim(),
-    agencyId: agencyId || undefined,
-    agencyCode: agencyCode ? agencyCode.trim() : undefined,
-    agencyName: agencyName ? agencyName.trim() : undefined,
+    agencyId: agencyId || resolvedAgency?._id || undefined,
+    agencyCode: agencyCode ? agencyCode.trim() : resolvedAgency?.agencyCode || undefined,
+    agencyName: agencyName ? agencyName.trim() : resolvedAgency?.agencyName || undefined,
     isVerified: true,
     paymentMethods: paymentMethodsArr,
     coinBalance: (req as AuthenticatedRequest).user?.type === 'employee' ? 0 : Number(coinBalance) || 0,
@@ -234,10 +237,21 @@ export const createCoinSeller = asyncHandler(async (req: Request, res: Response)
     discountRate: Number(discountRate) || 3.5,
     dailyLimit: Number(dailyLimit) || 2000000,
     rating: 5.0,
-    status: status || 'active',
+    status: targetStatus,
   });
 
   await seller.save();
+
+  if (finalUserId) {
+    const isActive = targetStatus === 'active';
+    await User.findByIdAndUpdate(finalUserId, {
+      isCoinSeller: isActive,
+      coinSellerStatus: isActive ? 'approved' : targetStatus === 'suspended' ? 'rejected' : 'pending',
+    });
+    const socketService = req.app?.get?.('socketService');
+    socketService?.emitUserStatusUpdated?.(String(finalUserId), { isCoinSeller: isActive });
+  }
+
   return responses.created(res, 'Coin Seller created successfully', seller);
 });
 
@@ -305,6 +319,15 @@ export const updateCoinSellerStatus = asyncHandler(async (req: Request, res: Res
   if (!seller) {
     return responses.notFound(res, 'Coin Seller not found');
   }
+  if (seller.userId) {
+    const isActive = status === 'active';
+    await User.findByIdAndUpdate(seller.userId, {
+      isCoinSeller: isActive,
+      coinSellerStatus: isActive ? 'approved' : status === 'suspended' ? 'rejected' : 'pending',
+    });
+    const socketService = req.app?.get?.('socketService');
+    socketService?.emitUserStatusUpdated?.(String(seller.userId), { isCoinSeller: isActive });
+  }
   return responses.ok(res, `Coin Seller status updated to ${status}`, seller);
 });
 
@@ -315,6 +338,15 @@ export const deleteCoinSeller = asyncHandler(async (req: Request, res: Response)
   const seller = await CoinSeller.findByIdAndDelete(req.params.id);
   if (!seller) {
     return responses.notFound(res, 'Coin Seller not found');
+  }
+  if (seller.userId) {
+    await User.findByIdAndUpdate(seller.userId, {
+      isCoinSeller: false,
+      coinSellerStatus: 'none',
+    });
+    await CoinSellerApplication.deleteMany({ userId: seller.userId });
+    const socketService = req.app?.get?.('socketService');
+    socketService?.emitUserStatusUpdated?.(String(seller.userId), { isCoinSeller: false });
   }
   return responses.ok(res, 'Coin Seller deleted successfully');
 });
@@ -419,6 +451,37 @@ export const getMyCoinSellerApplication = asyncHandler(async (req: Request, res:
     return responses.ok(res, 'User is not an approved agency owner', { application: null });
   }
 
+  // Direct CoinSeller record created from Admin portal takes precedence
+  const directSeller = await CoinSeller.findOne({
+    $or: [
+      { userId },
+      { agencyId: approvedAgency._id },
+      ...(approvedAgency.agencyCode ? [{ agencyCode: approvedAgency.agencyCode }] : []),
+    ],
+  }).sort({ createdAt: -1 });
+
+  if (directSeller) {
+    const mappedStatus =
+      directSeller.status === 'active'
+        ? 'approved'
+        : directSeller.status === 'suspended'
+        ? 'rejected'
+        : 'pending';
+    if (directSeller.status === 'active') {
+      await User.findByIdAndUpdate(userId, {
+        isCoinSeller: true,
+        coinSellerStatus: 'approved',
+      });
+    }
+    return responses.ok(res, 'Application retrieved successfully', {
+      application: {
+        ...directSeller.toObject(),
+        status: mappedStatus,
+        coinSellerId: directSeller._id,
+      },
+    });
+  }
+
   const application = await CoinSellerApplication.findOne({
     userId,
     agencyCode: approvedAgency.agencyCode,
@@ -453,19 +516,25 @@ export const getCoinSellerDashboard = asyncHandler(async (req: Request, res: Res
     return responses.forbidden(res, 'You must be an approved agency owner to access coin seller dashboard');
   }
 
-  // Check if user has approved application
+  // Get coin seller data (supports direct admin assignment without an application)
+  const seller = await CoinSeller.findOne({
+    $or: [
+      { userId },
+      { agencyId: approvedAgency._id },
+      ...(approvedAgency.agencyCode ? [{ agencyCode: approvedAgency.agencyCode }] : []),
+    ],
+  });
+
+  // Check if user has approved application OR active CoinSeller record
   const application = await CoinSellerApplication.findOne({
     userId,
     agencyCode: approvedAgency.agencyCode,
     status: 'approved',
   });
 
-  if (!application) {
-    return responses.forbidden(res, 'You must have an approved coin seller application to access dashboard');
+  if (!application && (!seller || seller.status !== 'active')) {
+    return responses.forbidden(res, 'You must be an active Coin Seller to access dashboard');
   }
-
-  // Get coin seller data if exists
-  const seller = await CoinSeller.findOne({ userId });
 
   // Calculate confirmed buy stats ONLY from approved/completed Recharge records (never pending)
   const recharges = await Recharge.find({
@@ -490,16 +559,15 @@ export const getCoinSellerDashboard = asyncHandler(async (req: Request, res: Res
   const availableBalance = seller?.coinBalance || 0;
   const currentCoinBalance = totalBuyCoins - totalSaleCoins > 0 ? (totalBuyCoins - totalSaleCoins) : availableBalance;
 
-  const setting = await Setting.findOne().lean();
-  const coinSaleRate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
+  const [coinSaleRate, currency] = await Promise.all([getCoinSaleRate(), getEconomyCurrency()]);
 
   // Calculate stats and profile info
   const dashboardData = {
-    merchantId: seller?.merchantId || seller?.code || application.agencyCode || 'SELLER',
-    merchantName: seller?.merchantName || application.agencyName || 'Official Reseller',
-    ownerName: seller?.ownerName || application.userName || 'Agency Owner',
-    phone: seller?.phone || application.phone || '',
-    whatsapp: seller?.whatsapp || application.whatsapp || '',
+    merchantId: seller?.merchantId || seller?.code || application?.agencyCode || approvedAgency.agencyCode || 'SELLER',
+    merchantName: seller?.merchantName || application?.agencyName || approvedAgency.agencyName || 'Official Reseller',
+    ownerName: seller?.ownerName || application?.userName || 'Agency Owner',
+    phone: seller?.phone || application?.phone || '',
+    whatsapp: seller?.whatsapp || application?.whatsapp || '',
     totalSales: totalSaleCoins,
     totalSaleCoins,
     totalSaleAmount,
@@ -512,6 +580,7 @@ export const getCoinSellerDashboard = asyncHandler(async (req: Request, res: Res
     monthlySales: totalSaleCoins,
     commissionRate: seller?.discountRate || 5,
     coinSaleRate,
+    ...currency,
     dailyLimit: seller?.dailyLimit || 2000000,
     status: seller?.status || 'active',
   };
@@ -663,6 +732,8 @@ export const approveCoinSellerApplication = asyncHandler(async (req: Request, re
     isCoinSeller: true,
     coinSellerStatus: 'approved',
   });
+  const socketService = req.app?.get?.('socketService');
+  socketService?.emitUserStatusUpdated?.(String(appUserId), { isCoinSeller: true });
 
   return responses.ok(res, 'Application approved successfully and coin seller account created', {
     application,
@@ -906,8 +977,26 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
     return responses.badRequest(res, 'Please provide a valid coin amount greater than 0');
   }
 
-  // 1. Verify Coin Seller status and balance
-  const seller = await CoinSeller.findOne({ userId: sellerUserId });
+  // 1. Verify Coin Seller status and balance (match userId or approved agency)
+  const approvedAgency = await Agency.findOne({
+    $or: [
+      { ownerId: sellerUserId },
+      ...((req as any).user?.userId ? [{ ownerUserId: String((req as any).user.userId) }] : []),
+    ],
+    status: 'approved',
+  });
+
+  const seller = await CoinSeller.findOne({
+    $or: [
+      { userId: sellerUserId },
+      ...(approvedAgency
+        ? [
+            { agencyId: approvedAgency._id },
+            ...(approvedAgency.agencyCode ? [{ agencyCode: approvedAgency.agencyCode }] : []),
+          ]
+        : []),
+    ],
+  });
   if (!seller) {
     return responses.forbidden(res, 'You are not registered as an active Coin Seller');
   }
@@ -947,9 +1036,13 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
   }
 
   // 3. Atomically deduct from Coin Seller balance (prevents concurrent double-spend)
-  const setting = await Setting.findOne().lean();
-  const effectiveRate = Number(setting?.coinSellerUserSaleRate ?? 0.10);
-  const saleRevenue = Math.round(numCoins * effectiveRate * 100) / 100;
+  const [effectiveRate, currency] = await Promise.all([getCoinSaleRate(), getEconomyCurrency()]);
+  // Settings stores six decimal places. Round only the total to two.
+  const saleCents = Math.round(numCoins * Math.round(effectiveRate * 1e6) / 1e4);
+  if (req.body.price != null && Math.round(Number(req.body.price) * 100) !== saleCents) {
+    return responses.badRequest(res, 'Coin price changed. Refresh the dashboard and confirm the new price.');
+  }
+  const saleRevenue = saleCents / 100;
 
   const updatedSeller = await CoinSeller.findOneAndUpdate(
     { _id: seller._id, status: 'active', coinBalance: { $gte: numCoins } },
@@ -976,20 +1069,29 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
     { new: true }
   );
 
+  const finalTxnId = (typeof transactionId === 'string' && transactionId.trim())
+    ? transactionId.trim()
+    : `TXN-SALE-${Date.now()}`;
+
   // 4. Record permanent CoinSellerSale history record
   const saleRecord = new CoinSellerSale({
     sellerUserId,
     sellerMerchantId: updatedSeller.merchantId,
     recipientUserId: recipientUser._id,
     recipientNumericId: recipientUser.userId ? String(recipientUser.userId) : '',
-    recipientName: recipientUser.fullName || recipientUser.username,
+    recipientName: recipientUser.fullName || recipientUser.username || String(recipientUser.userId || 'User'),
     recipientAvatar: recipientUser.avatar || '',
     coinAmount: numCoins,
     sellPrice: saleRevenue,
+    currency: currency.economyCurrency ?? 'BDT',
     paymentMethod: paymentMethod || 'bKash',
-    transactionId: transactionId || `TXN-SALE-${Date.now()}`,
+    transactionId: finalTxnId,
   });
   await saleRecord.save();
+
+  const socketService = req.app?.get?.('socketService');
+  socketService?.emitHomeCountersChanged?.(String(recipientUser._id));
+  socketService?.emitHomeCountersChanged?.(String(sellerUserId));
 
   return responses.ok(res, `Successfully transferred ${numCoins.toLocaleString()} coins to ${recipientUser.fullName || recipientUser.username} (${recipientUser.userId})!`, {
     recipient: {
@@ -1003,7 +1105,7 @@ export const recordCoinSale = asyncHandler(async (req: Request, res: Response) =
     totalCoinsSold: updatedSeller.totalCoinsSold,
     transferredAmount: numCoins,
     paymentMethod: paymentMethod || 'Direct Cash',
-    transactionId: transactionId || `TXN-SALE-${Date.now()}`,
+    transactionId: finalTxnId,
     saleRecord,
   });
 });
@@ -1080,22 +1182,53 @@ export const getBuyingHistory = asyncHandler(async (req: Request, res: Response)
  * PUBLIC: Get Approved / Active Coin Sellers Directory
  * GET /api/coin-sellers/public
  */
-export const getPublicCoinSellers = asyncHandler(async (_req: Request, res: Response) => {
-  const sellers = await CoinSeller.find({ status: 'active' })
-    .select('merchantId merchantName ownerName phone whatsapp country rating status')
-    .sort({ createdAt: -1 })
-    .lean();
-
-  const formatted = sellers.map((s: any) => ({
-    id: s._id?.toString(),
-    merchantId: s.merchantId || '',
-    name: s.merchantName || s.ownerName || 'Official Seller',
-    ownerName: s.ownerName || '',
-    phone: s.phone || '',
-    whatsapp: s.whatsapp || s.phone || '',
-    country: s.country || 'Bangladesh',
-    rating: s.rating || 4.9,
-  }));
+export const getPublicCoinSellers = asyncHandler(async (req: Request, res: Response) => {
+  const [sellers, countries, coinSaleRate, currency] = await Promise.all([
+    CoinSeller.find({ status: 'active' })
+      .select('merchantId merchantName ownerName phone whatsapp rating coinBalance paymentMethods isVerified userId agencyName')
+      .sort({ createdAt: -1 })
+      .populate<{ userId: { _id: mongoose.Types.ObjectId; userId?: number; avatar?: string; country?: string } | null }>(
+        'userId', 'userId avatar country',
+      ).lean(),
+    Country.find().select('name isoCode flag code').lean(),
+    getCoinSaleRate(),
+    getEconomyCurrency(),
+  ]);
+  const applications = await CoinSellerApplication.find({
+    coinSellerId: { $in: sellers.map(s => s._id) }, status: 'approved',
+  }).select('coinSellerId country').lean();
+  const origins = new Map(applications.map(a => [String(a.coinSellerId), a.country]));
+  const sockets = req.app?.get?.('socketService');
+  const formatted = sellers.map(s => {
+    const owner = s.userId;
+    const userId = owner?._id?.toString();
+    const raw = (origins.get(String(s._id)) || owner?.country || '').trim();
+    const key = raw.replace(/[\u{1F1E6}-\u{1F1FF}]/gu, '').trim().toUpperCase();
+    const country = key ? countries.find(c =>
+      c.name.toUpperCase() === key || c.isoCode === key || c.code === key) : undefined;
+    return {
+      id: String(s._id),
+      merchantId: s.merchantId,
+      name: s.merchantName || s.ownerName,
+      ownerName: s.ownerName,
+      agencyName: s.agencyName,
+      userId,
+      avatar: owner?.avatar,
+      isOnline: userId && sockets ? Boolean(sockets.isUserConnected(userId) ||
+        (owner?.userId && sockets.isUserConnected(String(owner.userId)))) : null,
+      isVerified: s.isVerified === true,
+      phone: s.phone,
+      whatsapp: s.whatsapp || s.phone,
+      country: country?.name || raw,
+      flag: country?.flag,
+      dialCode: country?.code,
+      rating: s.rating,
+      coinBalance: s.coinBalance,
+      paymentMethods: s.paymentMethods,
+      coinSaleRate,
+      ...currency,
+    };
+  });
 
   return responses.ok(res, 'Active coin sellers retrieved', formatted);
 });
