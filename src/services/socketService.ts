@@ -137,6 +137,7 @@ export class SocketService {
 
   constructor(server: HTTPServer) {
     const allowedOrigins: (string | RegExp)[] = [
+      'https://admin.winlive.tech',
       'https://winlive-admin.vercel.app',
       'https://winlive-backend.vercel.app',
       process.env.ADMIN_DASHBOARD_URL || 'http://localhost:3000',

@@ -122,6 +122,7 @@ app.use(
   cors({
     origin: [
       // Production URLs
+      'https://admin.winlive.tech',
       'https://winlive-admin.vercel.app',
       'https://winlive-backend.vercel.app',
       

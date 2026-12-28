@@ -1,0 +1,100 @@
+{
+  "info": {
+    "name": "WinLive Login - Production",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Send individually. Use Postman Vault for secrets. Google Check logs in existing users. Signup is intentionally excluded."
+  },
+  "item": [
+    {
+      "name": "1 Health",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [],
+        "url": "https://app.winlive.tech/health"
+      }
+    },
+    {
+      "name": "2 Manual Login",
+      "request": {
+        "method": "POST",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://app.winlive.tech/api/auth/user/login",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"identifier\": \"{{identifier}}\",\n  \"password\": \"{{vault:winlive-password}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "3 Google Check - Google access token",
+      "request": {
+        "method": "POST",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://app.winlive.tech/api/auth/user/google-check",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{googleEmail}}\",\n  \"accessToken\": \"{{vault:google-access-token}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "4 Current User - WinLive token",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:winlive-token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": [],
+        "url": "https://app.winlive.tech/api/auth/user/me"
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "identifier",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "googleEmail",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}
