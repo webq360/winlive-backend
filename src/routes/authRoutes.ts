@@ -1,3 +1,5 @@
+import multer from 'multer';
+import { serveRecording } from '../services/liveness';
 import { Router } from 'express';
 import {
   userRegister,
@@ -20,7 +22,7 @@ import {
   requestAdminPasswordReset,
   resetAdminPassword,
   updateUserProfile,
-  verifyHost,
+  beginLiveness,
   getVerificationStatus,
   submitHostVerification,
   adminGetVerifications,
@@ -128,10 +130,11 @@ router.post('/user/bind-email/request-otp', authMiddleware as any, userOnly as a
 router.post('/user/bind-email/confirm', authMiddleware as any, userOnly as any, confirmBindEmail);
 
 /**
- * POST /api/auth/user/verify-host
- * Verify host identity (Legacy)
+ * POST /api/auth/user/liveness
+ * Start a three-step motion challenge
  */
-router.post('/user/verify-host', authMiddleware as any, userOnly as any, verifyHost);
+router.post('/user/liveness', authMiddleware as any, userOnly as any, beginLiveness);
+router.get('/admin/verifications/:id/recording', authMiddleware, adminOrEmployeePermission('hostVerifications', 'view'), serveRecording);
 
 /**
  * GET /api/auth/user/verification-status
@@ -141,9 +144,11 @@ router.get('/user/verification-status', authMiddleware as any, userOnly as any, 
 
 /**
  * POST /api/auth/user/submit-verification
- * Submit host verification with ID docs & face proof
+ * Submit the challenge evidence and private recording
  */
-router.post('/user/submit-verification', authMiddleware as any, userOnly as any, submitHostVerification);
+router.post('/user/submit-verification', authMiddleware as any, userOnly as any,
+  multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 50 * 1024 * 1024, fields: 4, fieldSize: 8192 } }).single('recording'),
+  submitHostVerification);
 
 /**
  * ADMIN VERIFICATION ROUTES

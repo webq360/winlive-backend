@@ -633,8 +633,52 @@ export const getMyItems = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
+// Remove ownership and clear only matching equipment in the same user update.
+export const deleteMyItem = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id;
+    const itemId = req.params.itemId;
+    if (!mongoose.isObjectIdOrHexString(userId)) {
+      res.status(401).json({ success: false, message: 'Sign in again to delete items.' });
+      return;
+    }
+    if (!itemId?.trim()) {
+      res.status(400).json({ success: false, message: 'Item ID required.' });
+      return;
+    }
+    const user = await findUserByAnyId(userId);
+    if (!user) {
+      res.status(404).json({ success: false, message: 'User not found.' });
+      return;
+    }
+    user.inventory ??= [];
+    const index = user.inventory.findIndex((item) => item.itemId === itemId);
+    if (index < 0) {
+      res.status(404).json({ success: false, message: 'Item no longer in your collection.' });
+      return;
+    }
+    if (user.equippedFrame?.id === itemId) user.equippedFrame = null;
+    if (user.equippedEntryEffect?.id === itemId) user.equippedEntryEffect = null;
+    if (user.equippedTheme?.id === itemId) user.equippedTheme = null;
+    if (user.equippedSpecialBadge?.id === itemId) user.equippedSpecialBadge = null;
+    if (user.equippedChatBubble?.id === itemId) user.equippedChatBubble = null;
+    user.inventory.splice(index, 1);
+    await user.save();
+    res.json({ success: true, data: {
+      inventory: user.inventory,
+      equippedFrame: user.equippedFrame || null,
+      equippedEntryEffect: activeEntryEffect(user.equippedEntryEffect?.id, user.inventory),
+      equippedTheme: user.equippedTheme || null,
+      equippedSpecialBadge: user.equippedSpecialBadge || null,
+      equippedChatBubble: user.equippedChatBubble || null,
+    } });
+  } catch (error) {
+    console.error('Error deleting owned store item:', error);
+    res.status(500).json({ success: false, message: 'Could not delete item. Please try again.' });
+  }
+};
+
 /**
- * Equip or unequip an owned item
  * POST /api/store/equip
  */
 export const equipStoreItem = async (req: Request, res: Response): Promise<void> => {
@@ -755,4 +799,3 @@ export const equipStoreItem = async (req: Request, res: Response): Promise<void>
     res.status(500).json({ success: false, message: error.message || 'Failed to equip item' });
   }
 };
-

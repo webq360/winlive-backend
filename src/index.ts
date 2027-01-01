@@ -7,6 +7,7 @@ import { connectDB } from './config/database';
 import { startInternationalRateSync } from './services/internationalRates';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { createRedisRateLimiting, getTrustProxy } from './middleware/rateLimit';
+import { initializeLiveness } from './services/liveness';
 import { initializePortalServices, closePortalServices, createPortalRouter, portalMutationNotifications } from './services/portalSession';
 import { authMiddleware } from './middleware/auth';
 import { SocketService } from './services/socketService';
@@ -374,6 +375,7 @@ const startServer = async () => {
     await rateLimiting.initialize();
     // Connect to MongoDB
     await connectDB();
+    initializeLiveness(rateLimiting.getClient());
     await initializePortalServices(rateLimiting.getClient());
     startInternationalRateSync();
     

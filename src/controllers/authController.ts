@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import axios from 'axios';
 import mongoose from 'mongoose';
+import { startScan, acceptRecording } from '../services/liveness';
 import { User } from '../models/User';
 import { Admin } from '../models/Admin';
 import { Staff } from '../models/Staff';
@@ -1272,33 +1273,9 @@ export const updateUserProfile = asyncHandler(async (req: any, res: Response) =>
 /**
  * VERIFY HOST (Legacy route converted to pending verification request — no self-approval)
  */
-export const verifyHost = asyncHandler(async (req: any, res: Response) => {
-  const userId = req.user?.id;
-  const { realName } = req.body;
-
-  const user = await User.findById(userId);
-  if (!user) {
-    return responses.notFound(res, 'User not found');
-  }
-
-  if (user.isVerifiedHost) {
-    const existingObj = user.toObject();
-    delete (existingObj as any).password;
-    return responses.ok(res, 'Host is already verified', { user: existingObj });
-  }
-
-  user.verificationStatus = 'pending';
-  user.isVerifiedHost = false;
-  user.verifiedRealName = realName || user.fullName || user.username;
-  user.verificationSubmittedDate = new Date();
-  user.verificationRejectReason = undefined;
-
-  await user.save();
-
-  const userObj = user.toObject();
-  delete (userObj as any).password;
-
-  return responses.ok(res, 'Host verification submitted for moderation review', { user: userObj });
+export const beginLiveness = asyncHandler(async (req: any, res: Response) => {
+  res.set('Cache-Control', 'no-store');
+  return responses.ok(res, 'Complete the challenges in order', await startScan(req.user.id));
 });
 
 /**
@@ -1338,93 +1315,35 @@ export const getVerificationStatus = asyncHandler(async (req: any, res: Response
  * POST /api/auth/user/submit-verification
  */
 export const submitHostVerification = asyncHandler(async (req: any, res: Response) => {
-  const userId = req.user?.id;
-  const {
-    realName,
-    idType = 'face_verification',
-    idNumber,
-    idFrontUrl,
-    idBackUrl,
-    faceVideoUrl,
-    livenessScore = 0,
-    livenessPassedSteps = [],
-    verificationMethod = 'active_biometric_3_challenge',
-  } = req.body;
-
-  if (verificationMethod === 'guided_face_video') {
-    try {
-      const videoUri = typeof faceVideoUrl === 'string' ? new URL(faceVideoUrl) : null;
-      const isSecureUrl = videoUri?.protocol === 'https:';
-      const isDevelopmentHttpUrl = process.env.NODE_ENV !== 'production' && videoUri?.protocol === 'http:';
-      if (!videoUri || !videoUri.hostname || (!isSecureUrl && !isDevelopmentHttpUrl)) {
-        return responses.badRequest(res, 'Upload your face recording before submitting verification.');
-      }
-    } catch {
-      return responses.badRequest(res, 'Upload your face recording before submitting verification.');
-    }
-
-    const requiredSteps = ['center_face', 'turn_left', 'turn_right'];
-    const submittedSteps = Array.isArray(livenessPassedSteps)
-      ? livenessPassedSteps.filter((step: unknown): step is string => typeof step === 'string')
-      : [];
-    const normalizedSteps = [...new Set(submittedSteps)];
-    const score = Number(livenessScore);
-    if (
-      normalizedSteps.length !== requiredSteps.length ||
-      !requiredSteps.every((step) => normalizedSteps.includes(step)) ||
-      !Number.isFinite(score) || score < 0 || score > 100
-    ) {
-      return responses.badRequest(res, 'Complete all face and head-turn challenges before submitting verification.');
-    }
+  const userId = req.user.id;
+  let evidence: unknown;
+  try { evidence = JSON.parse(req.body.evidence); }
+  catch { return responses.badRequest(res, 'Missing challenge evidence. Start a new scan.'); }
+  const scan = await acceptRecording(userId, req.body.scanId, evidence, req.file);
+  if (!scan) return responses.badRequest(res, 'Expired, repeated or incomplete scan. Record a new video.');
+  let user;
+  try {
+    user = await User.findOneAndUpdate({
+      _id: userId, isVerifiedHost: { $ne: true }, verificationStatus: { $ne: 'pending' },
+    }, {
+      $set: {
+        verificationStatus: 'pending', verificationDocuments: scan.documents,
+        verificationSubmittedDate: new Date(),
+        verifiedRealName: String(req.body.realName || '').slice(0, 120),
+      }, $unset: { verificationRejectReason: 1 },
+    }, { new: true, runValidators: true }).select('verificationStatus');
+  } catch (error) {
+    await scan.discard();
+    throw error;
   }
-
-  const user = await User.findById(userId);
   if (!user) {
-    return responses.notFound(res, 'User not found');
+    await scan.discard();
+    return responses.badRequest(res, 'Already verified or awaiting review.');
   }
-
-  // Never trust client autoApprove; enforce pending review unless already verified by admin
-  const isApproved = !!user.isVerifiedHost;
-  if (!isApproved) {
-    user.verificationStatus = 'pending';
-    user.isVerifiedHost = false;
-  }
-  user.verifiedRealName = realName || user.fullName || user.username;
-  user.verificationSubmittedDate = new Date();
-  user.verificationRejectReason = undefined;
-
-  const safeScore = Math.max(0, Math.min(100, Number(livenessScore) || 0));
-  user.verificationDocuments = {
-    idType,
-    idNumber: idNumber || '',
-    idFrontUrl: idFrontUrl || '',
-    idBackUrl: idBackUrl || '',
-    faceVideoUrl: faceVideoUrl || '',
-    livenessScore: safeScore,
-    livenessPassedSteps: Array.isArray(livenessPassedSteps) ? livenessPassedSteps : [],
-    verificationMethod: verificationMethod || 'active_biometric_liveness',
-    verifiedAt: isApproved ? (user.verifiedDate || new Date()) : undefined,
-  };
-
-  await user.save();
-
-  const userObj = user.toObject();
-  delete (userObj as any).password;
-
-  return responses.ok(
-    res,
-    isApproved
-      ? 'Your account is already verified.'
-      : 'Verification submitted successfully! Our moderation team is reviewing your documents.',
-    {
-      user: userObj,
-      status: user.verificationStatus,
-      isVerifiedHost: user.isVerifiedHost,
-      livenessScore: user.verificationDocuments.livenessScore,
-      livenessPassedSteps: user.verificationDocuments.livenessPassedSteps,
-      verificationMethod: user.verificationDocuments.verificationMethod,
-    }
-  );
+  return responses.ok(res, 'Recording submitted for manual review', {
+    status: 'pending', isVerifiedHost: false, livenessScore: scan.documents.livenessScore,
+    livenessPassedSteps: scan.documents.livenessPassedSteps,
+  });
 });
 
 /**

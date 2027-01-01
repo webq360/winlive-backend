@@ -47,3 +47,4 @@ tmp/
 
 .vercel
 .env*
+/uploads/host-verifications/

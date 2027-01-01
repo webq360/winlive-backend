@@ -8,9 +8,10 @@ import {
   toggleStoreItemStatus,
   purchaseStoreItem,
   getMyItems,
+  deleteMyItem,
   equipStoreItem,
 } from '../controllers/storeController';
-import { authMiddleware, adminOnly, adminOrEmployeePermission, optionalAuth } from '../middleware/auth';
+import { authMiddleware, adminOnly, userOnly, adminOrEmployeePermission, optionalAuth } from '../middleware/auth';
 
 const router = Router();
 
@@ -52,6 +53,7 @@ router.post('/purchase', authMiddleware as any, purchaseStoreItem);
 
 // My Items / Inventory & Equip Endpoints
 router.get('/my-items', authMiddleware as any, getMyItems);
+router.delete('/my-items/:itemId', authMiddleware, userOnly, deleteMyItem);
 router.post('/equip', authMiddleware as any, equipStoreItem);
 
 export default router;

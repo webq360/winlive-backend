@@ -63,6 +63,8 @@ interface IUserDocument extends Document {
     idFrontUrl?: string;
     idBackUrl?: string;
     faceVideoUrl?: string;
+    recordingId?: string;
+    stepTimesMs?: number[];
     livenessScore?: number;
     livenessPassedSteps?: string[];
     verificationMethod?: string;
@@ -388,6 +390,8 @@ const userSchema = new Schema<IUserDocument>(
       idFrontUrl: { type: String, default: null },
       idBackUrl: { type: String, default: null },
       faceVideoUrl: { type: String, default: null },
+      recordingId: String,
+      stepTimesMs: [Number],
       livenessScore: { type: Number, default: 0 },
       livenessPassedSteps: [{ type: String }],
       verificationMethod: { type: String, default: 'active_liveness' },
