@@ -130,5 +130,5 @@ export function createPortalRouter(authenticate: RequestHandler) {
 export function closePortalServices(): void {
   if (pendingChange) clearTimeout(pendingChange);
   if (subscriber?.isOpen) subscriber.destroy();
-  void changes?.close().catch(() => {});
+  changes?.close();
 }
